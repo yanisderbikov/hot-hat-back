@@ -149,6 +149,12 @@ public class NeuroReplacementPilotService {
         this.jdbc = jdbc;
     }
 
+    // SCRUM-65: optional Immers power controller (Unshelve/Shelve of the RTX 4090).
+    private NeuroGpuPowerManager gpuPower;
+
+    @Autowired(required = false)
+    public void setGpuPower(NeuroGpuPowerManager gpuPower) { this.gpuPower = gpuPower; }
+
     /** Persist references before billable requests and after each stage. */
     private void persist(Job job) {
         if (jdbc == null) return; // unit tests without a Spring context
@@ -1665,6 +1671,8 @@ public class NeuroReplacementPilotService {
         quote.put("mattingBackend","Immers RTX 4090");
         boolean online=gpuWorkerRecentlySeen();
         quote.put("gpuOnline",online);
+        // Lets the owner UI tell "GPU is archived and can be woken" from "GPU is broken".
+        quote.put("gpuPower",gpuPower==null?Map.of("managed",false):gpuPower.snapshot());
         // Never authorize paid video/voice when the required server-only GPU
         // isn't seen recently. A local browser fallback is forbidden.
         quote.put("providerReady",Boolean.TRUE.equals(quote.get("providerReady")) && online);
@@ -1680,6 +1688,14 @@ public class NeuroReplacementPilotService {
         quote.put("wanReferenceSeconds",9.75);
         quote.put("priceExplanation","Wan 3.0 720p: 25 RUB/second; Gemini Flash TTS and Chatterbox billed separately");
         return quote;
+    }
+
+    /** Unshelve the archived RTX 4090 before the owner pays; free of GenAPI charges. */
+    public Map<String,Object> wakeKeyboardGpu() {
+        Map<String,Object> result=new LinkedHashMap<>(
+                gpuPower==null?Map.of("managed",false):gpuPower.requestWake());
+        result.put("gpuOnline",gpuWorkerRecentlySeen());
+        return result;
     }
 
     public Map<String,Object> keyboardGpuByTest(String ownerUid,String testId) {

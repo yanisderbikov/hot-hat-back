@@ -1,0 +1,213 @@
+package ru.hothat.testbot.usecase;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import ru.hothat.testbot.usecase.NeuroGpuPowerManager.Action;
+import ru.hothat.testbot.usecase.NeuroGpuPowerManager.ServerState;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** SCRUM-65: Unshelve/Shelve rules and the OpenStack calls, with no real cloud and no charge. */
+class NeuroGpuPowerManagerTest {
+    private static final Duration LIMIT=Duration.ofMinutes(12);
+    private static final Duration LONG_AGO=Duration.ofHours(1);
+    private static final String SERVER_ID="11111111-2222-3333-4444-555555555555";
+    private static final String PASSWORD="test-only-password";
+
+    private final ObjectMapper json=new ObjectMapper();
+    private HttpServer cloud;
+    private final List<String> calls=new ArrayList<>();
+    private final List<String> bodies=new ArrayList<>();
+    private final AtomicInteger logins=new AtomicInteger();
+    private volatile String serversJson;
+    private volatile String status="SHELVED_OFFLOADED";
+    private volatile boolean rejectFirstToken;
+
+    @BeforeEach
+    void startCloud() throws IOException {
+        serversJson="{\"servers\":[{\"id\":\""+SERVER_ID+"\",\"name\":\"hot-hat-gpu-01\"}]}";
+        cloud=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        cloud.createContext("/",this::handle);
+        cloud.start();
+    }
+
+    @AfterEach
+    void stopCloud() { cloud.stop(0); }
+
+    private String base() { return "http://127.0.0.1:"+cloud.getAddress().getPort(); }
+
+    private synchronized void handle(HttpExchange exchange) throws IOException {
+        String path=exchange.getRequestURI().getRawPath();
+        String body=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);
+        calls.add(exchange.getRequestMethod()+" "+path);
+        bodies.add(body);
+        if(path.equals("/v3/auth/tokens")) {
+            int number=logins.incrementAndGet();
+            exchange.getResponseHeaders().add("X-Subject-Token","token-"+number);
+            reply(exchange,201,"{\"token\":{\"expires_at\":\"2099-01-01T00:00:00.000000Z\","+
+                    "\"catalog\":[{\"type\":\"image\",\"endpoints\":[]},{\"type\":\"compute\","+
+                    "\"endpoints\":[{\"interface\":\"internal\",\"url\":\"http://10.0.0.1/v2.1\"},"+
+                    "{\"interface\":\"public\",\"url\":\""+base()+"/v2.1\"}]}]}}");
+            return;
+        }
+        String token=exchange.getRequestHeaders().getFirst("X-Auth-Token");
+        if(rejectFirstToken && "token-1".equals(token)) { reply(exchange,401,"{}"); return; }
+        if(token==null || !token.startsWith("token-")) { reply(exchange,401,"{}"); return; }
+        if(path.equals("/v2.1/servers")) { reply(exchange,200,serversJson); return; }
+        if(path.equals("/v2.1/servers/"+SERVER_ID)) {
+            reply(exchange,200,"{\"server\":{\"status\":\""+status+
+                    "\",\"OS-EXT-STS:task_state\":null}}");
+            return;
+        }
+        if(path.equals("/v2.1/servers/"+SERVER_ID+"/action")) {
+            if(body.contains("shelve") && status.startsWith("SHELVED") && !body.contains("unshelve")) {
+                reply(exchange,409,"{\"conflictingRequest\":{\"message\":\"Cannot shelve\"}}");
+                return;
+            }
+            reply(exchange,202,"");
+            return;
+        }
+        reply(exchange,404,"{}");
+    }
+
+    private static void reply(HttpExchange exchange,int code,String body) throws IOException {
+        byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(code,bytes.length==0?-1:bytes.length);
+        if(bytes.length>0)exchange.getResponseBody().write(bytes);
+        exchange.close();
+    }
+
+    private OpenStackGpuCompute compute() {
+        return new OpenStackGpuCompute(HttpClient.newHttpClient(),json,base()+"/v3/",
+                "user-id","project-id",PASSWORD,"hot-hat-gpu-01","","");
+    }
+
+    @Test
+    void jobWakesArchivedGpuAndIdleGpuIsArchivedOnlyAfterTheLimit() {
+        assertEquals(Action.UNSHELVE,NeuroGpuPowerManager.decide(
+                new ServerState("SHELVED_OFFLOADED",""),true,Duration.ZERO,LONG_AGO,LIMIT));
+        assertEquals(Action.UNSHELVE,NeuroGpuPowerManager.decide(
+                new ServerState("SHELVED",""),true,Duration.ZERO,null,LIMIT));
+        assertEquals(Action.START,NeuroGpuPowerManager.decide(
+                new ServerState("SHUTOFF",""),true,Duration.ZERO,LONG_AGO,LIMIT));
+        assertEquals(Action.NONE,NeuroGpuPowerManager.decide(
+                new ServerState("ACTIVE",""),true,Duration.ZERO,LONG_AGO,LIMIT));
+
+        assertEquals(Action.NONE,NeuroGpuPowerManager.decide(
+                new ServerState("ACTIVE",""),false,Duration.ofMinutes(11),LONG_AGO,LIMIT));
+        assertEquals(Action.SHELVE,NeuroGpuPowerManager.decide(
+                new ServerState("ACTIVE",""),false,Duration.ofMinutes(12),LONG_AGO,LIMIT));
+        assertEquals(Action.SHELVE,NeuroGpuPowerManager.decide(
+                new ServerState("SHUTOFF",""),false,Duration.ofMinutes(30),LONG_AGO,LIMIT));
+        assertEquals(Action.NONE,NeuroGpuPowerManager.decide(
+                new ServerState("SHELVED_OFFLOADED",""),false,Duration.ofHours(5),LONG_AGO,LIMIT));
+    }
+
+    @Test
+    void neverInterruptsATransitionRepeatsARecentRequestOrTouchesAnUnknownState() {
+        assertEquals(Action.NONE,NeuroGpuPowerManager.decide(
+                new ServerState("SHELVED_OFFLOADED","spawning"),true,Duration.ZERO,LONG_AGO,LIMIT));
+        assertEquals(Action.NONE,NeuroGpuPowerManager.decide(
+                new ServerState("ACTIVE","shelving"),false,Duration.ofHours(1),LONG_AGO,LIMIT));
+        assertEquals(Action.NONE,NeuroGpuPowerManager.decide(
+                new ServerState("SHELVED_OFFLOADED",""),true,Duration.ZERO,
+                Duration.ofSeconds(119),LIMIT));
+        assertEquals(Action.NONE,NeuroGpuPowerManager.decide(
+                new ServerState("ACTIVE",""),false,Duration.ofHours(1),
+                Duration.ofSeconds(30),LIMIT));
+        assertEquals(Action.NONE,NeuroGpuPowerManager.decide(
+                new ServerState("ERROR",""),true,Duration.ZERO,LONG_AGO,LIMIT));
+        assertEquals(Action.NONE,NeuroGpuPowerManager.decide(
+                new ServerState("ERROR",""),false,Duration.ofHours(1),LONG_AGO,LIMIT));
+        assertEquals(Action.NONE,NeuroGpuPowerManager.decide(
+                null,true,Duration.ZERO,LONG_AGO,LIMIT));
+    }
+
+    @Test
+    void withoutOpenStackCredentialsTheControllerIsOffAndWakeIsHarmless() {
+        NeuroGpuPowerManager manager=new NeuroGpuPowerManager(json);
+        assertFalse(manager.managed());
+        manager.tick();
+        assertEquals(false,manager.requestWake().get("managed"));
+    }
+
+    @Test
+    void logsInByUserAndProjectIdThenReadsStateAndUnshelvesTheNamedServer() throws Exception {
+        OpenStackGpuCompute compute=compute();
+        ServerState state=compute.state();
+        assertEquals("SHELVED_OFFLOADED",state.status());
+        assertEquals("",state.taskState());
+        compute.unshelve();
+
+        assertEquals(List.of("POST /v3/auth/tokens","GET /v2.1/servers",
+                "GET /v2.1/servers/"+SERVER_ID,
+                "POST /v2.1/servers/"+SERVER_ID+"/action"),calls);
+        JsonNode login=json.readTree(bodies.get(0)).path("auth");
+        assertEquals("user-id",login.at("/identity/password/user/id").asText());
+        assertEquals(PASSWORD,login.at("/identity/password/user/password").asText());
+        assertEquals("project-id",login.at("/scope/project/id").asText());
+        assertEquals("{\"unshelve\":null}",bodies.get(3));
+        assertEquals(1,logins.get(),"The token is reused, not requested per call");
+    }
+
+    @Test
+    void shelveAndStartSendTheExactNovaActions() throws Exception {
+        status="ACTIVE";
+        OpenStackGpuCompute compute=compute();
+        compute.shelve();
+        compute.start();
+        assertEquals("{\"shelve\":null}",bodies.get(2));
+        assertEquals("{\"os-start\":null}",bodies.get(3));
+    }
+
+    @Test
+    void revokedTokenIsRenewedOnceInsteadOfFailingTheJob() throws Exception {
+        rejectFirstToken=true;
+        assertEquals("SHELVED_OFFLOADED",compute().state().status());
+        assertEquals(2,logins.get());
+    }
+
+    @Test
+    void refusesToActWhenTheServerNameIsMissingOrAmbiguous() {
+        serversJson="{\"servers\":[]}";
+        IOException none=assertThrows(IOException.class,()->compute().shelve());
+        assertTrue(none.getMessage().contains("found 0"));
+        serversJson="{\"servers\":[{\"id\":\""+SERVER_ID+"\",\"name\":\"hot-hat-gpu-01\"},"+
+                "{\"id\":\"99999999-2222-3333-4444-555555555555\",\"name\":\"hot-hat-gpu-01\"}]}";
+        IOException two=assertThrows(IOException.class,()->compute().shelve());
+        assertTrue(two.getMessage().contains("found 2"));
+        assertTrue(calls.stream().noneMatch(call->call.endsWith("/action")));
+    }
+
+    @Test
+    void novaRefusalIsReportedWithoutLeakingThePasswordOrToken() {
+        IOException refused=assertThrows(IOException.class,()->compute().shelve());
+        assertTrue(refused.getMessage().contains("HTTP 409"));
+        assertFalse(refused.getMessage().contains(PASSWORD));
+        assertFalse(refused.getMessage().contains("token-"));
+    }
+
+    @Test
+    void credentialsAreNeverSentOverPlainHttpToARemoteHost() {
+        assertThrows(IllegalArgumentException.class,()->
+                OpenStackGpuCompute.secureBase("http://api.immers.cloud:5000/v3","OS_AUTH_URL"));
+        assertThrows(IllegalArgumentException.class,()->
+                OpenStackGpuCompute.secureBase("","OS_AUTH_URL"));
+        assertEquals("https://api.immers.cloud:5000/v3",
+                OpenStackGpuCompute.secureBase("https://api.immers.cloud:5000/v3/","OS_AUTH_URL"));
+    }
+}

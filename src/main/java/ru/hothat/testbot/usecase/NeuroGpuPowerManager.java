@@ -1,0 +1,274 @@
+package ru.hothat.testbot.usecase;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.io.IOException;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * SCRUM-65: turns the rented Immers RTX 4090 on only while it has work.
+ *
+ * <p>Unshelve when a server-matte job exists (or the owner asked to wake the
+ * GPU before paying); Shelve after {@code NEURO_GPU_IDLE_SHELVE_MINUTES}
+ * without demand. Without the four {@code OS_*} variables the controller does
+ * nothing at all and the VM stays under manual control.
+ */
+@Service
+public class NeuroGpuPowerManager {
+    private static final Logger log=LoggerFactory.getLogger(NeuroGpuPowerManager.class);
+    private static final String ROW="hot-hat-gpu-01";
+    /** Nova needs time to act; do not repeat a request it is still executing. */
+    static final Duration ACTION_COOLDOWN=Duration.ofSeconds(120);
+    private static final int WAKE_WINDOW_MINUTES=5;
+    /** A shelved VM cannot wake itself, so it is re-read only this often when idle. */
+    private static final int SHELVED_RECHECK_SECONDS=600;
+
+    enum Action { NONE, UNSHELVE, START, SHELVE }
+
+    record ServerState(String status,String taskState) {}
+
+    interface Compute {
+        ServerState state() throws IOException;
+        void unshelve() throws IOException;
+        void shelve() throws IOException;
+        void start() throws IOException;
+    }
+
+    @Value("${OS_AUTH_URL:}")
+    private String authUrl;
+    @Value("${OS_USER_ID:}")
+    private String userId;
+    @Value("${OS_PROJECT_ID:}")
+    private String projectId;
+    @Value("${OS_PASSWORD:}")
+    private String password;
+    @Value("${NEURO_GPU_SERVER_NAME:hot-hat-gpu-01}")
+    private String serverName;
+    @Value("${NEURO_GPU_SERVER_ID:}")
+    private String serverId;
+    @Value("${NEURO_GPU_COMPUTE_URL:}")
+    private String computeUrl;
+    @Value("${NEURO_GPU_POWER_ENABLED:true}")
+    private boolean enabled;
+    @Value("${NEURO_GPU_IDLE_SHELVE_MINUTES:12}")
+    private int idleMinutes;
+
+    private final ObjectMapper json;
+    private JdbcTemplate jdbc;
+    private Compute compute;
+
+    @Autowired
+    public NeuroGpuPowerManager(ObjectMapper json) { this.json=json; }
+
+    @Autowired(required=false)
+    public void setJdbcTemplate(JdbcTemplate jdbc) { this.jdbc=jdbc; }
+
+    boolean managed() {
+        return enabled && jdbc!=null && !blank(authUrl) && !blank(userId) &&
+                !blank(projectId) && !blank(password);
+    }
+
+    /** 10–15 minutes by the task; other values are clamped to a sane range. */
+    int idleLimitMinutes() { return Math.max(5,Math.min(60,idleMinutes)); }
+
+    /**
+     * Pure decision, no I/O. {@code idle} is the time since the last demand,
+     * {@code sinceAction} the time since the previous Unshelve/Shelve request.
+     */
+    static Action decide(ServerState server,boolean demand,Duration idle,
+            Duration sinceAction,Duration idleLimit) {
+        if(server==null || !blank(server.taskState()))return Action.NONE;
+        if(sinceAction!=null && sinceAction.compareTo(ACTION_COOLDOWN)<0)return Action.NONE;
+        String status=server.status()==null?"":server.status().toUpperCase(Locale.ROOT);
+        if(demand) {
+            if(status.equals("SHELVED") || status.equals("SHELVED_OFFLOADED"))
+                return Action.UNSHELVE;
+            if(status.equals("SHUTOFF"))return Action.START;
+            return Action.NONE;
+        }
+        // A stopped VM is still billed by Immers, so it is archived as well.
+        boolean running=status.equals("ACTIVE") || status.equals("SHUTOFF");
+        if(running && idle!=null && idle.compareTo(idleLimit)>=0)return Action.SHELVE;
+        return Action.NONE;
+    }
+
+    @Scheduled(fixedDelay=30000,initialDelay=45000)
+    public void tick() {
+        if(!managed())return;
+        try {
+            // The first run starts the idle timer now, so a fresh deploy never
+            // archives a machine somebody has just switched on.
+            jdbc.update("INSERT INTO neuro_gpu_power (name) VALUES (?) ON CONFLICT (name) DO NOTHING",ROW);
+            boolean demand=demand();
+            if(demand)
+                jdbc.update("UPDATE neuro_gpu_power SET last_demand_at=now() WHERE name=?",ROW);
+            Map<String,Object> row=jdbc.queryForMap("""
+                    SELECT last_status,
+                           EXTRACT(EPOCH FROM now()-last_demand_at) AS idle,
+                           EXTRACT(EPOCH FROM now()-last_action_at) AS since_action,
+                           EXTRACT(EPOCH FROM now()-checked_at) AS since_check
+                      FROM neuro_gpu_power WHERE name=?
+                    """,ROW);
+            Double sinceCheck=seconds(row.get("since_check"));
+            if(!demand && shelved((String)row.get("last_status")) &&
+                    sinceCheck!=null && sinceCheck<SHELVED_RECHECK_SECONDS)
+                return;
+            ServerState server=compute().state();
+            Double sinceAction=seconds(row.get("since_action"));
+            Action action=decide(server,demand,
+                    Duration.ofSeconds(seconds(row.get("idle")).longValue()),
+                    sinceAction==null?null:Duration.ofSeconds(sinceAction.longValue()),
+                    Duration.ofMinutes(idleLimitMinutes()));
+            jdbc.update("""
+                    UPDATE neuro_gpu_power
+                       SET last_status=?,checked_at=now(),last_error=NULL
+                     WHERE name=?
+                    """,cut(server.status(),40),ROW);
+            if(action!=Action.NONE && claim(action))
+                perform(action);
+        }catch(Exception failed) {
+            String reason=cut(String.valueOf(failed.getMessage()),300);
+            log.warn("GPU power controller: {}",reason);
+            try {
+                jdbc.update("UPDATE neuro_gpu_power SET last_error=?,checked_at=now() WHERE name=?",
+                        reason,ROW);
+            }catch(Exception ignored) {
+                // The original failure is already logged.
+            }
+        }
+    }
+
+    /**
+     * Atomic across replicas: one request per cooldown, and a Shelve only if
+     * nobody asked for the GPU between the decision and this statement.
+     */
+    private boolean claim(Action action) {
+        String sql="""
+                UPDATE neuro_gpu_power
+                   SET last_action=?,last_action_at=now(),last_status=?
+                 WHERE name=?
+                   AND (last_action_at IS NULL
+                        OR last_action_at<now()-make_interval(secs => ?))
+                """;
+        // A transitional label, so the next tick re-reads the real state from Nova
+        // instead of trusting the status seen before this request.
+        String pending=action==Action.SHELVE?"SHELVING":"UNSHELVING";
+        if(action!=Action.SHELVE)
+            return jdbc.update(sql,action.name(),pending,ROW,
+                    (double)ACTION_COOLDOWN.toSeconds())==1;
+        return jdbc.update(sql+"""
+                   AND last_demand_at<=now()-make_interval(mins => ?)
+                   AND (wake_requested_at IS NULL
+                        OR wake_requested_at<now()-make_interval(mins => ?))
+                """,action.name(),pending,ROW,(double)ACTION_COOLDOWN.toSeconds(),
+                idleLimitMinutes(),WAKE_WINDOW_MINUTES)==1;
+    }
+
+    private void perform(Action action) throws IOException {
+        switch(action) {
+            case UNSHELVE -> compute().unshelve();
+            case START -> compute().start();
+            case SHELVE -> compute().shelve();
+            default -> { return; }
+        }
+        log.info("GPU power controller: {} requested for {}",action,serverName);
+    }
+
+    /**
+     * The GPU is needed while a fresh one-click job has not received its
+     * matte, including the minutes Wan is still generating. Jobs older than
+     * three hours no longer hold the machine on: a job that can never finish
+     * must not keep a rented 4090 running. It stays queued and is processed
+     * the next time the GPU is woken.
+     */
+    private boolean demand() {
+        Boolean needed=jdbc.queryForObject("""
+                SELECT EXISTS(
+                         SELECT 1 FROM neuro_replacement_job
+                          WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
+                            AND state='processing'
+                            AND COALESCE(provider_requests->>'__diag.serverMatte','')<>'ready'
+                            AND created_at>now()-interval '3 hours')
+                    OR EXISTS(
+                         SELECT 1 FROM neuro_gpu_power
+                          WHERE name=?
+                            AND wake_requested_at>now()-make_interval(mins => ?))
+                """,Boolean.class,ROW,WAKE_WINDOW_MINUTES);
+        return Boolean.TRUE.equals(needed);
+    }
+
+    /** Owner opened the paid one-click panel: bring the GPU up before any charge. */
+    public Map<String,Object> requestWake() {
+        if(managed()) {
+            jdbc.update("""
+                    INSERT INTO neuro_gpu_power (name,wake_requested_at) VALUES (?,now())
+                    ON CONFLICT (name) DO UPDATE SET wake_requested_at=now()
+                    """,ROW);
+        }
+        return snapshot();
+    }
+
+    /** Read-only view for the owner UI; contains no credentials. */
+    public Map<String,Object> snapshot() {
+        Map<String,Object> view=new LinkedHashMap<>();
+        view.put("managed",managed());
+        if(!managed())return view;
+        view.put("idleShelveMinutes",idleLimitMinutes());
+        try {
+            List<Map<String,Object>> rows=jdbc.queryForList("""
+                    SELECT last_status,last_action,last_error,
+                           wake_requested_at>now()-make_interval(mins => ?) AS wake_pending
+                      FROM neuro_gpu_power WHERE name=?
+                    """,WAKE_WINDOW_MINUTES,ROW);
+            if(!rows.isEmpty()) {
+                Map<String,Object> row=rows.get(0);
+                String status=(String)row.get("last_status");
+                view.put("status",status==null?"UNKNOWN":status);
+                view.put("lastAction",row.get("last_action"));
+                view.put("waking",Boolean.TRUE.equals(row.get("wake_pending")) &&
+                        !"ACTIVE".equalsIgnoreCase(status));
+                view.put("error",row.get("last_error")!=null);
+            }
+        }catch(Exception unavailable) {
+            view.put("status","UNKNOWN");
+        }
+        return view;
+    }
+
+    private synchronized Compute compute() {
+        if(compute==null)
+            compute=new OpenStackGpuCompute(HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(10))
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .build(),json,authUrl,userId,projectId,password,
+                    serverName,serverId,computeUrl);
+        return compute;
+    }
+
+    private static boolean shelved(String status) {
+        return status!=null && status.toUpperCase(Locale.ROOT).startsWith("SHELVED");
+    }
+
+    private static Double seconds(Object value) {
+        return value instanceof Number number?number.doubleValue():null;
+    }
+
+    private static String cut(String value,int max) {
+        if(value==null)return null;
+        return value.length()>max?value.substring(0,max):value;
+    }
+
+    private static boolean blank(String value) { return value==null || value.isBlank(); }
+}

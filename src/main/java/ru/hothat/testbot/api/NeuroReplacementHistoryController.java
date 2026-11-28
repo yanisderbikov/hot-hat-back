@@ -79,6 +79,13 @@ public class NeuroReplacementHistoryController {
         return pilot.keyboardGpuConfig();
     }
 
+    /** Asks the power controller to Unshelve the RTX 4090; no GenAPI request, no charge. */
+    @PostMapping("/studio/keyboard-rap/server/wake")
+    public Map<String,Object> keyboardRapServerWake(
+            @AuthenticationPrincipal HotHatUser owner) {
+        return pilot.wakeKeyboardGpu();
+    }
+
     @GetMapping("/studio/keyboard-rap/server/by-test/{testId}")
     public Map<String,Object> keyboardRapServerByTest(
             @AuthenticationPrincipal HotHatUser owner,@PathVariable String testId) {

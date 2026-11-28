@@ -5,7 +5,10 @@ on:
     paths:
       - "src/main/java/ru/hothat/testbot/usecase/NeuroReplacementPilotService.java"
       - "src/main/java/ru/hothat/testbot/api/NeuroGpuQueueController.java"
+      - "src/main/java/ru/hothat/testbot/usecase/NeuroGpuPowerManager.java"
+      - "src/main/java/ru/hothat/testbot/usecase/OpenStackGpuCompute.java"
       - "src/test/java/ru/hothat/testbot/usecase/NeuroWanGpuOneClickQuoteTest.java"
+      - "src/test/java/ru/hothat/testbot/usecase/NeuroGpuPowerManagerTest.java"
       - ".github/workflows/neuro-gpu-oneclick-checks.yml"
   workflow_dispatch:
 jobs:
@@ -19,4 +22,4 @@ jobs:
           java-version: "21"
           cache: maven
       - name: Verify 10-second Wan, 250 RUB video quote and old Kling isolation
-        run: mvn -B -ntp -Dtest=NeuroWanGpuOneClickQuoteTest test
+        run: mvn -B -ntp -Dtest=NeuroWanGpuOneClickQuoteTest+NeuroGpuPowerManagerTest test
