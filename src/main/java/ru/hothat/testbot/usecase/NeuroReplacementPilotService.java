@@ -3165,6 +3165,10 @@ public class NeuroReplacementPilotService {
                 : "not-applicable");
         result.put("serverMatteReady",keyboardGpuMode(job)
                 && "ready".equals(job.providerRequests.get("__diag.serverMatte")));
+        // A media-preflight HTTP 502 may precede Wan creation. Only a
+        // persisted final MP4 can ever be submitted to background removal.
+        result.put("wanMp4Saved",keyboardGpuMode(job)
+                && job.finalVideoKey!=null && !job.finalVideoKey.isBlank());
         result.put("originalAvailable",job.sourceCameraKey!=null && !job.sourceCameraKey.isBlank());
         // Both saved camera and separate microphone are needed for the 8s
         // video-character sample. No raw S3 keys are exposed to the client.
