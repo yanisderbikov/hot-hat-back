@@ -1401,7 +1401,7 @@ class NeuroReplacementPilotServiceTest {
                 "{\"character-mode\":\"genapi-game-o3-reference-10\","+
                 "\"__diag.serverMatte\":\"failed\",\"wan-3\":\"paid-old-video-id\"}");
         when(row.getString(9)).thenReturn(saved);
-        String assignment=ReflectionTestUtils.getField(
+        String assignment=(String)ReflectionTestUtils.getField(
                 NeuroReplacementPilotService.class,"KEYBOARD_RAP_ASSIGNMENT");
         when(row.getString(16)).thenReturn(assignment);
         when(db.query(anyString(),any(RowMapper.class),eq(id))).thenAnswer(
@@ -1438,7 +1438,7 @@ class NeuroReplacementPilotServiceTest {
             when(row.getString(6)).thenReturn("{}");
             when(row.getString(8)).thenReturn(
                     "NEURO_MEDIA_PREFLIGHT_UNREACHABLE_video_mp4_HTTP_502");
-            String assignment=ReflectionTestUtils.getField(
+            String assignment=(String)ReflectionTestUtils.getField(
                     NeuroReplacementPilotService.class,"KEYBOARD_RAP_ASSIGNMENT");
             when(row.getString(16)).thenReturn(assignment);
             when(db.query(anyString(),any(RowMapper.class),eq(id))).thenAnswer(
