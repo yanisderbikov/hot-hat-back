@@ -49,6 +49,10 @@ else
   echo "Railway fallback route verified: ${RAILWAY_HOST} -> ${chosen_edge} (TLS CA/SNI kept)."
   echo 'This mapping is temporary for this container; rerun queue_deploy.sh if the edge changes.'
 fi
+# Build the checked-out queue source FIRST. Pulling git alone never updates
+# an existing Docker image; keep the old container if build/preflight fails.
+echo 'Building current GPU queue code before replacing the running container...'
+sudo docker build -t hot-hat/gpu-worker:scrum-65 .
 sudo docker rm -f hot-hat-gpu-queue >/dev/null 2>&1 || true
 sudo docker run -d --name hot-hat-gpu-queue --restart unless-stopped \
   "${route_args[@]}" \
