@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
@@ -84,6 +85,22 @@ public class NeuroGpuQueueController {
             @PathVariable String id,@RequestPart("video") MultipartFile video) {
         authenticate(token);
         return service.acceptServerMatte(id,video);
+    }
+
+    /** Private machine-authenticated terminal failure: never repeats paid models. */
+    @PostMapping(value="/jobs/{id}/failure",consumes=MediaType.APPLICATION_JSON_VALUE)
+    public Map<String,Object> failure(
+            @RequestHeader(name="X-Hot-Hat-Gpu-Token",required=false) String token,
+            @PathVariable String id,@RequestBody Map<String,String> error) {
+        authenticate(token);
+        return service.failServerMatte(id,error==null?null:error.get("code"));
+    }
+
+    @PostMapping("/owner/{id}/matte/retry")
+    @PreAuthorize("hasRole('OWNER')")
+    public Map<String,Object> ownerRetryMatte(
+            @AuthenticationPrincipal HotHatUser owner,@PathVariable String id) {
+        return service.retryServerMatte(owner.uid(),id);
     }
 
     @GetMapping(value="/owner/{id}/alpha",produces="video/webm")
