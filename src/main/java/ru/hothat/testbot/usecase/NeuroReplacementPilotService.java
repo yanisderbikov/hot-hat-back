@@ -3328,7 +3328,10 @@ public class NeuroReplacementPilotService {
                 "style_instructions",scene.speechStyle(),
                 "language_code","Russian (Russia)",
                 "model","gemini-2.5-flash-tts","output_format","mp3")));
-        job.stage="Проверка длины TTS до Chatterbox и Kling";checkpoint(job);
+        job.stage=keyboardGpuMode(job)
+                ? "Проверка длительности TTS перед Chatterbox и Wan 3"
+                : "Проверка длины TTS до Chatterbox и Kling";
+        checkpoint(job);
         verifyExpressiveSpeechDuration(tts,scene);
         byte[] refVoice=transcodeMedia(referenceVoice,
                 voiceMime.contains("wav")?"wav":
@@ -3371,7 +3374,9 @@ public class NeuroReplacementPilotService {
             String referenceKey="neuro-replacements/"+job.ownerUid+"/"+job.id+
                     "-kling-reference.mp4";
             if(!job.providerRequests.containsKey(videoModel)){
-                job.stage="Готовлю видеореференс внешности для GenAPI O3";
+                job.stage=usingWan
+                        ? "Готовлю видеореференс внешности для Wan 3"
+                        : "Готовлю видеореференс внешности для GenAPI O3";
                 checkpoint(job);
                 byte[] sample=keyboardGpuMode(job)
                         ? prepareVideoCharacterPreviewBytes(camera,cameraMime,
