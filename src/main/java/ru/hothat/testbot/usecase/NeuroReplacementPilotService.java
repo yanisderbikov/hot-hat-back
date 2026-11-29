@@ -55,6 +55,11 @@ public class NeuroReplacementPilotService {
     private static final URI GENAPI = URI.create("https://api.gen-api.ru/api/v1/");
     @Value("${NEURO_REFERENCE_PUBLIC_ORIGIN:https://hot-hat-back.up.railway.app}")
     private String referencePublicOrigin;
+    // Optional one-time rescue of a specific previously paid Wan video.
+    // This never calls paid provider APIs and activates ONLY after Immers
+    // advertises the upgraded worker protocol on the authenticated queue.
+    @Value("${NEURO_GPU_AUTO_RETRY_JOB_ID:}")
+    private String autoRetryJobId;
 
     private static final int MAX_VIDEO_BYTES = 16 * 1024 * 1024;
     private static final int MAX_VOICE_BYTES = 3 * 1024 * 1024;
@@ -1774,11 +1779,40 @@ public class NeuroReplacementPilotService {
                 VALUES ('hot-hat-gpu-01',now())
                 ON CONFLICT(name) DO UPDATE SET updated_at=now()
                 """);
-            if("scrum-69".equals(workerVersion))jdbc.update("""
-                INSERT INTO neuro_gpu_worker_heartbeat (name,updated_at)
-                VALUES ('hot-hat-gpu-01:scrum-69',now())
-                ON CONFLICT(name) DO UPDATE SET updated_at=now()
-                """);
+            if("scrum-69".equals(workerVersion)) {
+                jdbc.update("""
+                    INSERT INTO neuro_gpu_worker_heartbeat (name,updated_at)
+                    VALUES ('hot-hat-gpu-01:scrum-69',now())
+                    ON CONFLICT(name) DO UPDATE SET updated_at=now()
+                    """);
+                // SCRUM-69: the owner explicitly approved recovering this ONE
+                // already-paid job. Atomic flag prevents unbounded auto retries
+                // even if the repaired GPU fails again. Existing GenAPI IDs and
+                // original Wan/S3 bytes are unchanged.
+                if(autoRetryJobId!=null && autoRetryJobId.matches(
+                        "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+                    int rescued=jdbc.update("""
+                        UPDATE neuro_replacement_job
+                           SET state='processing',
+                               stage='RTX 4090: один бесплатный повтор маттинга сохранённого Wan',
+                               error_message=NULL,
+                               provider_requests=(provider_requests
+                                   - '__diag.serverMatteAttempts'
+                                   - '__diag.serverMatteError')
+                                   || jsonb_build_object(
+                                       '__diag.serverMatte','pending',
+                                       '__diag.autoRescueUsed',true),
+                               updated_at=now()
+                         WHERE job_id=?
+                           AND room_id LIKE 'hat-fac7edkeyboardgpu%'
+                           AND state='failed' AND final_video_key IS NOT NULL
+                           AND provider_requests->>'__diag.serverMatte'='failed'
+                           AND NOT (provider_requests ? '__diag.autoRescueUsed')
+                        """,autoRetryJobId);
+                    if(rescued>0)LOG.info(
+                            "RTX 4090 one-time recovered already-paid matte job={}",autoRetryJobId);
+                }
+            }
         }
         if(jdbc==null || objectStore==null || !objectStore.configured())
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
