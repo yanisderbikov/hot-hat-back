@@ -23,7 +23,8 @@ def test_heartbeat_renews_one_claim_without_new_video_or_genapi(monkeypatch):
     job_id = "d02ea4f7-4c18-4efd-88b6-dd58c086f4cf"
     queue.heartbeat_while_working(job_id, TwoTicks())
     client.post.assert_called_once_with(
-        queue.PATH + "/jobs/" + job_id + "/heartbeat", timeout=(10, 15))
+        queue.PATH + "/jobs/" + job_id + "/heartbeat",
+        params={"frames": 0, "total": 0}, timeout=(10, 15))
     client.close.assert_called_once()
 
 
