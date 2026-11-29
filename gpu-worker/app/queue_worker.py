@@ -40,14 +40,18 @@ def make_client():
     s.headers.update({"X-Hot-Hat-Gpu-Token":TOKEN})
     return s
 
-def heartbeat_while_working(job,finished):
+def heartbeat_while_working(job,finished,progress=None):
     # Dedicated session: requests.Session is not thread-safe. Preserve the same
     # private machine auth as /next; never print the bearer token.
     client=make_client()
     try:
         while not finished.wait(20):
             try:
-                r=client.post(PATH+"/jobs/"+job+"/heartbeat",timeout=(10,15))
+                counter=progress or {}
+                args={"frames":counter.get("frames",0),
+                      "total":counter.get("total",0)}
+                r=client.post(PATH+"/jobs/"+job+"/heartbeat",
+                              params=args,timeout=(10,15))
                 if r.status_code==409:
                     print("GPU matte heartbeat: claim no longer active job="+job,
                           flush=True)
@@ -71,6 +75,7 @@ def handle(s,job):
     alpha=folder/(job+"-alpha.webm")
     preview=folder/(job+"-preview.png")
     finished=threading.Event()
+    progress={"frames":0,"total":0}
     heartbeat=None
     try:
         for p in (source,alpha,preview):p.unlink(missing_ok=True)
@@ -86,9 +91,11 @@ def handle(s,job):
         started=time.monotonic()
         print("GPU matte START job="+job+" source_bytes="+str(source.stat().st_size),flush=True)
         heartbeat=threading.Thread(target=heartbeat_while_working,
-                args=(job,finished),daemon=True)
+                args=(job,finished,progress),daemon=True)
         heartbeat.start()
-        result=process(source,alpha,Path("/models"))
+        result=process(source,alpha,Path("/models"),
+                       on_progress=lambda f,total: progress.update(
+                           frames=f,total=total))
         audit=inspect(alpha,preview)
         with alpha.open("rb") as f:
             ack=s.post(PATH+"/jobs/"+job+"/result",
