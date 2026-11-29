@@ -136,9 +136,13 @@ public class WebSecurityConfig {
                         // дойдёт до hasRole('OWNER') на сценарии. Матчер здесь —
                         // второй рубеж: точное право объявлено на каждом use-case.
                         // Machine API is guarded by a constant-time shared-secret check.
-                        .requestMatchers("/api/v2/gpu/neuro/next",
-                                "/api/v2/gpu/neuro/jobs/*/input",
-                                "/api/v2/gpu/neuro/jobs/*/result").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v2/gpu/neuro/next",
+                                "/api/v2/gpu/neuro/jobs/*/input").permitAll()
+                        // These exact POST routes authenticate the GPU's private
+                        // machine token inside NeuroGpuQueueController, not a JWT.
+                        .requestMatchers(HttpMethod.POST, "/api/v2/gpu/neuro/jobs/*/result",
+                                "/api/v2/gpu/neuro/jobs/*/heartbeat",
+                                "/api/v2/gpu/neuro/jobs/*/failure").permitAll()
                         .requestMatchers("/api/v2/admin/**").hasAnyRole("ADMIN", "OWNER")
                         // Новая поверхность решает права на сценарии: у каждого
                         // use-case свой @PreAuthorize, и ровно десять из них

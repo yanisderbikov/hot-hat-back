@@ -53,6 +53,15 @@ fi
 # an existing Docker image; keep the old container if build/preflight fails.
 echo 'Building current GPU queue code before replacing the running container...'
 sudo docker build -t hot-hat/gpu-worker:scrum-65 .
+# Docker runs as UID/GID 10001. The host bind mount does not inherit the
+# image directory's permissions. Prepare only the private scratch folder.
+test ! -L clips || { echo 'Refusing symlink clips directory' >&2; exit 2; }
+sudo chown 10001:10001 clips
+sudo chmod 700 clips
+# Check write access using the actual image user before replacing the queue.
+sudo docker run --rm --network none -v "$PWD/clips:/clips" \
+  --entrypoint sh hot-hat/gpu-worker:scrum-65 \
+  -c 'p=$(mktemp /clips/.write-test.XXXXXX) && rm -f "$p"'
 sudo docker rm -f hot-hat-gpu-queue >/dev/null 2>&1 || true
 sudo docker run -d --name hot-hat-gpu-queue --restart unless-stopped \
   "${route_args[@]}" \
