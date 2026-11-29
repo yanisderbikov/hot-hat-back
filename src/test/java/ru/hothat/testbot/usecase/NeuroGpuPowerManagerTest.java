@@ -20,6 +20,10 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /** SCRUM-65: Unshelve/Shelve rules and the OpenStack calls, with no real cloud and no charge. */
 class NeuroGpuPowerManagerTest {
@@ -143,6 +147,33 @@ class NeuroGpuPowerManagerTest {
         assertFalse(manager.managed());
         manager.tick();
         assertEquals(false,manager.requestWake().get("managed"));
+    }
+
+    @Test
+    void successfulMatteRequestsFastArchiveOnlyIfNoOtherGpuJobIsPending() {
+        JdbcTemplate db=mock(JdbcTemplate.class);
+        NeuroGpuPowerManager manager=new NeuroGpuPowerManager(json);
+        manager.setJdbcTemplate(db);
+        ReflectionTestUtils.setField(manager,"authUrl","https://api.immers.cloud:5000/v3");
+        ReflectionTestUtils.setField(manager,"userId","test-user");
+        ReflectionTestUtils.setField(manager,"projectId","test-project");
+        ReflectionTestUtils.setField(manager,"password","test-password");
+        ReflectionTestUtils.setField(manager,"enabled",true);
+        ReflectionTestUtils.setField(manager,"idleMinutes",12);
+        assertTrue(manager.managed());
+        manager.matteFinished();
+        verify(db).update(argThat((String sql)->sql.contains("AND NOT EXISTS") &&
+                sql.contains("state='processing'") &&
+                sql.contains("wake_requested_at=NULL") &&
+                sql.contains("last_demand_at=now()-make_interval(mins => ?)")),
+                eq(13),eq("hot-hat-gpu-01"));
+        // Emergency maintenance mode must prevent both automatic power actions
+        // and post-matte early shutdown while a developer is connected via SSH.
+        clearInvocations(db);
+        ReflectionTestUtils.setField(manager,"maintenance",true);
+        assertFalse(manager.managed());
+        manager.matteFinished();
+        verifyNoInteractions(db);
     }
 
     @Test
