@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
@@ -91,9 +92,11 @@ public class NeuroGpuQueueController {
     @PostMapping("/jobs/{id}/heartbeat")
     public Map<String,Object> heartbeat(
             @RequestHeader(name="X-Hot-Hat-Gpu-Token",required=false) String token,
-            @PathVariable String id) {
+            @PathVariable String id,
+            @RequestParam(name="frames",defaultValue="0") int frames,
+            @RequestParam(name="total",defaultValue="0") int total) {
         authenticate(token);
-        return service.heartbeatServerMatte(id);
+        return service.heartbeatServerMatte(id,frames,total);
     }
 
     /** Private machine-authenticated terminal failure: never repeats paid models. */
