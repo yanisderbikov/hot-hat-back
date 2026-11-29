@@ -64,6 +64,9 @@ public class NeuroGpuPowerManager {
     private boolean enabled;
     @Value("${NEURO_GPU_IDLE_SHELVE_MINUTES:12}")
     private int idleMinutes;
+    /** Emergency switch for interactive SSH maintenance; worker may be needed without a queued job. */
+    @Value("${NEURO_GPU_MAINTENANCE:false}")
+    private boolean maintenance;
 
     private final ObjectMapper json;
     private JdbcTemplate jdbc;
@@ -76,7 +79,7 @@ public class NeuroGpuPowerManager {
     public void setJdbcTemplate(JdbcTemplate jdbc) { this.jdbc=jdbc; }
 
     boolean managed() {
-        return enabled && jdbc!=null && !blank(authUrl) && !blank(userId) &&
+        return enabled && !maintenance && jdbc!=null && !blank(authUrl) && !blank(userId) &&
                 !blank(projectId) && !blank(password);
     }
 
@@ -172,6 +175,12 @@ public class NeuroGpuPowerManager {
                    AND last_demand_at<=now()-make_interval(mins => ?)
                    AND (wake_requested_at IS NULL
                         OR wake_requested_at<now()-make_interval(mins => ?))
+                   AND NOT EXISTS (
+                       SELECT 1 FROM neuro_replacement_job
+                        WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
+                          AND state='processing'
+                          AND COALESCE(provider_requests->>'__diag.serverMatte','')<>'ready'
+                          AND created_at>now()-interval '3 hours')
                 """,action.name(),pending,ROW,(double)ACTION_COOLDOWN.toSeconds(),
                 idleLimitMinutes(),WAKE_WINDOW_MINUTES)==1;
     }
@@ -207,6 +216,36 @@ public class NeuroGpuPowerManager {
                             AND wake_requested_at>now()-make_interval(mins => ?))
                 """,Boolean.class,ROW,WAKE_WINDOW_MINUTES);
         return Boolean.TRUE.equals(needed);
+    }
+
+    /**
+     * SCRUM-68: the GPU has already uploaded and persisted its final alpha WebM.
+     * If no other job still needs server matting, expire the normal idle lease.
+     * The next scheduled tick (<=30s) then asks Nova to Shelve, with the same
+     * action cooldown, task-state and atomic no-pending-jobs safeguards.
+     * Never call Nova from the upload response: let the worker finish cleanly.
+     */
+    public void matteFinished() {
+        if(!managed())return;
+        try {
+            jdbc.update("""
+                UPDATE neuro_gpu_power
+                   SET last_demand_at=now()-make_interval(mins => ?),
+                       wake_requested_at=NULL
+                 WHERE name=?
+                   AND NOT EXISTS (
+                       SELECT 1 FROM neuro_replacement_job
+                        WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
+                          AND state='processing'
+                          AND COALESCE(provider_requests->>'__diag.serverMatte','')<>'ready'
+                          AND created_at>now()-interval '3 hours')
+                """,idleLimitMinutes()+1,ROW);
+        }catch(Exception failure) {
+            // An archive-control issue must not invalidate the already stored
+            // video or make the worker retry a successfully paid job.
+            log.warn("GPU power post-matte archive scheduling: {}",
+                    cut(String.valueOf(failure.getMessage()),180));
+        }
     }
 
     /** Owner opened the paid one-click panel: bring the GPU up before any charge. */
