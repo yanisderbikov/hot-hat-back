@@ -165,8 +165,8 @@ class NeuroGpuPowerManagerTest {
         verify(db).update(argThat((String sql)->sql.contains("AND NOT EXISTS") &&
                 sql.contains("state='processing'") &&
                 sql.contains("wake_requested_at=NULL") &&
-                sql.contains("last_demand_at=now()-make_interval(mins => ?)")),
-                eq(13),eq("hot-hat-gpu-01"));
+                sql.contains("last_demand_at=now()")),
+                eq("hot-hat-gpu-01"));
         // Emergency maintenance mode must prevent both automatic power actions
         // and post-matte early shutdown while a developer is connected via SSH.
         clearInvocations(db);
@@ -199,6 +199,31 @@ class NeuroGpuPowerManagerTest {
         ReflectionTestUtils.setField(manager,"rescueJobId","");
         ReflectionTestUtils.invokeMethod(manager,"requestOneTimePaidJobRescueWake");
         verifyNoInteractions(db);
+    }
+
+    @Test
+    void fullHourIdleWindowNeverShelvesAtTwelveMinutesAndResumedJobsCountAsActivity() {
+        Duration hour=Duration.ofMinutes(60);
+        assertEquals(Action.NONE,NeuroGpuPowerManager.decide(
+                new ServerState("ACTIVE",""),false,Duration.ofMinutes(12),LONG_AGO,hour));
+        assertEquals(Action.NONE,NeuroGpuPowerManager.decide(
+                new ServerState("ACTIVE",""),false,Duration.ofMinutes(59),LONG_AGO,hour));
+        assertEquals(Action.SHELVE,NeuroGpuPowerManager.decide(
+                new ServerState("ACTIVE",""),false,Duration.ofMinutes(60),LONG_AGO,hour));
+        JdbcTemplate db=mock(JdbcTemplate.class);
+        NeuroGpuPowerManager manager=new NeuroGpuPowerManager(json);
+        manager.setJdbcTemplate(db);
+        ReflectionTestUtils.setField(manager,"authUrl","https://example.invalid/v3");
+        ReflectionTestUtils.setField(manager,"userId","test-user");
+        ReflectionTestUtils.setField(manager,"projectId","test-project");
+        ReflectionTestUtils.setField(manager,"password","test-password");
+        ReflectionTestUtils.setField(manager,"enabled",true);
+        ReflectionTestUtils.setField(manager,"idleMinutes",60);
+        assertEquals(60,manager.idleLimitMinutes());
+        manager.requestWake();
+        verify(db).update(argThat((String sql)->
+            sql.contains("wake_requested_at,last_demand_at")
+            && sql.contains("last_demand_at=now()")),eq("hot-hat-gpu-01"));
     }
 
     @Test
