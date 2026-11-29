@@ -1818,6 +1818,28 @@ public class NeuroReplacementPilotService {
         return objectStore.get(job.finalVideoKey);
     }
 
+    /**
+     * SCRUM-69: heartbeat only for the machine-authenticated worker which
+     * already owns this claim. A ten-minute claim expiry must never cause a
+     * second execution while 300 video frames are still being processed.
+     * A dead worker stops heartbeating and is retried (at most once).
+     */
+    public Map<String,Object> heartbeatServerMatte(String id) {
+        requireServerGpuJob(id);
+        int changed=jdbc.update("""
+                UPDATE neuro_replacement_job
+                   SET updated_at=now(),
+                       stage='RTX 4090: обработка кадров, GPU отвечает'
+                 WHERE job_id=? AND room_id LIKE 'hat-fac7edkeyboardgpu%'
+                   AND state='processing'
+                   AND provider_requests->>'__diag.serverMatte'='claimed'
+                """,id);
+        if(changed!=1)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "NEURO_GPU_MATTE_LEASE_NOT_ACTIVE");
+        return Map.of("jobId",id,"status","processing");
+    }
+
     /** Worker failure is reported without exposing machine credentials or retrying Wan. */
     public Map<String,Object> failServerMatte(String id,String code) {
         Job job=requireServerGpuJob(id);
