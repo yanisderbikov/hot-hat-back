@@ -1359,6 +1359,30 @@ class NeuroReplacementPilotServiceTest {
 
     @Test
     @SuppressWarnings({"rawtypes","unchecked"})
+    void anOlderImmersWorkerCannotClaimTheSavedNoChargeMatteResume() {
+        var store=mock(ru.hothat.common.storage.ObjectStore.class);
+        when(store.configured()).thenReturn(true);
+        pilot.setObjectStore(store);
+        JdbcTemplate db=mock(JdbcTemplate.class);
+        pilot.setJdbcTemplate(db);
+        when(db.query(anyString(),any(RowMapper.class))).thenReturn(List.of());
+        pilot.claimServerMatte(null);
+        verify(db).query(
+                org.mockito.ArgumentMatchers.argThat((String sql)->
+                    sql.contains("resumeRequiresWorker")
+                    && sql.contains("<>'scrum-69'")),
+                any(RowMapper.class));
+        org.mockito.Mockito.clearInvocations(db);
+        pilot.claimServerMatte("scrum-69");
+        verify(db).query(
+                org.mockito.ArgumentMatchers.argThat((String sql)->
+                    sql.contains("AND (TRUE)")
+                    && sql.contains("serverMatteAttempts")),
+                any(RowMapper.class));
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes","unchecked"})
     void onlyUpgradedGpuWorkerMayRecoverTheOnePreviouslyPaidVideoWithoutGenApi() {
         var store=mock(ru.hothat.common.storage.ObjectStore.class);
         when(store.configured()).thenReturn(true);
