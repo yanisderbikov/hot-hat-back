@@ -1912,6 +1912,9 @@ public class NeuroReplacementPilotService {
         if(changed!=1)
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "NEURO_GPU_MATTE_LEASE_NOT_ACTIVE");
+        // This is real GPU frame-processing activity, unlike the empty /next
+        // polls. A running 4090 cannot be archived mid-inference.
+        if(gpuPower!=null)gpuPower.touchActivity();
         return Map.of("jobId",id,"status","processing");
     }
 
