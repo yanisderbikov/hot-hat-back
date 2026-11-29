@@ -110,6 +110,16 @@ public class NeuroGpuQueueController {
         return service.failServerMatte(id,error==null?null:error.get("code"));
     }
 
+    /** Keep an already ACTIVE GPU available while reviewing one paid failed matte.
+     * Does not wake a shelved VM or trigger any provider charge.
+     */
+    @PostMapping("/owner/{id}/matte/review-active")
+    @PreAuthorize("hasRole('OWNER')")
+    public Map<String,Object> keepActiveDuringReview(
+            @AuthenticationPrincipal HotHatUser owner,@PathVariable String id) {
+        return service.keepActiveWhileReviewingPaidMatte(owner.uid(),id);
+    }
+
     @PostMapping("/owner/{id}/matte/retry")
     @PreAuthorize("hasRole('OWNER')")
     public Map<String,Object> ownerRetryMatte(
