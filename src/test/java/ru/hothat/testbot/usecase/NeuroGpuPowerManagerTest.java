@@ -177,6 +177,31 @@ class NeuroGpuPowerManagerTest {
     }
 
     @Test
+    void oneTimeFailedPaidJobWakeUsesAtomicDbMarkerAndTwentyFiveMinuteLease() {
+        JdbcTemplate db=mock(JdbcTemplate.class);
+        NeuroGpuPowerManager manager=new NeuroGpuPowerManager(json);
+        manager.setJdbcTemplate(db);
+        String paidJob="d02ea4f7-4c18-4efd-88b6-dd58c086f4cf";
+        ReflectionTestUtils.setField(manager,"rescueJobId",paidJob);
+        when(db.update(anyString(),eq(paidJob),eq("hot-hat-gpu-01"))).thenReturn(1);
+        ReflectionTestUtils.invokeMethod(manager,"requestOneTimePaidJobRescueWake");
+        verify(db).update(argThat((String sql)->
+                    sql.contains("WITH eligible AS")
+                    && sql.contains("state='failed'")
+                    && sql.contains("final_video_key IS NOT NULL")
+                    && sql.contains("jsonb_exists(provider_requests,'__diag.rescueWakeRequested')")
+                    && sql.contains("INSERT INTO neuro_gpu_power")
+                    && sql.contains("wake_requested_at=now()")),
+                eq(paidJob),eq("hot-hat-gpu-01"));
+        assertEquals(25, ReflectionTestUtils.getField(
+                NeuroGpuPowerManager.class,"WAKE_WINDOW_MINUTES"));
+        clearInvocations(db);
+        ReflectionTestUtils.setField(manager,"rescueJobId","");
+        ReflectionTestUtils.invokeMethod(manager,"requestOneTimePaidJobRescueWake");
+        verifyNoInteractions(db);
+    }
+
+    @Test
     void logsInByUserAndProjectIdThenReadsStateAndUnshelvesTheNamedServer() throws Exception {
         OpenStackGpuCompute compute=compute();
         ServerState state=compute.state();
