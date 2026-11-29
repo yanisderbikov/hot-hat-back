@@ -262,6 +262,18 @@ class NeuroGpuPowerManagerTest {
     }
 
     @Test
+    void openStackReportsSHELVETransitionEvenWhileNovaStatusIsStillActive() {
+        assertEquals("SHELVING",NeuroGpuPowerManager.displayStatus(
+                new ServerState("ACTIVE","shelving_offloading")));
+        assertEquals("SHELVING",NeuroGpuPowerManager.displayStatus(
+                new ServerState("ACTIVE","shelving")));
+        assertEquals("UNSHELVING",NeuroGpuPowerManager.displayStatus(
+                new ServerState("SHELVED_OFFLOADED","unshelving")));
+        assertEquals("ACTIVE",NeuroGpuPowerManager.displayStatus(
+                new ServerState("ACTIVE","")));
+    }
+
+    @Test
     void logsInByUserAndProjectIdThenReadsStateAndUnshelvesTheNamedServer() throws Exception {
         OpenStackGpuCompute compute=compute();
         ServerState state=compute.state();
