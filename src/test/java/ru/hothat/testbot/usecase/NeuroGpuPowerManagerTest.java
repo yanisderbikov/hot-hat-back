@@ -227,6 +227,41 @@ class NeuroGpuPowerManagerTest {
     }
 
     @Test
+    void pendingOwnerWakeCancelsClaimedShelveBeforeNovaPost() {
+        JdbcTemplate db=mock(JdbcTemplate.class);
+        NeuroGpuPowerManager manager=new NeuroGpuPowerManager(json);
+        manager.setJdbcTemplate(db);
+        ReflectionTestUtils.setField(manager,"idleMinutes",60);
+        when(db.queryForObject(
+                argThat((String sql)->sql.contains("last_action='SHELVE'")
+                    &&sql.contains("last_status='SHELVING'")
+                    &&sql.contains("NOT EXISTS")),
+                eq(Boolean.class),eq("hot-hat-gpu-01"),eq(60),eq(25)))
+                .thenReturn(false);
+        Boolean safe=ReflectionTestUtils.invokeMethod(manager,"shelveStillSafe");
+        assertFalse(Boolean.TRUE.equals(safe),
+                "A new paid-job wake must veto an older Shelve claim");
+    }
+
+    @Test
+    void reviewingFailedPaidMatteResetsIdleOnlyForAlreadyActiveVm() {
+        JdbcTemplate db=mock(JdbcTemplate.class);
+        NeuroGpuPowerManager manager=new NeuroGpuPowerManager(json);
+        manager.setJdbcTemplate(db);
+        ReflectionTestUtils.setField(manager,"authUrl","https://example.invalid/v3");
+        ReflectionTestUtils.setField(manager,"userId","user");
+        ReflectionTestUtils.setField(manager,"projectId","project");
+        ReflectionTestUtils.setField(manager,"password","test-secret");
+        ReflectionTestUtils.setField(manager,"enabled",true);
+        manager.keepRunningIfActive();
+        verify(db).update(argThat((String sql)->
+                    sql.contains("UPPER(last_status)='ACTIVE'")
+                    &&sql.contains("last_demand_at=now()")
+                    &&!sql.contains("wake_requested_at=now()")),
+                eq("hot-hat-gpu-01"));
+    }
+
+    @Test
     void logsInByUserAndProjectIdThenReadsStateAndUnshelvesTheNamedServer() throws Exception {
         OpenStackGpuCompute compute=compute();
         ServerState state=compute.state();
