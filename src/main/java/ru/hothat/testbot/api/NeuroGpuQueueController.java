@@ -127,6 +127,17 @@ public class NeuroGpuQueueController {
         return service.retryServerMatte(owner.uid(),id);
     }
 
+    /**
+     * Finish background removal on an already-running RTX 4090, without
+     * calling the Immers power controller or any paid GenAPI endpoint.
+     */
+    @PostMapping("/owner/{id}/matte/finish-active")
+    @PreAuthorize("hasRole('OWNER')")
+    public Map<String,Object> finishOnCurrentGpu(
+            @AuthenticationPrincipal HotHatUser owner,@PathVariable String id) {
+        return service.finishSavedWanMatteWithoutPower(owner.uid(),id);
+    }
+
     @GetMapping(value="/owner/{id}/alpha",produces="video/webm")
     @PreAuthorize("hasRole('OWNER')")
     public ResponseEntity<byte[]> ownerAlpha(
