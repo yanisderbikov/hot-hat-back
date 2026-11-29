@@ -1421,8 +1421,26 @@ class NeuroReplacementPilotServiceTest {
                     sql.contains("__diag.resumeRequiresWorker") &&
                     sql.contains("state IN ('failed','interrupted')")),
                 eq(id),eq(owner));
-        // Explicitly verify zero reads and writes on the OpenStack power
-        // controller: no status(), wake(), shelve(), or idle-lease mutation.
+        // Repeated owner click renews a pending row, not a claimed lease.
+        org.mockito.Mockito.clearInvocations(db);
+        when(row.getString(4)).thenReturn("processing");
+        when(row.getString(6)).thenReturn(
+                "{\"character-mode\":\"genapi-game-o3-reference-10\","+
+                "\"__diag.serverMatte\":\"pending\",\"wan-3\":\"paid-old-video-id\"}");
+        assertEquals("pending",pilot.finishSavedWanMatteWithoutPower(owner,id).get("serverMatte"));
+        verify(db).update(org.mockito.ArgumentMatchers.argThat((String sql)->
+                    sql.contains("updated_at=now()") &&
+                    sql.contains("__diag.manualGpuOnly") &&
+                    sql.contains("serverMatte'='pending") &&
+                    !sql.contains("serverMatteAttempts")),
+                eq(id),eq(owner));
+        org.mockito.Mockito.clearInvocations(db);
+        when(row.getString(6)).thenReturn(
+                "{\"character-mode\":\"genapi-game-o3-reference-10\","+
+                "\"__diag.serverMatte\":\"claimed\",\"wan-3\":\"paid-old-video-id\"}");
+        assertEquals("claimed",pilot.finishSavedWanMatteWithoutPower(owner,id).get("serverMatte"));
+        verify(db,never()).update(anyString(),eq(id),eq(owner));
+        // No direct power call or idle-lease mutation on either path.
         org.mockito.Mockito.verifyNoInteractions(power);
     }
 

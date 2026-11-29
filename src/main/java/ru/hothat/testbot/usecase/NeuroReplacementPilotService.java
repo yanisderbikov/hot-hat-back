@@ -2030,10 +2030,29 @@ public class NeuroReplacementPilotService {
                     "noProviderCharge",true,"gpuPowerUntouched",true,
                     "workerReady",upgradedWorkerAvailable);
         if("processing".equals(job.state) &&
-                ("pending".equals(matte)||"claimed".equals(matte)))
+                ("pending".equals(matte)||"claimed".equals(matte))) {
+            // An explicit owner click renews only a pending queue entry. Never
+            // extend a claimed worker lease or reset its attempts. The marker
+            // prevents this no-power path from indirectly causing an Unshelve.
+            if("pending".equals(matte)) {
+                int renewed=jdbc.update("""
+                    UPDATE neuro_replacement_job
+                       SET updated_at=now(),
+                           provider_requests=provider_requests ||
+                               jsonb_build_object('__diag.manualGpuOnly',true)
+                     WHERE job_id=? AND owner_uid=?
+                       AND room_id LIKE 'hat-fac7edkeyboardgpu%'
+                       AND final_video_key IS NOT NULL AND state='processing'
+                       AND provider_requests->>'__diag.serverMatte'='pending'
+                    """,id,ownerUid);
+                if(renewed!=1)
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,
+                            "NEURO_GPU_MATTE_FINISH_RACE_RELOAD_STATUS");
+            }
             return Map.of("jobId",id,"status","processing",
                     "serverMatte",matte,"noProviderCharge",true,
                     "gpuPowerUntouched",true,"workerReady",upgradedWorkerAvailable);
+        }
         if(!"failed".equals(job.state) && !"interrupted".equals(job.state))
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "NEURO_GPU_MATTE_NOT_RESUMABLE");
@@ -2050,7 +2069,8 @@ public class NeuroReplacementPilotService {
                            - '__diag.serverMatteAttempts'
                            - '__diag.serverMatteError') ||
                            jsonb_build_object('__diag.serverMatte','pending',
-                               '__diag.resumeRequiresWorker','scrum-69'),
+                               '__diag.resumeRequiresWorker','scrum-69',
+                               '__diag.manualGpuOnly',true),
                        updated_at=now()
                  WHERE job_id=? AND owner_uid=?
                    AND room_id LIKE 'hat-fac7edkeyboardgpu%'

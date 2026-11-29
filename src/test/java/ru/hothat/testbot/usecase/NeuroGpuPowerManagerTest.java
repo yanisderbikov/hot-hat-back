@@ -227,6 +227,25 @@ class NeuroGpuPowerManagerTest {
     }
 
     @Test
+    void manualOnlyMatteCannotWakeGpuButStillVetoesIdleShelve() {
+        JdbcTemplate db=mock(JdbcTemplate.class);
+        NeuroGpuPowerManager manager=new NeuroGpuPowerManager(json);
+        manager.setJdbcTemplate(db);
+        ReflectionTestUtils.setField(manager,"idleMinutes",60);
+        ReflectionTestUtils.invokeMethod(manager,"demand");
+        verify(db).queryForObject(argThat((String sql)->
+                    sql.contains("__diag.manualGpuOnly") &&
+                    sql.contains("<>'true'")),
+                eq(Boolean.class),eq("hot-hat-gpu-01"),eq(25));
+        ReflectionTestUtils.invokeMethod(manager,"shelveStillSafe");
+        verify(db).queryForObject(argThat((String sql)->
+                    sql.contains("state='processing'") &&
+                    sql.contains("last_action='SHELVE'") &&
+                    !sql.contains("__diag.manualGpuOnly")),
+                eq(Boolean.class),eq("hot-hat-gpu-01"),eq(60),eq(25));
+    }
+
+    @Test
     void pendingOwnerWakeCancelsClaimedShelveBeforeNovaPost() {
         JdbcTemplate db=mock(JdbcTemplate.class);
         NeuroGpuPowerManager manager=new NeuroGpuPowerManager(json);

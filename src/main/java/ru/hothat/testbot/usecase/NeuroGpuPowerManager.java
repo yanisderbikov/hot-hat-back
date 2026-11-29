@@ -278,6 +278,8 @@ public class NeuroGpuPowerManager {
      * must not keep a rented 4090 running. It stays queued and is processed
      * the next time the GPU is woken.
      */
+    // Manual-only resumes can veto Shelve through claim()/shelveStillSafe(),
+    // but must never initiate Unshelve/Start through the automatic demand path.
     private boolean demand() {
         Boolean needed=jdbc.queryForObject("""
                 SELECT EXISTS(
@@ -285,6 +287,7 @@ public class NeuroGpuPowerManager {
                           WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
                             AND state='processing'
                             AND COALESCE(provider_requests->>'__diag.serverMatte','')<>'ready'
+                            AND COALESCE(provider_requests->>'__diag.manualGpuOnly','false')<>'true'
                             AND GREATEST(created_at,updated_at)>now()-interval '1 hour')
                     OR EXISTS(
                          SELECT 1 FROM neuro_gpu_power
