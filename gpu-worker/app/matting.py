@@ -143,7 +143,7 @@ class ModelPipeline:
         self.prev_rgb = rgb.copy()
         return result
 
-def process(source: Path, output: Path, model_dir: Path):
+def process(source: Path, output: Path, model_dir: Path, on_progress=None):
     source, output = source.resolve(), output.resolve()
     if output == source or output.suffix.lower() != ".webm" or output.exists():
         raise MattingError("Output must be a NEW .webm file")
@@ -177,6 +177,10 @@ def process(source: Path, output: Path, model_dir: Path):
                 matte = (models.run(rgb) * 255).clip(0, 255).astype(np.uint8)
                 writer.stdin.write(np.dstack((rgb, matte)).tobytes())
                 count += 1
+                # Nonblocking in normal usage: worker callback updates an in-memory
+                # counter; the separate heartbeat thread reports it to Railway.
+                if on_progress is not None and count % 10 == 0:
+                    on_progress(count,min(limit-2,round(source_duration*fps)))
             if count == 0 or count >= limit: raise MattingError("Frame count out of range")
             writer.stdin.close()
             reader.stdout.close()
