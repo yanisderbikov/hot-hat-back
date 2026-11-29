@@ -1753,11 +1753,29 @@ public class NeuroReplacementPilotService {
         if(jdbc==null || objectStore==null || !objectStore.configured())
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "NEURO_GPU_ARCHIVE_UNAVAILABLE");
+        // SCRUM-69: old worker only logged exceptions on Immers. Previously it
+        // silently re-claimed the SAME paid clip every ten minutes forever.
+        // Bound retries, preserve the original MP4 and all GenAPI payment IDs.
+        jdbc.update("""
+                UPDATE neuro_replacement_job
+                   SET state='failed',
+                       stage='RTX 4090: маттинг не удался; исходный Wan MP4 сохранён',
+                       error_message='GPU_MATTE_RETRY_EXHAUSTED: повторная оплата не нужна',
+                       provider_requests=jsonb_set(provider_requests,
+                           '{__diag.serverMatte}','"failed"'::jsonb,true),
+                       updated_at=now()
+                 WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
+                   AND state='processing' AND final_video_key IS NOT NULL
+                   AND provider_requests->>'__diag.serverMatte'='claimed'
+                   AND updated_at<now()-interval '10 minutes'
+                   AND COALESCE((provider_requests->>'__diag.serverMatteAttempts')::int,0)>=2
+                """);
         List<String> claimed=jdbc.query("""
                 WITH candidate AS (
                   SELECT job_id FROM neuro_replacement_job
                    WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
                      AND state='processing' AND final_video_key IS NOT NULL
+                     AND COALESCE((provider_requests->>'__diag.serverMatteAttempts')::int,0)<2
                      AND (provider_requests->>'__diag.serverMatte'='pending'
                          OR (provider_requests->>'__diag.serverMatte'='claimed'
                              AND updated_at<now()-interval '10 minutes'))
@@ -1765,8 +1783,12 @@ public class NeuroReplacementPilotService {
                    FOR UPDATE SKIP LOCKED LIMIT 1
                 )
                 UPDATE neuro_replacement_job AS j
-                   SET provider_requests=jsonb_set(j.provider_requests,
-                         '{__diag.serverMatte}','"claimed"'::jsonb,true),
+                   SET provider_requests=jsonb_set(
+                       jsonb_set(j.provider_requests,
+                           '{__diag.serverMatte}','"claimed"'::jsonb,true),
+                       '{__diag.serverMatteAttempts}',
+                       to_jsonb(COALESCE(
+                           (j.provider_requests->>'__diag.serverMatteAttempts')::int,0)+1),true),
                        stage='RTX 4090: серверный маттинг выполняется',
                        updated_at=now()
                   FROM candidate c
@@ -1794,6 +1816,67 @@ public class NeuroReplacementPilotService {
         if(!"claimed".equals(state) && !"ready".equals(state))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_GPU_NOT_CLAIMED");
         return objectStore.get(job.finalVideoKey);
+    }
+
+    /** Worker failure is reported without exposing machine credentials or retrying Wan. */
+    public Map<String,Object> failServerMatte(String id,String code) {
+        Job job=requireServerGpuJob(id);
+        String safe=code==null?"GPU_MATTE_UNKNOWN":code.trim();
+        if(!safe.matches("[A-Z0-9_]{5,64}"))safe="GPU_MATTE_UNKNOWN";
+        int changed=jdbc.update("""
+                UPDATE neuro_replacement_job
+                   SET state='failed',
+                       stage='RTX 4090: ошибка маттинга; оригинал Wan сохранён',
+                       error_message=?,
+                       provider_requests=jsonb_set(
+                           jsonb_set(provider_requests,
+                               '{__diag.serverMatte}','"failed"'::jsonb,true),
+                           '{__diag.serverMatteError}',to_jsonb(?::text),true),
+                       updated_at=now()
+                 WHERE job_id=? AND room_id LIKE 'hat-fac7edkeyboardgpu%'
+                   AND state='processing'
+                   AND provider_requests->>'__diag.serverMatte'='claimed'
+                ""","GPU_MATTE_"+safe+": можно повторить обработку без GenAPI",safe,job.id);
+        if(changed==0)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_GPU_FAILURE_NOT_CLAIMED");
+        if(gpuPower!=null)gpuPower.matteFinished();
+        return Map.of("jobId",job.id,"status","failed","code",safe);
+    }
+
+    /** Retry ONLY the saved Wan MP4 and synthesized audio on RTX 4090.
+     * No TTS, Chatterbox or video provider paid POST can run through this path.
+     */
+    public Map<String,Object> retryServerMatte(String ownerUid,String id) {
+        Job job=requireServerGpuJob(id);
+        if(!ownerUid.equals(job.ownerUid))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"NEURO_GPU_JOB_NOT_FOUND");
+        if(!"failed".equals(job.state) ||
+                !"failed".equals(job.providerRequests.get("__diag.serverMatte")))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_GPU_MATTE_NOT_FAILED");
+        if(objectStore==null || !objectStore.configured() ||
+                objectStore.get(job.finalVideoKey)==null)
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "NEURO_GPU_ORIGINAL_WAN_UNAVAILABLE");
+        int changed=jdbc.update("""
+                UPDATE neuro_replacement_job
+                   SET state='processing',
+                       stage='RTX 4090: повторная обработка сохранённого Wan MP4 без оплаты',
+                       error_message=NULL,
+                       provider_requests=(provider_requests
+                           - '__diag.serverMatteAttempts'
+                           - '__diag.serverMatteError') ||
+                           jsonb_build_object('__diag.serverMatte','pending'),
+                       updated_at=now()
+                 WHERE job_id=? AND owner_uid=?
+                   AND room_id LIKE 'hat-fac7edkeyboardgpu%'
+                   AND state='failed'
+                   AND provider_requests->>'__diag.serverMatte'='failed'
+                """,job.id,ownerUid);
+        if(changed!=1)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_GPU_MATTE_RETRY_RACE");
+        if(gpuPower!=null)gpuPower.requestWake();
+        return Map.of("jobId",job.id,"status","processing",
+                "stage","RTX 4090: повторная обработка без новой генерации Wan");
     }
 
     /** GPU-produced WebM is stored as a separate object, not overwriting Wan. */
@@ -3256,7 +3339,10 @@ public class NeuroReplacementPilotService {
                 ()->submitMultipart("chatterbox-speech",
                         Map.of("source_audio_url",tts),
                         "target_voice_audio_url","reference.wav","audio/wav",refVoice));
-        job.stage="Проверка полного голоса и темпа до Kling";checkpoint(job);
+        job.stage=keyboardGpuMode(job)
+                ? "Проверка полного голоса и темпа перед Wan 3"
+                : "Проверка полного голоса и темпа до Kling";
+        checkpoint(job);
         double tempo=verifyExpressiveSpeechDuration(transferred,scene);
         return new NeuroVoiceReady(transferred,tempo);
     }
