@@ -1384,6 +1384,8 @@ class NeuroReplacementPilotServiceTest {
     @Test
     @SuppressWarnings({"rawtypes","unchecked"})
     void ownerCanFinishArchivedPaidWanOnlyWithoutAnyImmersPowerAction() throws Exception {
+        NeuroGpuPowerManager power=mock(NeuroGpuPowerManager.class);
+        pilot.setGpuPower(power);
         var store=mock(ru.hothat.common.storage.ObjectStore.class);
         when(store.configured()).thenReturn(true);
         pilot.setObjectStore(store);
@@ -1419,8 +1421,9 @@ class NeuroReplacementPilotServiceTest {
                     sql.contains("__diag.resumeRequiresWorker") &&
                     sql.contains("state IN ('failed','interrupted')")),
                 eq(id),eq(owner));
-        // No power manager is wired in this test. The production method must
-        // likewise avoid wake/shelve and any paid GenAPI submit path.
+        // Explicitly verify zero reads and writes on the OpenStack power
+        // controller: no status(), wake(), shelve(), or idle-lease mutation.
+        org.mockito.Mockito.verifyNoInteractions(power);
     }
 
     @Test
