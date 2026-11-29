@@ -1664,18 +1664,36 @@ public class NeuroReplacementPilotService {
         }catch(Exception unavailable){return false;}
     }
 
+    /** New outbound queue worker advertises its protocol; never pay into stale GPU code. */
+    private boolean gpuWorkerUpgradedRecentlySeen() {
+        if(jdbc==null)return false;
+        try {
+            Boolean ok=jdbc.queryForObject("""
+                SELECT EXISTS(
+                  SELECT 1 FROM neuro_gpu_worker_heartbeat
+                   WHERE name='hot-hat-gpu-01:scrum-69'
+                     AND updated_at>now()-interval '90 seconds'
+                )
+                """,Boolean.class);
+            return Boolean.TRUE.equals(ok);
+        }catch(Exception unavailable){return false;}
+    }
+
     public Map<String,Object> keyboardGpuConfig() {
         Map<String,Object> quote=new LinkedHashMap<>(keyboardRapConfig());
         quote.put("pipeline","wan3-tts-chatterbox-no-lipsync-rtx4090-only");
         quote.put("lipSyncEnabled",false);
         quote.put("mattingBackend","Immers RTX 4090");
         boolean online=gpuWorkerRecentlySeen();
+        boolean workerUpgraded=gpuWorkerUpgradedRecentlySeen();
         quote.put("gpuOnline",online);
+        quote.put("gpuWorkerUpgradeReady",workerUpgraded);
         // Lets the owner UI tell "GPU is archived and can be woken" from "GPU is broken".
         quote.put("gpuPower",gpuPower==null?Map.of("managed",false):gpuPower.snapshot());
         // Never authorize paid video/voice when the required server-only GPU
         // isn't seen recently. A local browser fallback is forbidden.
-        quote.put("providerReady",Boolean.TRUE.equals(quote.get("providerReady")) && online);
+        quote.put("providerReady",Boolean.TRUE.equals(quote.get("providerReady"))
+                && online && workerUpgraded);
         // Official GenAPI Wan 3.0: 720p 25 RUB per generated second.
         // 10s Wan=250 RUB. Gemini Flash TTS (4.25/1000 chars) and
         // Chatterbox speech (3 RUB/min) have separate small usage charges.
@@ -1734,6 +1752,9 @@ public class NeuroReplacementPilotService {
         if(!gpuWorkerRecentlySeen())
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "NEURO_GPU_WORKER_OFFLINE_NO_CHARGE");
+        if(!gpuWorkerUpgradedRecentlySeen())
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "NEURO_GPU_WORKER_UPGRADE_REQUIRED_NO_CHARGE");
         return start(keyboardGpuRoom(testId),ownerUid,true,video,voice,0,
                 KEYBOARD_RAP_ASSIGNMENT,10);
     }
@@ -1743,10 +1764,19 @@ public class NeuroReplacementPilotService {
      * A crashed worker's claim expires after ten minutes; no paid POST is repeated.
      */
     public Map<String,Object> claimServerMatte() {
+        return claimServerMatte(null);
+    }
+
+    public Map<String,Object> claimServerMatte(String workerVersion) {
         if(jdbc!=null) {
             jdbc.update("""
                 INSERT INTO neuro_gpu_worker_heartbeat (name,updated_at)
                 VALUES ('hot-hat-gpu-01',now())
+                ON CONFLICT(name) DO UPDATE SET updated_at=now()
+                """);
+            if("scrum-69".equals(workerVersion))jdbc.update("""
+                INSERT INTO neuro_gpu_worker_heartbeat (name,updated_at)
+                VALUES ('hot-hat-gpu-01:scrum-69',now())
                 ON CONFLICT(name) DO UPDATE SET updated_at=now()
                 """);
         }
@@ -1877,6 +1907,9 @@ public class NeuroReplacementPilotService {
         if(!"failed".equals(job.state) ||
                 !"failed".equals(job.providerRequests.get("__diag.serverMatte")))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_GPU_MATTE_NOT_FAILED");
+        if(!gpuWorkerUpgradedRecentlySeen())
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "NEURO_GPU_WORKER_UPGRADE_REQUIRED_NO_CHARGE");
         if(objectStore==null || !objectStore.configured() ||
                 objectStore.get(job.finalVideoKey)==null)
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
