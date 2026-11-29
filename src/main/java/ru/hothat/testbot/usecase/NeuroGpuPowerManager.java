@@ -118,9 +118,9 @@ public class NeuroGpuPowerManager {
             // archives a machine somebody has just switched on.
             jdbc.update("INSERT INTO neuro_gpu_power (name) VALUES (?) ON CONFLICT (name) DO NOTHING",ROW);
             requestOneTimePaidJobRescueWake();
+            // A queued request is not activity every 30s. Only an actual owner
+            // wake, worker heartbeat or finished job may reset last_demand_at.
             boolean demand=demand();
-            if(demand)
-                jdbc.update("UPDATE neuro_gpu_power SET last_demand_at=now() WHERE name=?",ROW);
             Map<String,Object> row=jdbc.queryForMap("""
                     SELECT last_status,
                            EXTRACT(EPOCH FROM now()-last_demand_at) AS idle,
@@ -217,7 +217,7 @@ public class NeuroGpuPowerManager {
                         WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
                           AND state='processing'
                           AND COALESCE(provider_requests->>'__diag.serverMatte','')<>'ready'
-                          AND GREATEST(created_at,updated_at)>now()-interval '3 hours')
+                          AND GREATEST(created_at,updated_at)>now()-interval '1 hour')
                 """,action.name(),pending,ROW,(double)ACTION_COOLDOWN.toSeconds(),
                 idleLimitMinutes(),WAKE_WINDOW_MINUTES)==1;
     }
@@ -246,7 +246,7 @@ public class NeuroGpuPowerManager {
                           WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
                             AND state='processing'
                             AND COALESCE(provider_requests->>'__diag.serverMatte','')<>'ready'
-                            AND GREATEST(created_at,updated_at)>now()-interval '3 hours')
+                            AND GREATEST(created_at,updated_at)>now()-interval '1 hour')
                     OR EXISTS(
                          SELECT 1 FROM neuro_gpu_power
                           WHERE name=?
@@ -273,7 +273,7 @@ public class NeuroGpuPowerManager {
                         WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
                           AND state='processing'
                           AND COALESCE(provider_requests->>'__diag.serverMatte','')<>'ready'
-                          AND GREATEST(created_at,updated_at)>now()-interval '3 hours')
+                          AND GREATEST(created_at,updated_at)>now()-interval '1 hour')
                 """,ROW);
         }catch(Exception failure) {
             // An archive-control issue must not invalidate the already stored
@@ -281,6 +281,12 @@ public class NeuroGpuPowerManager {
             log.warn("GPU power post-matte archive scheduling: {}",
                     cut(String.valueOf(failure.getMessage()),180));
         }
+    }
+
+    /** Authenticated worker is actively processing frames; restart its idle clock. */
+    public void touchActivity() {
+        if(!managed())return;
+        jdbc.update("UPDATE neuro_gpu_power SET last_demand_at=now() WHERE name=?",ROW);
     }
 
     /** Owner opened the paid one-click panel: bring the GPU up before any charge. */
