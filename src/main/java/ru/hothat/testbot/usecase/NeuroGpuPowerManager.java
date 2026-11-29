@@ -62,7 +62,7 @@ public class NeuroGpuPowerManager {
     private String computeUrl;
     @Value("${NEURO_GPU_POWER_ENABLED:true}")
     private boolean enabled;
-    @Value("${NEURO_GPU_IDLE_SHELVE_MINUTES:12}")
+    @Value("${NEURO_GPU_IDLE_SHELVE_MINUTES:60}")
     private int idleMinutes;
     /** Emergency switch for interactive SSH maintenance; worker may be needed without a queued job. */
     @Value("${NEURO_GPU_MAINTENANCE:false}")
@@ -86,7 +86,7 @@ public class NeuroGpuPowerManager {
                 !blank(projectId) && !blank(password);
     }
 
-    /** 10–15 minutes by the task; other values are clamped to a sane range. */
+    /** One-hour idle timeout, configurable up to 60 minutes. */
     int idleLimitMinutes() { return Math.max(5,Math.min(60,idleMinutes)); }
 
     /**
@@ -217,7 +217,7 @@ public class NeuroGpuPowerManager {
                         WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
                           AND state='processing'
                           AND COALESCE(provider_requests->>'__diag.serverMatte','')<>'ready'
-                          AND created_at>now()-interval '3 hours')
+                          AND GREATEST(created_at,updated_at)>now()-interval '3 hours')
                 """,action.name(),pending,ROW,(double)ACTION_COOLDOWN.toSeconds(),
                 idleLimitMinutes(),WAKE_WINDOW_MINUTES)==1;
     }
@@ -246,7 +246,7 @@ public class NeuroGpuPowerManager {
                           WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
                             AND state='processing'
                             AND COALESCE(provider_requests->>'__diag.serverMatte','')<>'ready'
-                            AND created_at>now()-interval '3 hours')
+                            AND GREATEST(created_at,updated_at)>now()-interval '3 hours')
                     OR EXISTS(
                          SELECT 1 FROM neuro_gpu_power
                           WHERE name=?
@@ -256,18 +256,16 @@ public class NeuroGpuPowerManager {
     }
 
     /**
-     * SCRUM-68: the GPU has already uploaded and persisted its final alpha WebM.
-     * If no other job still needs server matting, expire the normal idle lease.
-     * The next scheduled tick (<=30s) then asks Nova to Shelve, with the same
-     * action cooldown, task-state and atomic no-pending-jobs safeguards.
-     * Never call Nova from the upload response: let the worker finish cleanly.
+     * SCRUM-69: start a fresh FULL 60-minute idle period after the last completed
+     * (or failed) matte. Never force immediate Shelve. A queued or actively
+     * processing job prevents premature archive while final alpha is uploaded.
      */
     public void matteFinished() {
         if(!managed())return;
         try {
             jdbc.update("""
                 UPDATE neuro_gpu_power
-                   SET last_demand_at=now()-make_interval(mins => ?),
+                   SET last_demand_at=now(),
                        wake_requested_at=NULL
                  WHERE name=?
                    AND NOT EXISTS (
@@ -275,8 +273,8 @@ public class NeuroGpuPowerManager {
                         WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
                           AND state='processing'
                           AND COALESCE(provider_requests->>'__diag.serverMatte','')<>'ready'
-                          AND created_at>now()-interval '3 hours')
-                """,idleLimitMinutes()+1,ROW);
+                          AND GREATEST(created_at,updated_at)>now()-interval '3 hours')
+                """,ROW);
         }catch(Exception failure) {
             // An archive-control issue must not invalidate the already stored
             // video or make the worker retry a successfully paid job.
@@ -289,8 +287,10 @@ public class NeuroGpuPowerManager {
     public Map<String,Object> requestWake() {
         if(managed()) {
             jdbc.update("""
-                    INSERT INTO neuro_gpu_power (name,wake_requested_at) VALUES (?,now())
-                    ON CONFLICT (name) DO UPDATE SET wake_requested_at=now()
+                    INSERT INTO neuro_gpu_power (name,wake_requested_at,last_demand_at)
+                    VALUES (?,now(),now())
+                    ON CONFLICT (name) DO UPDATE
+                        SET wake_requested_at=now(),last_demand_at=now()
                     """,ROW);
         }
         return snapshot();
