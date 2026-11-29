@@ -1383,6 +1383,77 @@ class NeuroReplacementPilotServiceTest {
 
     @Test
     @SuppressWarnings({"rawtypes","unchecked"})
+    void ownerCanFinishArchivedPaidWanOnlyWithoutAnyImmersPowerAction() throws Exception {
+        var store=mock(ru.hothat.common.storage.ObjectStore.class);
+        when(store.configured()).thenReturn(true);
+        pilot.setObjectStore(store);
+        JdbcTemplate db=mock(JdbcTemplate.class);
+        pilot.setJdbcTemplate(db);
+        String id="d02ea4f7-4c18-4efd-88b6-dd58c086f4cf";
+        String owner="owner-1";
+        String saved="neuro-replacements/"+owner+"/"+id+".mp4";
+        ResultSet row=mock(ResultSet.class);
+        when(row.getString(1)).thenReturn(id);
+        when(row.getString(2)).thenReturn("hat-fac7edkeyboardgpu1234567890");
+        when(row.getString(3)).thenReturn(owner);
+        when(row.getString(4)).thenReturn("failed");
+        when(row.getString(6)).thenReturn(
+                "{\"character-mode\":\"genapi-game-o3-reference-10\","+
+                "\"__diag.serverMatte\":\"failed\",\"wan-3\":\"paid-old-video-id\"}");
+        when(row.getString(9)).thenReturn(saved);
+        String assignment=ReflectionTestUtils.getField(
+                NeuroReplacementPilotService.class,"KEYBOARD_RAP_ASSIGNMENT");
+        when(row.getString(16)).thenReturn(assignment);
+        when(db.query(anyString(),any(RowMapper.class),eq(id))).thenAnswer(
+                call->List.of(((RowMapper)call.getArgument(1)).mapRow(row,0)));
+        when(store.get(saved)).thenReturn(new byte[40_000]);
+        when(db.update(anyString(),eq(id),eq(owner))).thenReturn(1);
+        Map<String,Object> result=pilot.finishSavedWanMatteWithoutPower(owner,id);
+        assertEquals("processing",result.get("status"));
+        assertEquals("pending",result.get("serverMatte"));
+        assertEquals(true,result.get("noProviderCharge"));
+        assertEquals(true,result.get("gpuPowerUntouched"));
+        verify(db).update(
+                org.mockito.ArgumentMatchers.argThat((String sql)->
+                    sql.contains("final_video_key IS NOT NULL") &&
+                    sql.contains("__diag.resumeRequiresWorker") &&
+                    sql.contains("state IN ('failed','interrupted')")),
+                eq(id),eq(owner));
+        // No power manager is wired in this test. The production method must
+        // likewise avoid wake/shelve and any paid GenAPI submit path.
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes","unchecked"})
+    void preflightHttp502WithoutSavedWanCannotBePassedOffAsReadyMp4() {
+        var db=mock(JdbcTemplate.class);
+        pilot.setJdbcTemplate(db);
+        String id="a02ea4f7-4c18-4efd-88b6-dd58c086f4cf";
+        ResultSet row=mock(ResultSet.class);
+        try{
+            when(row.getString(1)).thenReturn(id);
+            when(row.getString(2)).thenReturn("hat-fac7edkeyboardgpu1234567890");
+            when(row.getString(3)).thenReturn("owner-1");
+            when(row.getString(4)).thenReturn("failed");
+            when(row.getString(6)).thenReturn("{}");
+            when(row.getString(8)).thenReturn(
+                    "NEURO_MEDIA_PREFLIGHT_UNREACHABLE_video_mp4_HTTP_502");
+            String assignment=ReflectionTestUtils.getField(
+                    NeuroReplacementPilotService.class,"KEYBOARD_RAP_ASSIGNMENT");
+            when(row.getString(16)).thenReturn(assignment);
+            when(db.query(anyString(),any(RowMapper.class),eq(id))).thenAnswer(
+                    call->List.of(((RowMapper)call.getArgument(1)).mapRow(row,0)));
+        }catch(Exception e){throw new AssertionError(e);}
+        ResponseStatusException error=assertThrows(ResponseStatusException.class,
+                ()->pilot.finishSavedWanMatteWithoutPower("owner-1",id));
+        assertEquals(HttpStatus.CONFLICT,error.getStatusCode());
+        assertTrue(error.getReason().contains("SAVED_WAN_MP4_REQUIRED"));
+        org.mockito.Mockito.verify(db,never())
+                .update(anyString(),eq(id),eq("owner-1"));
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes","unchecked"})
     void onlyUpgradedGpuWorkerMayRecoverTheOnePreviouslyPaidVideoWithoutGenApi() {
         var store=mock(ru.hothat.common.storage.ObjectStore.class);
         when(store.configured()).thenReturn(true);
