@@ -142,7 +142,7 @@ public class NeuroGpuPowerManager {
                     UPDATE neuro_gpu_power
                        SET last_status=?,checked_at=now(),last_error=NULL
                      WHERE name=?
-                    """,cut(server.status(),40),ROW);
+                    """,displayStatus(server),ROW);
             if(action!=Action.NONE && claim(action)) {
                 // Claim and outbound Nova POST are separate operations. A user
                 // may press "Finish on RTX 4090" after the initial idle check
@@ -392,6 +392,22 @@ public class NeuroGpuPowerManager {
                     .build(),json,authUrl,userId,projectId,password,
                     serverName,serverId,computeUrl);
         return compute;
+    }
+
+    /**
+     * Nova may keep status=ACTIVE while task_state=shelving. Showing just ACTIVE
+     * made the owner think clicking "Finish on RTX 4090" caused a new Shelve
+     * even though the request had been accepted earlier. Surface the transition
+     * in the owner status without changing the Nova decision state machine.
+     */
+    static String displayStatus(ServerState server) {
+        if(server==null)return "UNKNOWN";
+        String task=server.taskState()==null?"":server.taskState()
+                .toLowerCase(Locale.ROOT);
+        if(task.contains("unshelv") || task.contains("spawning"))
+            return "UNSHELVING";
+        if(task.contains("shelv"))return "SHELVING";
+        return cut(server.status(),40);
     }
 
     private static boolean shelved(String status) {
