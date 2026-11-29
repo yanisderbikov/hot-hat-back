@@ -87,6 +87,15 @@ public class NeuroGpuQueueController {
         return service.acceptServerMatte(id,video);
     }
 
+    /** Machine-only heartbeat keeps a healthy long-running CUDA job claimed. */
+    @PostMapping("/jobs/{id}/heartbeat")
+    public Map<String,Object> heartbeat(
+            @RequestHeader(name="X-Hot-Hat-Gpu-Token",required=false) String token,
+            @PathVariable String id) {
+        authenticate(token);
+        return service.heartbeatServerMatte(id);
+    }
+
     /** Private machine-authenticated terminal failure: never repeats paid models. */
     @PostMapping(value="/jobs/{id}/failure",consumes=MediaType.APPLICATION_JSON_VALUE)
     public Map<String,Object> failure(
