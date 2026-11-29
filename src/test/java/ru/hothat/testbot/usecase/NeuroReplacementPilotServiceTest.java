@@ -1357,4 +1357,33 @@ class NeuroReplacementPilotServiceTest {
         assertTrue(conflict.getReason().contains("ALREADY_CLAIMED"));
     }
 
+    @Test
+    @SuppressWarnings({"rawtypes","unchecked"})
+    void onlyUpgradedGpuWorkerMayRecoverTheOnePreviouslyPaidVideoWithoutGenApi() {
+        var store=mock(ru.hothat.common.storage.ObjectStore.class);
+        when(store.configured()).thenReturn(true);
+        pilot.setObjectStore(store);
+        JdbcTemplate db=mock(JdbcTemplate.class);
+        pilot.setJdbcTemplate(db);
+        String paidJob="d02ea4f7-4c18-4efd-88b6-dd58c086f4cf";
+        ReflectionTestUtils.setField(pilot,"autoRetryJobId",paidJob);
+        when(db.query(anyString(),any(RowMapper.class))).thenReturn(List.of());
+        Map<String,Object> response=pilot.claimServerMatte("scrum-69");
+        assertEquals(false,response.get("available"));
+        verify(db).update(
+                org.mockito.ArgumentMatchers.argThat((String sql)->
+                    sql.contains("jsonb_exists(provider_requests,'__diag.autoRescueUsed')")
+                    &&sql.contains("state='failed'")
+                    &&sql.contains("final_video_key IS NOT NULL")
+                    &&sql.contains("provider_requests->>'__diag.serverMatte'='failed'")),
+                eq(paidJob));
+        // The legacy worker is not allowed to turn a failed paid attempt
+        // into another doomed matte claim; no GenAPI replay occurs.
+        org.mockito.Mockito.clearInvocations(db);
+        pilot.claimServerMatte(null);
+        verify(db,never()).update(
+                org.mockito.ArgumentMatchers.argThat((String sql)->
+                    sql.contains("autoRescueUsed")),eq(paidJob));
+    }
+
 }
