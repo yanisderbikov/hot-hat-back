@@ -1834,12 +1834,20 @@ public class NeuroReplacementPilotService {
                    AND updated_at<now()-interval '10 minutes'
                    AND COALESCE((provider_requests->>'__diag.serverMatteAttempts')::int,0)>=2
                 """);
-        List<String> claimed=jdbc.query("""
+        // The old Docker worker can keep polling during cold start, but it
+        // MUST NOT claim a manually resumed video: it lacks reliable error
+        // callbacks, frame heartbeat and quality checks. The SQL guard uses
+        // server-owned constant fragments, never user-controlled text.
+        String workerGuard="scrum-69".equals(workerVersion)
+                ?"TRUE"
+                :"COALESCE(provider_requests->>'__diag.resumeRequiresWorker','')<>'scrum-69'";
+        String claimSql="""
                 WITH candidate AS (
                   SELECT job_id FROM neuro_replacement_job
                    WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
                      AND state='processing' AND final_video_key IS NOT NULL
                      AND COALESCE((provider_requests->>'__diag.serverMatteAttempts')::int,0)<2
+                     AND (NEURO_GPU_RESUME_WORKER_GUARD)
                      AND (provider_requests->>'__diag.serverMatte'='pending'
                          OR (provider_requests->>'__diag.serverMatte'='claimed'
                              AND updated_at<now()-interval '10 minutes'))
@@ -1858,7 +1866,8 @@ public class NeuroReplacementPilotService {
                   FROM candidate c
                  WHERE j.job_id=c.job_id
                 RETURNING j.job_id
-                """,(rs,row)->rs.getString(1));
+                """.replace("NEURO_GPU_RESUME_WORKER_GUARD",workerGuard);
+        List<String> claimed=jdbc.query(claimSql,(rs,row)->rs.getString(1));
         if(claimed.isEmpty())return Map.of("available",false);
         return Map.of("available",true,"jobId",claimed.get(0));
     }
@@ -1941,9 +1950,11 @@ public class NeuroReplacementPilotService {
         if(!"failed".equals(job.state) ||
                 !"failed".equals(job.providerRequests.get("__diag.serverMatte")))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_GPU_MATTE_NOT_FAILED");
-        if(!gpuWorkerUpgradedRecentlySeen())
+        // Owner may request resume while the server is SHELVED. Do NOT require
+        // the worker to be online before waking it (11-minute cold start).
+        if(gpuPower==null || !Boolean.TRUE.equals(gpuPower.snapshot().get("managed")))
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "NEURO_GPU_WORKER_UPGRADE_REQUIRED_NO_CHARGE");
+                    "NEURO_GPU_POWER_UNAVAILABLE_NO_CHARGE");
         if(objectStore==null || !objectStore.configured() ||
                 objectStore.get(job.finalVideoKey)==null)
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
@@ -1951,12 +1962,13 @@ public class NeuroReplacementPilotService {
         int changed=jdbc.update("""
                 UPDATE neuro_replacement_job
                    SET state='processing',
-                       stage='RTX 4090: повторная обработка сохранённого Wan MP4 без оплаты',
+                       stage='RTX 4090: запуск GPU; ожидаем маттинг сохранённого Wan MP4',
                        error_message=NULL,
                        provider_requests=(provider_requests
                            - '__diag.serverMatteAttempts'
                            - '__diag.serverMatteError') ||
-                           jsonb_build_object('__diag.serverMatte','pending'),
+                           jsonb_build_object('__diag.serverMatte','pending',
+                               '__diag.resumeRequiresWorker','scrum-69'),
                        updated_at=now()
                  WHERE job_id=? AND owner_uid=?
                    AND room_id LIKE 'hat-fac7edkeyboardgpu%'
@@ -1965,9 +1977,11 @@ public class NeuroReplacementPilotService {
                 """,job.id,ownerUid);
         if(changed!=1)
             throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_GPU_MATTE_RETRY_RACE");
-        if(gpuPower!=null)gpuPower.requestWake();
+        gpuPower.requestWake();
         return Map.of("jobId",job.id,"status","processing",
-                "stage","RTX 4090: повторная обработка без новой генерации Wan");
+                "stage","RTX 4090: запускаю Immers, затем только вырезание фона",
+                "gpuOnline",gpuWorkerRecentlySeen(),
+                "workerUpgraded",gpuWorkerUpgradedRecentlySeen());
     }
 
     /** GPU-produced WebM is stored as a separate object, not overwriting Wan. */
