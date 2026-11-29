@@ -2002,6 +2002,67 @@ public class NeuroReplacementPilotService {
                 "workerUpgraded",gpuWorkerUpgradedRecentlySeen());
     }
 
+    /**
+     * SCRUM-70: Owner-only GPU finish of an EXISTING archived Wan+voice MP4.
+     * Deliberately never calls NeuroGpuPowerManager: no Shelve, Unshelve,
+     * wake lease, Nova status read or rental-power change.
+     *
+     * Jobs failing GenAPI media preflight cannot be matted unless their final
+     * voiced MP4 is genuinely archived. Do not invent or rebill that video.
+     * The worker MUST be the upgraded scrum-69 protocol, preserving inference
+     * heartbeat, failure reporting and a VP9 alpha output.
+     */
+    public Map<String,Object> finishSavedWanMatteWithoutPower(String ownerUid,String id) {
+        Job job=loadJobById(id);
+        if(job==null || !ownerUid.equals(job.ownerUid) || !keyboardGpuMode(job))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                    "NEURO_GPU_PAID_JOB_NOT_FOUND");
+        if(job.finalVideoKey==null || job.finalVideoKey.isBlank())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "NEURO_GPU_SAVED_WAN_MP4_REQUIRED_NO_CHARGE");
+        if(objectStore==null || !objectStore.configured())
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "NEURO_GPU_ARCHIVE_UNAVAILABLE");
+        String matte=job.providerRequests.getOrDefault("__diag.serverMatte","");
+        if("ready".equals(matte))
+            return Map.of("jobId",id,"status","ready","serverMatte","ready",
+                    "noProviderCharge",true,"gpuPowerUntouched",true);
+        if("processing".equals(job.state) &&
+                ("pending".equals(matte)||"claimed".equals(matte)))
+            return Map.of("jobId",id,"status","processing",
+                    "serverMatte",matte,"noProviderCharge",true,
+                    "gpuPowerUntouched",true);
+        if(!"failed".equals(job.state) && !"interrupted".equals(job.state))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "NEURO_GPU_MATTE_NOT_RESUMABLE");
+        byte[] original=objectStore.get(job.finalVideoKey);
+        if(original==null || original.length<25_000)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "NEURO_GPU_SAVED_WAN_MP4_UNAVAILABLE_NO_CHARGE");
+        int changed=jdbc.update("""
+                UPDATE neuro_replacement_job
+                   SET state='processing',
+                       stage='RTX 4090: в очереди удаление фона сохранённого Wan MP4',
+                       error_message=NULL,
+                       provider_requests=(provider_requests
+                           - '__diag.serverMatteAttempts'
+                           - '__diag.serverMatteError') ||
+                           jsonb_build_object('__diag.serverMatte','pending',
+                               '__diag.resumeRequiresWorker','scrum-69'),
+                       updated_at=now()
+                 WHERE job_id=? AND owner_uid=?
+                   AND room_id LIKE 'hat-fac7edkeyboardgpu%'
+                   AND final_video_key IS NOT NULL
+                   AND state IN ('failed','interrupted')
+                   AND COALESCE(provider_requests->>'__diag.serverMatte','')<>'ready'
+                """,id,ownerUid);
+        if(changed!=1)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "NEURO_GPU_MATTE_FINISH_RACE_RELOAD_STATUS");
+        return Map.of("jobId",id,"status","processing","serverMatte","pending",
+                "noProviderCharge",true,"gpuPowerUntouched",true);
+    }
+
     /** GPU-produced WebM is stored as a separate object, not overwriting Wan. */
     public Map<String,Object> acceptServerMatte(String id,MultipartFile upload) {
         Job job=requireServerGpuJob(id);
