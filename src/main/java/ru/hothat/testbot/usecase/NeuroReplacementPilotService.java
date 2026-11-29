@@ -1943,6 +1943,21 @@ public class NeuroReplacementPilotService {
         return Map.of("jobId",job.id,"status","failed","code",safe);
     }
 
+    /**
+     * Owner is looking at a saved already-paid failed GPU matte. A view should
+     * reset the one-hour idle clock if, and ONLY if, the machine was ACTIVE.
+     * Do not issue a new Unshelve before the owner presses resume.
+     */
+    public Map<String,Object> keepActiveWhileReviewingPaidMatte(String ownerUid,String id) {
+        Job job=requireServerGpuJob(id);
+        if(!ownerUid.equals(job.ownerUid))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"NEURO_GPU_JOB_NOT_FOUND");
+        if(!"failed".equals(job.state) ||
+                !"failed".equals(job.providerRequests.get("__diag.serverMatte")))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_GPU_MATTE_NOT_FAILED");
+        return gpuPower==null?Map.of("managed",false):gpuPower.keepRunningIfActive();
+    }
+
     /** Retry ONLY the saved Wan MP4 and synthesized audio on RTX 4090.
      * No TTS, Chatterbox or video provider paid POST can run through this path.
      */
