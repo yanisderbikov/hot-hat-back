@@ -64,9 +64,11 @@ public class NeuroGpuQueueController {
 
     @GetMapping("/next")
     public Map<String,Object> next(
-            @RequestHeader(name="X-Hot-Hat-Gpu-Token",required=false) String token) {
+            @RequestHeader(name="X-Hot-Hat-Gpu-Token",required=false) String token,
+            @RequestHeader(name="X-Hot-Hat-Gpu-Worker-Version",required=false)
+                String workerVersion) {
         authenticate(token);
-        return service.claimServerMatte();
+        return service.claimServerMatte(workerVersion);
     }
 
     @GetMapping(value="/jobs/{id}/input",produces="video/mp4")
