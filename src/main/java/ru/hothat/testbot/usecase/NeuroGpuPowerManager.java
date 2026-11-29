@@ -31,7 +31,7 @@ public class NeuroGpuPowerManager {
     private static final String ROW="hot-hat-gpu-01";
     /** Nova needs time to act; do not repeat a request it is still executing. */
     static final Duration ACTION_COOLDOWN=Duration.ofSeconds(120);
-    private static final int WAKE_WINDOW_MINUTES=5;
+    private static final int WAKE_WINDOW_MINUTES=25;
     /** A shelved VM cannot wake itself, so it is re-read only this often when idle. */
     private static final int SHELVED_RECHECK_SECONDS=600;
 
@@ -67,6 +67,9 @@ public class NeuroGpuPowerManager {
     /** Emergency switch for interactive SSH maintenance; worker may be needed without a queued job. */
     @Value("${NEURO_GPU_MAINTENANCE:false}")
     private boolean maintenance;
+    /** Explicit owner-approved, one-shot wake of the previously paid Wan job. */
+    @Value("${NEURO_GPU_AUTO_RETRY_JOB_ID:}")
+    private String rescueJobId;
 
     private final ObjectMapper json;
     private JdbcTemplate jdbc;
@@ -114,6 +117,7 @@ public class NeuroGpuPowerManager {
             // The first run starts the idle timer now, so a fresh deploy never
             // archives a machine somebody has just switched on.
             jdbc.update("INSERT INTO neuro_gpu_power (name) VALUES (?) ON CONFLICT (name) DO NOTHING",ROW);
+            requestOneTimePaidJobRescueWake();
             boolean demand=demand();
             if(demand)
                 jdbc.update("UPDATE neuro_gpu_power SET last_demand_at=now() WHERE name=?",ROW);
@@ -151,6 +155,39 @@ public class NeuroGpuPowerManager {
                 // The original failure is already logged.
             }
         }
+    }
+
+    /**
+     * SCRUM-69: owner has already paid for this exact Wan video. Automatically
+     * request GPU power ONCE for the old failed matte, without creating another
+     * chargeable provider call. The CTE is atomic across replicas and also
+     * stores a permanent marker on the job, so redeploys cannot retrigger it.
+     * The 25-minute wake lease covers the measured ~11-minute Unshelve.
+     */
+    private void requestOneTimePaidJobRescueWake() {
+        if(rescueJobId==null || !rescueJobId.matches(
+                "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"))return;
+        int touched=jdbc.update("""
+                WITH eligible AS (
+                    UPDATE neuro_replacement_job
+                       SET provider_requests=jsonb_set(
+                           provider_requests,
+                           '{__diag.rescueWakeRequested}','true'::jsonb,true),
+                           updated_at=now()
+                     WHERE job_id=?
+                       AND room_id LIKE 'hat-fac7edkeyboardgpu%'
+                       AND state='failed' AND final_video_key IS NOT NULL
+                       AND provider_requests->>'__diag.serverMatte'='failed'
+                       AND NOT jsonb_exists(provider_requests,'__diag.rescueWakeRequested')
+                    RETURNING job_id
+                )
+                INSERT INTO neuro_gpu_power(name,wake_requested_at,last_demand_at)
+                SELECT ?,now(),now() FROM eligible
+                ON CONFLICT(name) DO UPDATE
+                    SET wake_requested_at=now(),last_demand_at=now()
+                """,rescueJobId,ROW);
+        if(touched>0)log.info(
+                "GPU power controller: one-time rescue WAKE requested for paid matte job {}",rescueJobId);
     }
 
     /**
