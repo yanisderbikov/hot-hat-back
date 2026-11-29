@@ -2024,14 +2024,16 @@ public class NeuroReplacementPilotService {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "NEURO_GPU_ARCHIVE_UNAVAILABLE");
         String matte=job.providerRequests.getOrDefault("__diag.serverMatte","");
+        boolean upgradedWorkerAvailable=gpuWorkerUpgradedRecentlySeen();
         if("ready".equals(matte))
             return Map.of("jobId",id,"status","ready","serverMatte","ready",
-                    "noProviderCharge",true,"gpuPowerUntouched",true);
+                    "noProviderCharge",true,"gpuPowerUntouched",true,
+                    "workerReady",upgradedWorkerAvailable);
         if("processing".equals(job.state) &&
                 ("pending".equals(matte)||"claimed".equals(matte)))
             return Map.of("jobId",id,"status","processing",
                     "serverMatte",matte,"noProviderCharge",true,
-                    "gpuPowerUntouched",true);
+                    "gpuPowerUntouched",true,"workerReady",upgradedWorkerAvailable);
         if(!"failed".equals(job.state) && !"interrupted".equals(job.state))
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "NEURO_GPU_MATTE_NOT_RESUMABLE");
@@ -2060,7 +2062,8 @@ public class NeuroReplacementPilotService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "NEURO_GPU_MATTE_FINISH_RACE_RELOAD_STATUS");
         return Map.of("jobId",id,"status","processing","serverMatte","pending",
-                "noProviderCharge",true,"gpuPowerUntouched",true);
+                "noProviderCharge",true,"gpuPowerUntouched",true,
+                "workerReady",upgradedWorkerAvailable);
     }
 
     /** GPU-produced WebM is stored as a separate object, not overwriting Wan. */
