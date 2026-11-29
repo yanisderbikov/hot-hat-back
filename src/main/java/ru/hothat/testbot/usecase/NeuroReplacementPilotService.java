@@ -1824,16 +1824,18 @@ public class NeuroReplacementPilotService {
      * second execution while 300 video frames are still being processed.
      * A dead worker stops heartbeating and is retried (at most once).
      */
-    public Map<String,Object> heartbeatServerMatte(String id) {
+    public Map<String,Object> heartbeatServerMatte(String id,int frames,int total) {
         requireServerGpuJob(id);
+        String stage=frames>0 && total>=frames && total<=1000
+                ? "RTX 4090: вырезание фона — кадры "+frames+"/"+total
+                : "RTX 4090: обработка кадров, GPU отвечает";
         int changed=jdbc.update("""
                 UPDATE neuro_replacement_job
-                   SET updated_at=now(),
-                       stage='RTX 4090: обработка кадров, GPU отвечает'
+                   SET updated_at=now(),stage=?
                  WHERE job_id=? AND room_id LIKE 'hat-fac7edkeyboardgpu%'
                    AND state='processing'
                    AND provider_requests->>'__diag.serverMatte'='claimed'
-                """,id);
+                """,stage,id);
         if(changed!=1)
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "NEURO_GPU_MATTE_LEASE_NOT_ACTIVE");
