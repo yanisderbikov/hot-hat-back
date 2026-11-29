@@ -37,7 +37,8 @@ def make_client():
     if len(TOKEN)<32:
         raise RuntimeError("GPU_MACHINE_TOKEN_NOT_CONFIGURED")
     s=requests.Session()
-    s.headers.update({"X-Hot-Hat-Gpu-Token":TOKEN})
+    s.headers.update({"X-Hot-Hat-Gpu-Token":TOKEN,
+                      "X-Hot-Hat-Gpu-Worker-Version":"scrum-69"})
     return s
 
 def heartbeat_while_working(job,finished,progress=None):
