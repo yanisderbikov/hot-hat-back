@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -39,6 +40,28 @@ def make_client():
     s.headers.update({"X-Hot-Hat-Gpu-Token":TOKEN})
     return s
 
+def heartbeat_while_working(job,finished):
+    # Dedicated session: requests.Session is not thread-safe. Preserve the same
+    # private machine auth as /next; never print the bearer token.
+    client=make_client()
+    try:
+        while not finished.wait(20):
+            try:
+                r=client.post(PATH+"/jobs/"+job+"/heartbeat",timeout=(10,15))
+                if r.status_code==409:
+                    print("GPU matte heartbeat: claim no longer active job="+job,
+                          flush=True)
+                    return
+                r.raise_for_status()
+            except requests.RequestException as exc:
+                # Machine network may have a transient error, but failed heartbeats
+                # are visible in Docker logs and the backend's 10-minute lease still
+                # protects against permanent dead workers.
+                print("GPU matte heartbeat error "+type(exc).__name__+
+                      " job="+job,flush=True)
+    finally:
+        client.close()
+
 def handle(s,job):
     if not re.fullmatch(r"[0-9a-f-]{36}",job):
         raise RuntimeError("INVALID_GPU_JOB_ID")
@@ -47,6 +70,8 @@ def handle(s,job):
     source=folder/(job+".mp4")
     alpha=folder/(job+"-alpha.webm")
     preview=folder/(job+"-preview.png")
+    finished=threading.Event()
+    heartbeat=None
     try:
         for p in (source,alpha,preview):p.unlink(missing_ok=True)
         with s.get(PATH+"/jobs/"+job+"/input",stream=True,timeout=(20,120)) as response:
@@ -60,6 +85,9 @@ def handle(s,job):
                     out.write(chunk)
         started=time.monotonic()
         print("GPU matte START job="+job+" source_bytes="+str(source.stat().st_size),flush=True)
+        heartbeat=threading.Thread(target=heartbeat_while_working,
+                args=(job,finished),daemon=True)
+        heartbeat.start()
         result=process(source,alpha,Path("/models"))
         audit=inspect(alpha,preview)
         with alpha.open("rb") as f:
@@ -71,6 +99,9 @@ def handle(s,job):
               " transparent_pct="+str(audit["transparent_pct"])+
               " seconds="+str(round(time.monotonic()-started,2)),flush=True)
     finally:
+        finished.set()
+        if heartbeat is not None:
+            heartbeat.join(timeout=3)
         for p in (source,alpha,preview):p.unlink(missing_ok=True)
 
 def report_failure(s,job,error):
