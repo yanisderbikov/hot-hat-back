@@ -143,8 +143,23 @@ public class NeuroGpuPowerManager {
                        SET last_status=?,checked_at=now(),last_error=NULL
                      WHERE name=?
                     """,cut(server.status(),40),ROW);
-            if(action!=Action.NONE && claim(action))
+            if(action!=Action.NONE && claim(action)) {
+                // Claim and outbound Nova POST are separate operations. A user
+                // may press "Finish on RTX 4090" after the initial idle check
+                // but before the Shelve HTTP request. Re-read the authoritative
+                // row and job queue immediately before sending that request.
+                if(action==Action.SHELVE && !shelveStillSafe()) {
+                    jdbc.update("""
+                        UPDATE neuro_gpu_power
+                           SET last_status=?,last_action=NULL,last_action_at=NULL
+                         WHERE name=? AND last_action='SHELVE'
+                           AND last_status='SHELVING'
+                        """,cut(server.status(),40),ROW);
+                    log.info("GPU power controller: SHELVE cancelled before OpenStack request; new GPU demand");
+                    return;
+                }
                 perform(action);
+            }
         }catch(Exception failed) {
             String reason=cut(String.valueOf(failed.getMessage()),300);
             log.warn("GPU power controller: {}",reason);
@@ -222,6 +237,30 @@ public class NeuroGpuPowerManager {
                 idleLimitMinutes(),WAKE_WINDOW_MINUTES)==1;
     }
 
+    /**
+     * Last-moment veto for an in-flight owner click. The earlier atomic
+     * Shelve claim is not enough when a requestWake() races the Nova POST.
+     * This protects both already-paid resume and newly enqueued GPU jobs.
+     */
+    private boolean shelveStillSafe() {
+        Boolean okay=jdbc.queryForObject("""
+            SELECT EXISTS(
+                SELECT 1 FROM neuro_gpu_power
+                 WHERE name=?
+                   AND last_action='SHELVE' AND last_status='SHELVING'
+                   AND last_demand_at<=now()-make_interval(mins => ?)
+                   AND (wake_requested_at IS NULL OR
+                        wake_requested_at<now()-make_interval(mins => ?))
+                   AND NOT EXISTS(
+                       SELECT 1 FROM neuro_replacement_job
+                        WHERE room_id LIKE 'hat-fac7edkeyboardgpu%'
+                          AND state='processing'
+                          AND COALESCE(provider_requests->>'__diag.serverMatte','')<>'ready'
+                          AND GREATEST(created_at,updated_at)>now()-interval '1 hour'))
+            """,Boolean.class,ROW,idleLimitMinutes(),WAKE_WINDOW_MINUTES);
+        return Boolean.TRUE.equals(okay);
+    }
+
     private void perform(Action action) throws IOException {
         switch(action) {
             case UNSHELVE -> compute().unshelve();
@@ -287,6 +326,22 @@ public class NeuroGpuPowerManager {
     public void touchActivity() {
         if(!managed())return;
         jdbc.update("UPDATE neuro_gpu_power SET last_demand_at=now() WHERE name=?",ROW);
+    }
+
+    /**
+     * Opening an already-paid FAILED job's recovery panel is real owner
+     * activity only if the VM was already ACTIVE. Never Unshelve on a
+     * passive page view. This protects the hour-long idle window while the
+     * owner reviews the paid MP4 and decides whether to press resume.
+     */
+    public Map<String,Object> keepRunningIfActive() {
+        if(managed())jdbc.update("""
+            UPDATE neuro_gpu_power SET last_demand_at=now()
+             WHERE name=? AND UPPER(last_status)='ACTIVE'
+               AND (last_action IS NULL OR last_action<>'SHELVE'
+                    OR last_action_at<now()-interval '2 minutes')
+            """,ROW);
+        return snapshot();
     }
 
     /** Owner opened the paid one-click panel: bring the GPU up before any charge. */
