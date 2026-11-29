@@ -6,6 +6,7 @@ Input is already a completed Wan MP4 with the synthesized voice attached.
 import os
 import re
 import signal
+import subprocess
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -58,6 +59,7 @@ def handle(s,job):
                     if count>40*1024*1024:raise RuntimeError("GPU_INPUT_TOO_LARGE")
                     out.write(chunk)
         started=time.monotonic()
+        print("GPU matte START job="+job+" source_bytes="+str(source.stat().st_size),flush=True)
         result=process(source,alpha,Path("/models"))
         audit=inspect(alpha,preview)
         with alpha.open("rb") as f:
@@ -70,6 +72,22 @@ def handle(s,job):
               " seconds="+str(round(time.monotonic()-started,2)),flush=True)
     finally:
         for p in (source,alpha,preview):p.unlink(missing_ok=True)
+
+def report_failure(s,job,error):
+    # Report only an upper-case diagnostic code. Never send auth, local clips,
+    # stack traces, private MP4 bytes or provider URLs to public logs.
+    code=re.sub(r"[^A-Z0-9]+","_",(
+        type(error).__name__+"_"+str(error)).upper()).strip("_")[:64]
+    if len(code)<5:code="GPU_MATTE_UNKNOWN"
+    try:
+        response=s.post(PATH+"/jobs/"+job+"/failure",json={"code":code},
+                        timeout=(15,35))
+        response.raise_for_status()
+        print("GPU matte FAILED job="+job+" code="+code+
+              " status_reported_to_Railway",flush=True)
+    except requests.RequestException as callback_error:
+        print("GPU failure callback unavailable: "+
+              type(callback_error).__name__,flush=True)
 
 def main():
     s=make_client()
@@ -91,7 +109,14 @@ def main():
                       flush=True)
                 connected_once=True
             if payload.get("available"):
-                handle(s,str(payload["jobId"]))
+                job=str(payload["jobId"])
+                try:
+                    handle(s,job)
+                except (requests.RequestException,OSError,RuntimeError,MattingError,ValueError,
+                        BrokenPipeError,subprocess.SubprocessError) as error:
+                    print("GPU matte exception "+type(error).__name__+
+                          " job="+job+" reason="+str(error)[:220],flush=True)
+                    report_failure(s,job,error)
                 continue
         except requests.HTTPError as exc:
             code=exc.response.status_code if exc.response is not None else "unknown"
