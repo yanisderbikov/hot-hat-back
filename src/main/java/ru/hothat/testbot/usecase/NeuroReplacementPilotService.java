@@ -1807,7 +1807,7 @@ public class NeuroReplacementPilotService {
                            AND room_id LIKE 'hat-fac7edkeyboardgpu%'
                            AND state='failed' AND final_video_key IS NOT NULL
                            AND provider_requests->>'__diag.serverMatte'='failed'
-                           AND NOT (provider_requests ? '__diag.autoRescueUsed')
+                           AND NOT jsonb_exists(provider_requests,'__diag.autoRescueUsed')
                         """,autoRetryJobId);
                     if(rescued>0)LOG.info(
                             "RTX 4090 one-time recovered already-paid matte job={}",autoRetryJobId);
