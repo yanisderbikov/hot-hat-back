@@ -1824,6 +1824,10 @@ public class NeuroReplacementPilotService {
                 """,job.id);
             if(changed!=1)
                 throw new IOException("NEURO_GPU_ALPHA_PERSIST_RACE");
+            // SCRUM-68: only AFTER the final alpha is safely stored in S3 and
+            // the job is marked ready, allow the idle GPU to be archived.
+            // Other pending GPU jobs prevent Shelve; no new provider call.
+            if(gpuPower!=null)gpuPower.matteFinished();
             return Map.of("jobId",job.id,"status","ready","bytes",bytes.length);
         }catch(ResponseStatusException e){throw e;}
         catch(Exception e){
