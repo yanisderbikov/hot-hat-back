@@ -2385,9 +2385,12 @@ public class NeuroReplacementPilotService {
     }
 
     private static boolean keyboardRapVoiceResumeEligible(Job job,String ownerUid) {
+        return voiceResumeEligible(job,ownerUid,false);
+    }
+    private static boolean voiceResumeEligible(Job job,String ownerUid,boolean song) {
         return job!=null && ownerUid!=null && ownerUid.equals(job.ownerUid)
                 && "failed".equals(job.state)
-                && KEYBOARD_RAP_ASSIGNMENT.equals(job.sceneAssignment)
+                && (song?songMode(job)&&wan402RetryNotExhausted(job):KEYBOARD_RAP_ASSIGNMENT.equals(job.sceneAssignment))
                 && GAME_MODE.equals(job.providerRequests.get("character-mode"))
                 && WAN_VIDEO_MODEL_ID.equals(videoModelFor(job))
                 && (job.submittingModel==null || definiteWanReferenceSchema422(job) ||
@@ -2402,9 +2405,15 @@ public class NeuroReplacementPilotService {
 
     /** Read-only statuses and resume eligibility; NEVER a billable POST. */
     public Map<String,Object> keyboardRapRecoveryQuote(String ownerUid,String jobId) {
+        return voiceRecoveryQuote(ownerUid,jobId,false);
+    }
+    public Map<String,Object> songRecoveryQuote(String ownerUid,String jobId) {
+        return voiceRecoveryQuote(ownerUid,jobId,true);
+    }
+    private Map<String,Object> voiceRecoveryQuote(String ownerUid,String jobId,boolean song) {
         Job job=loadJobById(jobId);
         if(job==null||!ownerUid.equals(job.ownerUid)||
-                !KEYBOARD_RAP_ASSIGNMENT.equals(job.sceneAssignment))
+                !(song?songMode(job):KEYBOARD_RAP_ASSIGNMENT.equals(job.sceneAssignment)))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,
                     "NEURO_KEYBOARD_JOB_NOT_FOUND");
         Map<String,Object> quote=new LinkedHashMap<>();
@@ -2422,15 +2431,23 @@ public class NeuroReplacementPilotService {
         quote.put("wan402RetryCount",job.providerRequests.getOrDefault("__diag.wan402RetryCount","0"));
         quote.put("ambiguousPaidPost",job.submittingModel!=null && !schema422 && !balance402);
         quote.put("costOfStatusCheckRoubles",0);
-        boolean eligible=keyboardRapVoiceResumeEligible(job,ownerUid);
+        boolean eligible=voiceResumeEligible(job,ownerUid,song);
         boolean ready=eligible;
         Map<String,Object> account=balance402?genApiBalanceDiagnostic():Map.of();
         quote.put("railwayApiAccount",account);
+        if(song){
+            quote.put("remainingEstimateRoubles",409);
+            quote.put("wanReferenceSeconds",5);
+        }
         if(balance402) {
             Object verified=account.get("coversPublishedWanVideoPrice");
             // A disputed 402 is NEVER automatically retried without first
             // reading the exact API account's wallet on the same key.
             ready=ready && billingRetryAllowed && Boolean.TRUE.equals(verified);
+            if(song){
+                Object balance=account.get("balanceRubles");
+                ready=ready && balance instanceof Number n && n.doubleValue()>=409;
+            }
         }
         Map<String,String> stages=new LinkedHashMap<>();
         if(eligible) {
@@ -2453,6 +2470,11 @@ public class NeuroReplacementPilotService {
         quote.put("providerStates",stages);
         quote.put("canResume",ready);
         quote.put("nextPaidStage",ready?WAN_VIDEO_MODEL_ID:"");
+        if(song){
+            quote.put("note",ready?"Запись и оплаченный голос сохранены. Один повтор Wan после 402, затем Lip Sync; оценка оставшихся этапов 409 ₽.":
+                    "Продолжение пока заблокировано: проверь статус оплаченного голоса, доступный баланс и лимит ключа. Автоматических повторов нет.");
+            return quote;
+        }
         quote.put("note",balance402
                 ? (!billingRetryAllowed
                   ? "Вторая ошибка HTTP 402: повторные отправки Wan заблокированы для защиты баланса. Нужна сверка биллинга GenAPI."
@@ -2475,19 +2497,25 @@ public class NeuroReplacementPilotService {
      */
     public synchronized Map<String,Object> resumeKeyboardRapFromVoiceTimeout(
             String ownerUid,String jobId,boolean consented) {
+        return resumeVoiceAfterRejection(ownerUid,jobId,consented,false);
+    }
+    public synchronized Map<String,Object> resumeSongAfter402(String ownerUid,String jobId,boolean consented) {
+        return resumeVoiceAfterRejection(ownerUid,jobId,consented,true);
+    }
+    private Map<String,Object> resumeVoiceAfterRejection(String ownerUid,String jobId,boolean consented,boolean song) {
         if(!consented)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                 "NEURO_KEYBOARD_RECOVERY_EXPLICIT_CONSENT_REQUIRED");
         Job job=loadJobById(jobId);
         if(job==null||!ownerUid.equals(job.ownerUid))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,"NEURO_JOB_NOT_FOUND");
-        if(!keyboardRapVoiceResumeEligible(job,ownerUid))
+        if(!voiceResumeEligible(job,ownerUid,song))
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "NEURO_KEYBOARD_RECOVERY_NOT_ELIGIBLE_NO_PAID_RETRY");
         if(!enabled || key==null || key.isBlank() || jdbc==null ||
                 objectStore==null || !objectStore.configured())
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "NEURO_KEYBOARD_RECOVERY_PROVIDER_OR_ARCHIVE_NOT_READY");
-        Map<String,Object> quote=keyboardRapRecoveryQuote(ownerUid,jobId);
+        Map<String,Object> quote=voiceRecoveryQuote(ownerUid,jobId,song);
         if(!Boolean.TRUE.equals(quote.get("canResume")))
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "NEURO_KEYBOARD_VOICE_NOT_COMPLETE_NO_NEW_PAYMENT");
@@ -2536,7 +2564,7 @@ public class NeuroReplacementPilotService {
                    AND NOT jsonb_exists(provider_requests,'lipsync')
                    AND source_camera_key IS NOT NULL
                    AND source_voice_key IS NOT NULL
-                """,resumeStage,jobId,ownerUid,job.roomId,KEYBOARD_RAP_ASSIGNMENT,
+                """,resumeStage,jobId,ownerUid,job.roomId,song?SONG_ASSIGNMENT:KEYBOARD_RAP_ASSIGNMENT,
                 GAME_MODE,WAN_VIDEO_MODEL_ID,job.providerRequests.get("tts"),
                 job.providerRequests.get("chatterbox-speech"));
         if(claimed!=1)

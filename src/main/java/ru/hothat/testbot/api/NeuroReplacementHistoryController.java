@@ -85,6 +85,15 @@ public class NeuroReplacementHistoryController {
             @RequestPart("video") MultipartFile video,@RequestPart("voice") MultipartFile voice){
         return ResponseEntity.accepted().body(pilot.startSong(owner.uid(),testId,consented,video,voice));
     }
+    @GetMapping("/studio/song-five/{jobId}/recovery-quote")
+    public Map<String,Object> songRecoveryQuote(@AuthenticationPrincipal HotHatUser owner,@PathVariable String jobId){
+        return pilot.songRecoveryQuote(owner.uid(),jobId);
+    }
+    @PostMapping("/studio/song-five/{jobId}/resume-402")
+    public ResponseEntity<Map<String,Object>> resumeSong(@AuthenticationPrincipal HotHatUser owner,
+            @PathVariable String jobId,@RequestParam(name="consented",defaultValue="false") boolean consented){
+        return ResponseEntity.accepted().body(pilot.resumeSongAfter402(owner.uid(),jobId,consented));
+    }
     @GetMapping("/{jobId}/song-acting")
     public ResponseEntity<byte[]> songActing(@AuthenticationPrincipal HotHatUser owner,@PathVariable String jobId){
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store")
