@@ -1647,7 +1647,7 @@ public class NeuroReplacementPilotService {
     private static final String SONG_ASSIGNMENT="Человек смотрит в камеру и поёт «"+SONG_FIRST+
             "». Затем грозит кулаком в камеру и говорит «мяу».";
     private static boolean songMode(Job job) {
-        return job!=null && job.roomId.startsWith(SONG_ROOM_PREFIX) && SONG_ASSIGNMENT.equals(job.sceneAssignment);
+        return job!=null && job.roomId!=null && job.roomId.startsWith(SONG_ROOM_PREFIX) && SONG_ASSIGNMENT.equals(job.sceneAssignment);
     }
     private static String songRoom(String testId) {
         if(testId==null||!testId.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
@@ -3776,6 +3776,10 @@ public class NeuroReplacementPilotService {
                     "video_url",videoUrl,"audio_url",aligned,
                     "model","lipsync-1.9.0-beta","sync_mode",LIPSYNC_SYNC_MODE)));
             byte[] finalVideo=recoverPaidLipSyncVideo(job,finished);
+            if(songMode(job)){
+                String audioKey="neuro-replacements/"+job.ownerUid+"/"+job.id+"-lipsync-voice.wav";
+                finalVideo=muxWanAndVoice(finalVideo,objectStore.get(audioKey),scene.durationSeconds());
+            }
             verifyPlayableMp4(finalVideo,scene.durationSeconds());
             if(simpleUpload && probeMp4(finalVideo).seconds>10.05)
                 throw new IOException("NEURO_UPLOAD_RESULT_OVER_TEN_SECONDS");
