@@ -73,6 +73,23 @@ public class NeuroReplacementHistoryController {
      * exact keyboard-rap brief, no Lip Sync, and mandatory server RTX 4090 matte.
      * Older paid keyboard-rap routes remain unchanged for recovery/history.
      */
+    @GetMapping("/studio/song-five/config")
+    public Map<String,Object> songConfig(@AuthenticationPrincipal HotHatUser owner){return pilot.songConfig();}
+    @GetMapping("/studio/song-five/by-test/{testId}")
+    public Map<String,Object> songByTest(@AuthenticationPrincipal HotHatUser owner,@PathVariable String testId){
+        return pilot.songByTest(owner.uid(),testId);
+    }
+    @PostMapping(value="/studio/song-five",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String,Object>> startSong(@AuthenticationPrincipal HotHatUser owner,
+            @RequestParam("testId") String testId,@RequestParam(name="consented",defaultValue="false") boolean consented,
+            @RequestPart("video") MultipartFile video,@RequestPart("voice") MultipartFile voice){
+        return ResponseEntity.accepted().body(pilot.startSong(owner.uid(),testId,consented,video,voice));
+    }
+    @GetMapping("/{jobId}/song-acting")
+    public ResponseEntity<byte[]> songActing(@AuthenticationPrincipal HotHatUser owner,@PathVariable String jobId){
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store")
+                .contentType(MediaType.parseMediaType("video/mp4")).body(pilot.songOriginalActing(owner.uid(),jobId));
+    }
     @GetMapping("/studio/keyboard-rap/server/config")
     public Map<String,Object> keyboardRapServerConfig(
             @AuthenticationPrincipal HotHatUser owner) {

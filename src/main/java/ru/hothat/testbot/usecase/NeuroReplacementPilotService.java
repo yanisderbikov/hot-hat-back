@@ -1606,6 +1606,7 @@ public class NeuroReplacementPilotService {
     }
 
     private static NeuroScenePlan plannedSceneForJob(Job job) {
+        if(songMode(job))return songScene();
         if(job.sceneAssignment==null || job.sceneAssignment.isBlank())return null;
         if(isCharacterWorkflow(job))
             return NeuroScenePlan.planForCharacter(job.sceneAssignment);
@@ -1639,6 +1640,73 @@ public class NeuroReplacementPilotService {
             KEYBOARD_RAP_SPOKEN + "». После слов две недели делает паузу, без пения. " +
             "После речи ПОЛОЖИТ ТУ ЖЕ клавиатуру СНИЗУ за кадр на невидимый стол; " +
             "предмет полностью виден, не исчезает и не подменяется.";
+
+    private static final String SONG_ROOM_PREFIX="hat-fac7edsongfive";
+    private static final String SONG_FIRST="я могууууу почесать яйцо, пока течет мой любимый кетчуп";
+    private static final String SONG_SPOKEN=SONG_FIRST+" ... мяу";
+    private static final String SONG_ASSIGNMENT="Человек смотрит в камеру и поёт «"+SONG_FIRST+
+            "». Затем грозит кулаком в камеру и говорит «мяу».";
+    private static boolean songMode(Job job) {
+        return job!=null && job.roomId.startsWith(SONG_ROOM_PREFIX) && SONG_ASSIGNMENT.equals(job.sceneAssignment);
+    }
+    private static String songRoom(String testId) {
+        if(testId==null||!testId.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_SONG_TEST_ID_INVALID");
+        return SONG_ROOM_PREFIX+testId.replace("-","");
+    }
+    private static NeuroScenePlan songScene() {
+        return new NeuroScenePlan(SONG_ASSIGNMENT,SONG_SPOKEN,10,.35,
+                "BACKGROUND LOCK: one actor sings the first line, then raises one fist towards the camera and says meow.",
+                "Perform ONLY the provided Russian words once. Sing the first line a cappella in a playful melodic voice, "+
+                "stretch the vowel in могууууу. Finish the sung line, take a short pause, then say мяу as a spoken playful word, "+
+                "not sung. Complete everything within nine seconds, no backing music, no extra words or directions.");
+    }
+    public Map<String,Object> songConfig() {
+        if(!WAN_VIDEO_MODEL_ID.equals(newVideoModelId()))
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"NEURO_SONG_WAN_REQUIRED_NO_CHARGE");
+        Map<String,Object> q=new LinkedHashMap<>();
+        q.put("pipeline","wan5-voice-lipsync-local-clean-v2");
+        q.put("requestedAssignment",SONG_ASSIGNMENT);q.put("spokenText",SONG_SPOKEN);
+        q.put("durationSeconds",10);q.put("sourceRecordingSeconds",10);
+        q.put("wanReferenceSeconds",5);q.put("videoModel",WAN_VIDEO_MODEL_ID);
+        q.put("lipSyncEnabled",true);q.put("resolution","720p");
+        q.put("priceWanRoubles",375);q.put("priceLipSyncEstimateRoubles",34);
+        q.put("priceVoiceEstimateRoubles",2);q.put("priceTotalEstimateRoubles",411);
+        q.put("priceIsEstimate",true);q.put("readiness",readiness());
+        q.put("providerReady",enabled&&key!=null&&!key.isBlank());return q;
+    }
+    public Map<String,Object> songByTest(String ownerUid,String testId) {
+        Job job=existingRoomJob(songRoom(testId));
+        if(!songMode(job)||!ownerUid.equals(job.ownerUid))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"NEURO_SONG_JOB_NOT_FOUND");
+        return snapshot(job);
+    }
+    public Map<String,Object> startSong(String ownerUid,String testId,boolean consented,MultipartFile video,MultipartFile voice) {
+        String room=songRoom(testId);
+        if(!consented)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_SONG_EXPLICIT_CONSENT_REQUIRED");
+        if(!WAN_VIDEO_MODEL_ID.equals(newVideoModelId()))
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"NEURO_SONG_WAN_REQUIRED_NO_CHARGE");
+        if(video==null||voice==null||video.isEmpty()||voice.isEmpty()||
+                video.getSize()>MAX_VIDEO_BYTES||voice.getSize()>MAX_VOICE_BYTES)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_SONG_RECORDING_REQUIRED_NO_CHARGE");
+        try {
+            MediaProbe camera=probeMp4(video.getBytes()),mic=probeMp4(voice.getBytes());
+            if(!camera.video||!camera.audio||!mic.audio||
+               (camera.seconds>0&&(camera.seconds<9.2||camera.seconds>12))||
+               (mic.seconds>0&&(mic.seconds<9.2||mic.seconds>12)))
+                throw new IOException("recording length");
+        }catch(Exception e){
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_SONG_RECORD_TEN_SECONDS_NO_CHARGE");
+        }
+        return start(room,ownerUid,true,video,voice,0,SONG_ASSIGNMENT,10);
+    }
+    public byte[] songOriginalActing(String ownerUid,String id) {
+        Job job=loadJobById(id);
+        if(!songMode(job)||!ownerUid.equals(job.ownerUid))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"NEURO_SONG_JOB_NOT_FOUND");
+        try{return objectStore.get("neuro-replacements/"+ownerUid+"/"+id+"-paid-kling.mp4");}
+        catch(Exception e){throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_SONG_ACTING_NOT_READY");}
+    }
 
     // SCRUM-65: independent fresh test. Its finished clip is ALWAYS matted
     // on the Immers RTX 4090. Neither Lip Sync nor browser WebGPU is used.
@@ -3183,6 +3251,7 @@ public class NeuroReplacementPilotService {
         result.put("kling422RetryCount", job.kling422Retries);
         result.put("videoModel",videoModelFor(job));
         result.put("noLipSync",keyboardGpuMode(job));
+        if(songMode(job)){result.put("songLocalMatte",true);result.put("wanReferenceSeconds",5);}
         result.put("serverMatte",keyboardGpuMode(job)
                 ? job.providerRequests.getOrDefault("__diag.serverMatte","waiting-for-wan")
                 : "not-applicable");
@@ -3266,7 +3335,7 @@ public class NeuroReplacementPilotService {
         String keyPath="neuro-replacements/"+ownerUid+"/"+jobId+"-kling-reference.mp4";
         try {
             byte[] bytes=objectStore.get(keyPath);
-            verifyKlingElementReference(bytes,keyboardGpuMode(job));
+            verifyKlingElementReference(bytes,keyboardGpuMode(job),songMode(job));
             return bytes;
         } catch(Exception exception) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_REFERENCE_CLIP_NOT_YET_READY");
@@ -3579,7 +3648,7 @@ public class NeuroReplacementPilotService {
             // small-cost speech, including its actual duration and tempo.
             // If TTS/voice is 42s as in c1aec325, reject without Kling POST.
             // Validate server-only Wan video reference BEFORE any billable TTS.
-            NeuroVoiceReady preparedVoice=simpleUpload && !keyboardGpuMode(job)
+            NeuroVoiceReady preparedVoice=simpleUpload && !keyboardGpuMode(job) && !songMode(job)
                     ? prepareVerifiedNeuroVoice(job,scene,voice,voiceMime)
                     : null;
             String referenceKey="neuro-replacements/"+job.ownerUid+"/"+job.id+
@@ -3589,7 +3658,9 @@ public class NeuroReplacementPilotService {
                         ? "Готовлю видеореференс внешности для Wan 3"
                         : "Готовлю видеореференс внешности для GenAPI O3";
                 checkpoint(job);
-                byte[] sample=keyboardGpuMode(job)
+                byte[] sample=songMode(job)
+                        ? prepareVideoCharacterPreviewBytes(camera,cameraMime,voice,voiceMime,job.startSeconds,5.0)
+                        : keyboardGpuMode(job)
                         ? prepareVideoCharacterPreviewBytes(camera,cameraMime,
                                   voice,voiceMime,job.startSeconds,9.75)
                         : prepareVideoCharacterPreviewBytes(camera,cameraMime,
@@ -3619,13 +3690,14 @@ public class NeuroReplacementPilotService {
             // Validate the actual transcoded element sample, not merely the
             // player's original WebM. Kling O3 video-character references
             // require a compatible 3-8s MP4 with stable 24fps/1080p.
-            verifyKlingElementReference(objectStore.get(referenceKey),keyboardGpuMode(job));
+            verifyKlingElementReference(objectStore.get(referenceKey),keyboardGpuMode(job),songMode(job));
             if(preparedVoice==null && keyboardGpuMode(job))
                 preparedVoice=prepareVerifiedNeuroVoice(job,scene,voice,voiceMime);
             String cleanVideo=cleanGenApiInputUrl(job,referenceKey,"mp4");
             String cleanImage=cleanGenApiInputUrl(job,stillKey,"jpg");
             checkGenApiMediaDownload(cleanVideo,"video/mp4");
             checkGenApiMediaDownload(cleanImage,"image/jpeg");
+            if(songMode(job)&&preparedVoice==null)preparedVoice=prepareVerifiedNeuroVoice(job,scene,voice,voiceMime);
             // Build and validate the COMPLETE provider body BEFORE paidStage
             // marks submittingModel. A free local validation failure must
             // never be mistaken for an ambiguous paid POST.
@@ -3863,6 +3935,17 @@ public class NeuroReplacementPilotService {
                 "do NOT replay the video unchanged. Animate plausible mouth " +
                 "opening and closing during the Russian spoken line. The actual " +
                 "synthesized voice will be overlaid later without Lip Sync.";
+        if(SONG_ASSIGNMENT.equals(scene.assignment())) {
+            prompt="Photorealistic continuous 10-second webcam clip of the same real person from the identity video. "+
+                    "Preserve face, hair, clothes, original room, lighting and fixed camera. No cuts or other people. "+
+                    "From 0.35 to about 8 seconds look into the camera and sing the Russian line a cappella: «"+SONG_FIRST+
+                    "». Stretch the vowel in могууууу; natural singing mouth, expressive eyes and breathing. "+
+                    "After the sung line raise one clenched fist toward the camera in a playful warning, then say «мяу» "+
+                    "before the clip ends. One realistic hand, consistent fingers, natural depth and occlusion. "+
+                    "If a hand passes in front of the face it must remain in FRONT of the mouth, never draw lips over it. "+
+                    "Do not copy reference movements. No extra words, captions, props or scene changes. "+
+                    "Audio will be synthesized separately and Lip Sync applied afterwards.";
+        }
         if(prompt.length()>MAX_GENAPI_VISUAL_PROMPT_CHARS+300)
             throw new IllegalArgumentException("NEURO_WAN_PROMPT_TOO_LONG_NO_CHARGE");
         return Map.of(
@@ -4301,7 +4384,7 @@ public class NeuroReplacementPilotService {
     private byte[] prepareVideoCharacterPreviewBytes(byte[] videoBytes,String videoMime,
                                                       byte[] voiceBytes,String voiceMime,
                                                       double startSeconds,double clipSeconds) {
-        if(clipSeconds!=7.5 && clipSeconds!=9.75)
+        if(clipSeconds!=7.5 && clipSeconds!=9.75 && clipSeconds!=5.0)
             throw new IllegalArgumentException("NEURO_REFERENCE_DURATION_INVALID");
         if(videoBytes==null || voiceBytes==null || videoBytes.length==0 ||
                 voiceBytes.length==0 || videoBytes.length>MAX_VIDEO_BYTES ||
@@ -4351,7 +4434,7 @@ public class NeuroReplacementPilotService {
                 throw new IOException("NEURO_CHARACTER_PREVIEW_TRANSCODE_INVALID");
             byte[] sample=Files.readAllBytes(output);
             MediaProbe info=probeMp4(sample);
-            boolean acceptable=clipSeconds==9.75
+            boolean acceptable=clipSeconds==5.0?validSongReferenceDuration(info.seconds):clipSeconds==9.75
                     ? validWanGpuReferenceDuration(info.seconds)
                     : validKlingElementDuration(info.seconds);
             if(!info.video || !info.audio || !acceptable ||
@@ -4392,7 +4475,13 @@ public class NeuroReplacementPilotService {
         verifyKlingElementReference(mp4,false);
     }
 
+    private static boolean validSongReferenceDuration(double seconds) {
+        return Double.isFinite(seconds)&&seconds>=4.90&&seconds<=5.01;
+    }
     private void verifyKlingElementReference(byte[] mp4,boolean wanGpu) throws Exception {
+        verifyKlingElementReference(mp4,wanGpu,false);
+    }
+    private void verifyKlingElementReference(byte[] mp4,boolean wanGpu,boolean song) throws Exception {
         if(mp4==null||mp4.length<25_000||mp4.length>22*1024*1024)
             throw new IOException("NEURO_KLING_ELEMENT_SAMPLE_SIZE_INVALID_NO_CHARGE");
         Path file=Files.createTempFile("neuro-o3-element-audit-", ".mp4");
@@ -4410,7 +4499,7 @@ public class NeuroReplacementPilotService {
                 throw new IOException("NEURO_KLING_ELEMENT_FFPROBE_FAILED_NO_CHARGE");
             JsonNode data=json.readTree(probe.getInputStream());
             double seconds=data.path("format").path("duration").asDouble(0);
-            if(!(wanGpu ? validWanGpuReferenceDuration(seconds)
+            if(!(song?validSongReferenceDuration(seconds):wanGpu ? validWanGpuReferenceDuration(seconds)
                     : validKlingElementDuration(seconds)))
                 throw new IOException("NEURO_REFERENCE_DURATION_INVALID_NO_CHARGE");
             boolean video=false,audio=false;
