@@ -32,6 +32,7 @@ from config import (
 from game_client import GameClient
 from duet_liveness import DuetLiveness
 from card_prompts import CardPromptCoordinator
+from parody_pcm import ParodyPCM
 from guess_guidance import (
     CompoundTranscriptWindow, DUET_VOICE_GUESS_TOPIC,
     DUET_VOICE_FEEDBACK_TOPIC, duet_utterance_kind,
@@ -159,8 +160,11 @@ class HotHatPlayer(Agent):
     def __init__(self, game: GameClient, human_uid: str, *, smalltalk: bool = False,
                  should_greet: bool = False,
                  character_name: str = "Рублиша", personality: str = "",
-                 duet_role: str = "", recent_words: list[dict] | None = None):
+                 duet_role: str = "", recent_words: list[dict] | None = None,
+                 parody_voice: bool = False):
         self.game = game
+        self.parody_voice = parody_voice
+        self.parody_output_logged = False
         # Optional server-authoritative approval callback, registered only
         # for a live human+AI explainer in the worker. No guessed text or
         # secret is accepted as a model tool argument.
@@ -305,6 +309,39 @@ class HotHatPlayer(Agent):
                          + (DUET_VOICE_INSTRUCTIONS if duet_role
                             else VOICE_INSTRUCTIONS) + etiquette + smalltalk_rules
                          + " " + _history_prompt(recent_words))
+
+    async def realtime_audio_output_node(self, audio, model_settings):
+        # SDK-native realtime output hook: all listeners receive the SAME
+        # transformed RTP, without browser-side srcObject replacement.
+        # Other characters take the original SDK path byte-for-byte.
+        if not self.parody_voice:
+            async for frame in Agent.default.realtime_audio_output_node(self, audio, model_settings):
+                yield frame
+            return
+        processor = None
+        bypass = False
+        async for frame in Agent.default.realtime_audio_output_node(self, audio, model_settings):
+            if bypass:
+                yield frame
+                continue
+            try:
+                if processor is None or (processor.sample_rate, processor.channels) != (frame.sample_rate, frame.num_channels):
+                    processor = ParodyPCM(frame.sample_rate, frame.num_channels)
+                raw = bytes(frame.data)
+                pcm = processor.process(raw)
+                if len(pcm) != len(raw):
+                    raise ValueError("PCM size changed")
+                result = rtc.AudioFrame(data=pcm, sample_rate=frame.sample_rate,
+                    num_channels=frame.num_channels, samples_per_channel=frame.samples_per_channel)
+                if not self.parody_output_logged:
+                    logger.info("SCRUM-71 parody PCM published: rate=%s channels=%s", frame.sample_rate, frame.num_channels)
+                    self.parody_output_logged = True
+            except Exception:
+                # Never make a speaking bot inaudible if DSP fails.
+                logger.exception("SCRUM-71 parody PCM failed; restoring raw GPT-Live voice")
+                bypass = True
+                result = frame
+            yield result
 
     def prime_first_explainer_hint(self, state: dict) -> bool:
         """Feed the first card to an already answering GPT-Live model.
@@ -539,7 +576,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         agent = HotHatPlayer(game, human_uid, smalltalk=(mode == "smalltalk"),
                              should_greet=should_greet, character_name=character_name,
                              personality=personality, duet_role=duo_role,
-                             recent_words=initial.get("recentWords") or [])
+                             recent_words=initial.get("recentWords") or [],
+                             parody_voice=initial.get("characterId")=="zhirik")
         # SCRUM-52: return human+Rublisha to the original natural duplex
         # end-of-turn detection.  The 150/180ms thresholds were meant for
         # bot+bot speed rounds; applying them to a human fragmented speech
