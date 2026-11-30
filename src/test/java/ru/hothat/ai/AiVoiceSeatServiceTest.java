@@ -146,6 +146,20 @@ class AiVoiceSeatServiceTest {
     }
 
     @Test
+    void parodyCharacterIsLimitedToOwnerTestRoom() {
+        HotHatUser siteOwner=new HotHatUser("site-owner",null,null,true,true,false);
+        prepare(room(true),team(HUMAN),List.of(player(HUMAN,false)));
+        assertThrows(ApiException.class,()->seats.add(host,ROOM,TEAM,"zhirik"));
+        prepare(room(false),team(HUMAN),List.of(player(HUMAN,false)));
+        assertThrows(ApiException.class,()->seats.add(siteOwner,ROOM,TEAM,"zhirik"));
+        prepare(room(true),team(HUMAN),List.of(player(HUMAN,false)));
+        Map<String,Object> result=seats.add(siteOwner,ROOM,TEAM,"zhirik");
+        assertEquals("zhirik",result.get("characterId"));
+        assertEquals("Жирик (ИИ-пародия)",result.get("name"));
+        assertEquals("stone",AiVoiceCharacters.byId("zhirik").voice());
+    }
+
+    @Test
     void roomHostWithAdminRoleStillCannotStageTwoAiPlayers() {
         HotHatUser adminHost=new HotHatUser(HUMAN,null,null,true,false,false);
         prepare(room(false),team(),List.of());

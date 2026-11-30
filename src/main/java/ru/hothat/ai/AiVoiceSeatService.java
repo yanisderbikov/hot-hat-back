@@ -47,6 +47,9 @@ public class AiVoiceSeatService {
     public Map<String,Object> add(HotHatUser user, String roomId, String teamId, String characterId) {
         AiVoiceCharacters.Character character=AiVoiceCharacters.byId(characterId);
         Room room = requireHost(user, roomId);
+        if ("zhirik".equals(character.id()) && (!user.owner() || !Boolean.TRUE.equals(room.getIsTestRoom()))) {
+            throw ApiException.of("AI_PARODY_OWNER_TEST_ONLY",403);
+        }
         RoomTeam team = getterRoom.getTeam(roomId,teamId)
                 .orElseThrow(() -> ApiException.of("ROOM_TEAM_NOT_FOUND",404));
         List<RoomPlayer> players = getterRoom.getPlayers(roomId);

@@ -27,7 +27,7 @@ public class AiVoiceRoomController {
 
     public record AddRequest(@NotBlank
          @Pattern(regexp="^[A-Za-z0-9_-]{1,80}$") String teamId,
-         @Pattern(regexp="^(rublisha|bubnil|shustrik|mudrila|plut)$") String characterId) {}
+         @Pattern(regexp="^(rublisha|bubnil|shustrik|mudrila|plut|zhirik)$") String characterId) {}
 
     @PostMapping
     public ResponseEntity<Map<String,Object>> add(
