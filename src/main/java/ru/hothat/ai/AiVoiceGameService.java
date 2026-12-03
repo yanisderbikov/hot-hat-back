@@ -107,6 +107,11 @@ public class AiVoiceGameService {
         view.put("characterName",character.name());
         view.put("voice",character.voice());
         view.put("personality",character.personality());
+        if("zhirik".equals(character.id())){
+            var preparation=ZhirikPreparation.get(u.getRoomId(),u.getBotUid());
+            view.put("preparedStyle",preparation.ready()?preparation.notes():"");
+            view.put("prepareOnly",smalltalk && u.getTurnKey()!=null && u.getTurnKey().startsWith("smalltalk:prepare:"));
+        }
         view.put("humanUid",valid.humanUid()); // legacy key: linked teammate identity
         boolean duo=AiVoiceSeatPolicy.isAi(valid.humanUid());
         view.put("aiDuo",duo);
@@ -127,6 +132,18 @@ public class AiVoiceGameService {
         // Only previously resolved (never upcoming/secret) words from this AI team.
         view.put("recentWords",wordMemory.recent(u.getRoomId(),g.getGameNumber(),u.getTeamId()));
         return view;
+    }
+
+    public Map<String,Object> preparation(String sessionId,int percent,String stage,String notes){
+        Verified v=verify(sessionId);
+        AiVoiceSession u=v.usage();
+        if(!"smalltalk".equals(u.getMode())||u.getTurnKey()==null||!u.getTurnKey().startsWith("smalltalk:prepare:"))
+            throw ApiException.of("AI_PREPARATION_ONLY",403);
+        if(!Set.of("warming","connecting","listening","analyzing","ready","failed").contains(stage)
+                ||percent<5||percent>100||notes!=null&&notes.length()>600)
+            throw ApiException.of("AI_PREPARATION_INVALID",400);
+        boolean ok=ZhirikPreparation.update(u.getRoomId(),u.getBotUid(),sessionId,percent,stage,notes);
+        return Map.of("accepted",ok);
     }
 
     @Transactional

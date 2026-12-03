@@ -45,18 +45,49 @@ public class AiVoiceSmallTalkService {
 
     public Map<String,Object> status(HotHatUser user,String roomId,String botUid) {
         requireAccess(user,roomId,botUid);
-        return usage.activeSessions().stream()
+        Map<String,Object> result=new java.util.LinkedHashMap<>(usage.activeSessions().stream()
                 .filter(s->"smalltalk".equals(s.getMode())
                         && s.getRoomId().equals(roomId) && s.getBotUid().equals(botUid)
                         && user.uid().equals(s.getSpeakerUid()))
                 .findFirst().map(s->Map.<String,Object>of("active",
                         !"stopping".equals(s.getStatus()),"status",s.getStatus(),
                         "sessionId",s.getSessionId(),"mode","smalltalk"))
-                .orElseGet(()->Map.of("active",false,"status","idle","mode","smalltalk"));
+                .orElseGet(()->Map.of("active",false,"status","idle","mode","smalltalk")));
+        var prep=ZhirikPreparation.get(roomId,botUid);
+        if(!prep.session().isBlank()&&!prep.ready()){
+            var row=usage.byId(prep.session()).orElse(null);
+            if(row!=null && List.of("finished","failed").contains(row.getStatus())){
+                ZhirikPreparation.update(roomId,botUid,prep.session(),prep.percent(),"failed","");
+                prep=ZhirikPreparation.get(roomId,botUid);
+            }
+        }
+        boolean preparing=Boolean.TRUE.equals(result.get("active")) && prep.session().equals(result.get("sessionId"));
+        result.put("preparing",preparing);
+        result.put("preparationPercent",prep.percent());
+        result.put("preparationStage",prep.stage());
+        result.put("preparationReady",prep.ready()&&!preparing);
+        return result;
     }
 
     public Map<String,Object> start(HotHatUser owner,String roomId,String botUid) {
+        return start(owner,roomId,botUid,false);
+    }
+
+    public Map<String,Object> prepare(HotHatUser owner,String roomId,String botUid){
+        return start(owner,roomId,botUid,true);
+    }
+
+    private Map<String,Object> start(HotHatUser owner,String roomId,String botUid,boolean prepare){
         Room room=requireAccess(owner,roomId,botUid);
+        if(prepare){
+            var bot=rooms.getPlayer(roomId,botUid).orElseThrow();
+            var speaker=rooms.getPlayer(roomId,owner.uid()).orElseThrow();
+            if(!"setup".equals(room.getPhase())||!Boolean.TRUE.equals(room.getIsTestRoom())
+                    ||!"zhirik".equals(AiVoiceCharacters.byName(bot.getName()).id())
+                    ||bot.getTeamId()==null||!bot.getTeamId().equals(speaker.getTeamId()))
+                throw ApiException.of("AI_PREPARATION_NOT_ALLOWED",403);
+            if(ZhirikPreparation.get(roomId,botUid).ready())return status(owner,roomId,botUid);
+        }
         // Never play an off-turn AI's smalltalk during another team's game.
         // This also prevents Bubnil's male voice overlapping Rublisha's turn.
         if(List.of("turnIntro","active","appeal").contains(room.getPhase()))
@@ -72,21 +103,24 @@ public class AiVoiceSmallTalkService {
             throw ApiException.of("AI_VOICE_SESSION_ALREADY_RUNNING",409);
         }
         int gameNumber=room.getGameNumber()==null?0:room.getGameNumber();
-        String key="smalltalk:"+UUID.randomUUID().toString().replace("-","");
+        String key=(prepare?"smalltalk:prepare:":"smalltalk:")+UUID.randomUUID().toString().replace("-","");
         AiVoiceSession created=usage.reserve(roomId,gameNumber,
                 rooms.getPlayer(roomId,botUid).map(RoomPlayer::getTeamId).orElse(""),
                 botUid,key,owner.uid());
+        if(prepare)ZhirikPreparation.begin(roomId,botUid,created.getSessionId());
         try {
             boolean greet=usage.shouldGreet(roomId,gameNumber,botUid,created.getSessionId());
             String metadata=mapper.writeValueAsString(Map.of(
                     "sessionId",created.getSessionId(),"roomId",roomId,
                     "botUid",botUid,"mode","smalltalk","speakerUid",owner.uid(),
-                    "gameNumber",gameNumber,"shouldGreet",greet,"maxSessionSeconds",180));
+                    "gameNumber",gameNumber,"shouldGreet",greet,"maxSessionSeconds",prepare?45:180,
+                    "prepareOnly",prepare));
             Map<String,Object> result=livekit.createAiDispatch(roomId,metadata);
             usage.markDispatched(created.getSessionId(),String.valueOf(result.getOrDefault("id","")));
             log.info("Rublisha owner smalltalk dispatched room={} session={}",roomId,created.getSessionId());
         }catch(Exception e){
             usage.failDispatch(created.getSessionId(),"DISPATCH_FAILED");
+            if(prepare)ZhirikPreparation.update(roomId,botUid,created.getSessionId(),5,"failed","");
             log.warn("Rublisha smalltalk dispatch failed room={}: {}",roomId,e.getMessage());
             throw ApiException.of("AI_SMALLTALK_DISPATCH_FAILED",502);
         }

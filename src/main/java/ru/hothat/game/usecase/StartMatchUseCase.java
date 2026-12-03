@@ -91,6 +91,14 @@ public class StartMatchUseCase {
             throw ApiException.of("TEAMS_NOT_READY", 409);
         }
 
+        // The fictional owner-only parody must complete the separate
+        // reference preparation before a first match. No other bot is gated.
+        for(MatchPlayer player:playing){
+            if(ru.hothat.ai.AiVoiceSeatPolicy.isAi(player.getUid())
+                    && "Жирик (ИИ-пародия)".equals(player.displayName())
+                    && !ru.hothat.ai.ZhirikPreparation.get(roomId,player.getUid()).ready())
+                throw ApiException.of("AI_ZHIRIK_NOT_PREPARED",409);
+        }
         List<String> words = wordSubmissions.collect(roomId, BAG_LIMIT);
         if (words.size() < MINIMUM_WORDS) {
             throw ApiException.of("NOT_ENOUGH_WORDS", 409);

@@ -29,6 +29,12 @@ public class AiVoiceSmallTalkController {
             @PathVariable @RoomId String roomId,@PathVariable String botUid){
         return ResponseEntity.ok(service.start(user,roomId,botUid));
     }
+    @PostMapping("/prepare")
+    public ResponseEntity<Map<String,Object>> prepare(
+            @AuthenticationPrincipal HotHatUser user,
+            @PathVariable @RoomId String roomId,@PathVariable String botUid){
+        return ResponseEntity.ok(service.prepare(user,roomId,botUid));
+    }
     @DeleteMapping
     public ResponseEntity<Map<String,Object>> stop(
             @AuthenticationPrincipal HotHatUser user,

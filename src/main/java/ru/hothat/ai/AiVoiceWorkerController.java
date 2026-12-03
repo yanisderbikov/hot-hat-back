@@ -42,6 +42,16 @@ public class AiVoiceWorkerController {
     public record UsageReport(double voiceSeconds,long backendInputTokens,
                               long backendOutputTokens,boolean finished,String errorCode) {}
 
+    public record PreparationReport(int percent,String stage,String notes) {}
+
+    @PostMapping("/preparation")
+    public ResponseEntity<Map<String,Object>> preparation(@PathVariable String sessionId,
+            @RequestHeader(value="X-HH-AI-WORKER-KEY",required=false) String secret,
+            @RequestBody PreparationReport body){
+        authenticate(secret);
+        return ResponseEntity.ok(game.preparation(sessionId,body.percent(),body.stage(),body.notes()));
+    }
+
     @GetMapping("/context")
     public ResponseEntity<Map<String,Object>> context(@PathVariable String sessionId,
             @RequestHeader(value="X-HH-AI-WORKER-KEY",required=false) String secret) {

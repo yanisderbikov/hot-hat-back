@@ -219,6 +219,7 @@ public class AiVoiceUsageService {
         return sessions.findByRoomIdAndGameNumberOrderByCreatedAtDesc(roomId,gameNumber).stream()
                 .noneMatch(s -> !Objects.equals(currentSessionId,s.getSessionId())
                         && (botUid==null || Objects.equals(botUid,s.getBotUid()))
+                        && (s.getTurnKey()==null||!s.getTurnKey().startsWith("smalltalk:prepare:"))
                         && s.getStartedAt()!=null);
     }
 
