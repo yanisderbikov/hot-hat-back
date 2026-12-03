@@ -30,7 +30,7 @@ public class RvcPreviewController {
     private static final Set<Integer> RATES = Set.of(16000, 24000, 32000, 40000, 48000);
     private final HttpClient client = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(12)).followRedirects(HttpClient.Redirect.NEVER).build();
-    private final Semaphore admission = new Semaphore(1);
+    private final Semaphore admission = new Semaphore(3);
 
     @Value("${HOT_HAT_RVC_PREVIEW_ENABLED:false}") private boolean enabled;
     @Value("${HOT_HAT_RVC_URL:}") private String url;
@@ -81,7 +81,7 @@ public class RvcPreviewController {
         if (!admission.tryAcquire()) throw ApiException.of("RVC_BUSY", 503);
         try {
             var builder = HttpRequest.newBuilder(URI.create(INTERNAL + path))
-                    .timeout(Duration.ofSeconds(audio ? 5 : 55))
+                    .timeout(Duration.ofSeconds(audio ? 9 : 55))
                     .header("Authorization", "Bearer " + token)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body));
             if ("/stream/close".equals(path)) builder.header("X-Stream-Id",streamId);
@@ -98,8 +98,10 @@ public class RvcPreviewController {
                 byte[] data = input.readNBytes(limit + 1);
                 if (data.length > limit || (audio && data.length != limit))
                     throw ApiException.of("RVC_INVALID_RESPONSE", 503);
-                return ResponseEntity.ok()
-                        .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                var result = ResponseEntity.ok()
+                        .header(HttpHeaders.CACHE_CONTROL, "private, no-store");
+                response.headers().firstValue("X-RVC-Compute-Ms").ifPresent(v -> result.header("X-RVC-Compute-Ms", v));
+                return result
                         .contentType(audio ? MediaType.APPLICATION_OCTET_STREAM : MediaType.APPLICATION_JSON)
                         .body(data);
             }

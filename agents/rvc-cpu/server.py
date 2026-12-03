@@ -138,10 +138,22 @@ async def convert_block(request:Request):
             raise HTTPException(413,"Block too large")
     if len(raw)!=expected:
         raise HTTPException(400,"Wrong block size")
-    try:
-        await asyncio.wait_for(lock.acquire(),timeout=1.5)
-    except asyncio.TimeoutError:
-        raise HTTPException(503,"Busy")
+    # Two browser requests may be in flight across the WAN. Preserve RVC
+    # stream order even when HTTP requests reach this worker out of order.
+    deadline=time.monotonic()+6
+    while True:
+        try:
+            await asyncio.wait_for(lock.acquire(),timeout=max(.01,deadline-time.monotonic()))
+        except asyncio.TimeoutError:
+            raise HTTPException(503,"Busy")
+        state=engine.streams.get(stream) if engine is not None else None
+        expected_seq=state["seq"] if state is not None else 0
+        if seq<=expected_seq:
+            break
+        lock.release()
+        if time.monotonic()>=deadline:
+            raise HTTPException(503,"Waiting for previous block")
+        await asyncio.sleep(.02)
     try:
         try:
             proc=await asyncio.to_thread(get_engine)
