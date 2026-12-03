@@ -15,6 +15,7 @@ log=logging.getLogger("rvc")
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
 lock=asyncio.Lock()
 engine=None
+jwks_client=None
 AUD="hot-hat-rvc-bootstrap"
 ISS="https://token.actions.githubusercontent.com"
 REPO="yanisderbikov/hot-hat"
@@ -26,6 +27,7 @@ def authenticate(request):
         raise HTTPException(401,"Unauthorized")
 
 def bootstrap_auth(request):
+    global jwks_client
     if os.getenv("RVC_BOOTSTRAP_ENABLED","false").lower()!="true":
         raise HTTPException(404,"Not found")
     auth=request.headers.get("authorization","")
@@ -33,9 +35,10 @@ def bootstrap_auth(request):
         raise HTTPException(401,"Unauthorized")
     try:
         import jwt
-        jwks=jwt.PyJWKClient(ISS+"/.well-known/jwks",cache_keys=True,timeout=5)
+        if jwks_client is None:
+            jwks_client=jwt.PyJWKClient(ISS+"/.well-known/jwks",cache_keys=True,timeout=5)
         token=auth[7:]
-        key=jwks.get_signing_key_from_jwt(token).key
+        key=jwks_client.get_signing_key_from_jwt(token).key
         claims=jwt.decode(token,key,algorithms=["RS256"],audience=AUD,issuer=ISS,
             options={"require":["exp","iat","iss","aud","sub"]})
         if claims.get("repository")!=REPO or claims.get("repository_id")!="1340850940" or claims.get("ref")!="refs/heads/new-dev" or claims.get("workflow_ref")!=WORKFLOW or claims.get("repository_visibility")!="private":
@@ -47,7 +50,9 @@ def get_engine():
     global engine
     if engine is None:
         model,index=prepare(Path(os.getenv("RVC_CACHE_DIR","/tmp/private-rvc")))
-        engine=Engine(model,index)
+        candidate=Engine(model,index)
+        candidate.warmup()
+        engine=candidate
     return engine
 
 @app.get("/health")
@@ -127,8 +132,10 @@ async def convert_block(request:Request):
             raise HTTPException(400,"Wrong block size")
         try:
             proc=await asyncio.to_thread(get_engine)
+            started=time.monotonic()
             pcm=await asyncio.to_thread(proc.process,stream,seq,rate,bytes(raw))
-            return Response(pcm,media_type="application/octet-stream")
+            elapsed=round((time.monotonic()-started)*1000)
+            return Response(pcm,media_type="application/octet-stream",headers={"X-RVC-Compute-Ms":str(elapsed)})
         except ValueError:
             raise HTTPException(400,"Invalid stream")
         except Exception:

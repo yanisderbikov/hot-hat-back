@@ -1,5 +1,6 @@
 """One shared CPU model, isolated short-lived per-stream pitch/audio state."""
 import math
+import os
 import time
 from collections import OrderedDict
 
@@ -25,8 +26,11 @@ class Engine:
         from infer.cli import create_config
         from infer.rtrvc import RVC
         self.np,self.torch=np,torch
-        torch.set_num_threads(2)
-        torch.set_num_interop_threads(1)
+        torch.set_num_threads(max(1,min(4,int(os.getenv('RVC_CPU_THREADS','2')))))
+        try:
+            torch.set_num_interop_threads(1)
+        except RuntimeError:
+            pass
         faiss.omp_set_num_threads(1)
         cfg=create_config()
         if torch.cuda.is_available() or str(cfg.device)!="cpu" or cfg.is_half:
@@ -42,6 +46,17 @@ class Engine:
         self.fade=OVERLAP_MS*40
         self.nout=BLOCK_MS*40
         self.window=torch.sin(torch.linspace(0,math.pi/2,self.fade))**2
+
+    def warmup(self):
+        np=self.np
+        t=np.arange(self.block,dtype=np.float32)/16000
+        raw=np.rint(np.sin(2*np.pi*220*t)*2000).astype("<i2").tobytes()
+        key="internal-warmup"
+        try:
+            self.process(key,0,16000,raw)
+            self.process(key,1,16000,raw)
+        finally:
+            self.streams.pop(key,None)
 
     def process(self,stream,seq,rate,data):
         from scipy.signal import resample_poly
