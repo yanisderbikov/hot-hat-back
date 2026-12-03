@@ -34,6 +34,7 @@ from duet_liveness import DuetLiveness
 from card_prompts import CardPromptCoordinator
 from parody_pcm import ParodyPCM
 from rvc_output import RVCClient, convert_audio
+from zhirik_style import ZHRIK_STYLE, ZHRIK_BACKEND_STYLE
 from guess_guidance import (
     CompoundTranscriptWindow, DUET_VOICE_GUESS_TOPIC,
     DUET_VOICE_FEEDBACK_TOPIC, duet_utterance_kind,
@@ -311,7 +312,8 @@ class HotHatPlayer(Agent):
                          "Тебя зовут " + character_name + ". " + personality + " "
                          + (DUET_VOICE_INSTRUCTIONS if duet_role
                             else VOICE_INSTRUCTIONS) + etiquette + smalltalk_rules
-                         + " " + _history_prompt(recent_words))
+                         + " " + _history_prompt(recent_words)
+                         + (" " + ZHRIK_STYLE if parody_voice else ""))
 
     async def realtime_audio_output_node(self, audio, model_settings):
         # SDK-native realtime output hook: all listeners receive the SAME
@@ -591,15 +593,21 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                              parody_voice=initial.get("characterId")=="zhirik")
         rvc_warmup_task = None
         if agent.rvc_client is not None:
-            async def warm_rvc():
-                try:
-                    await asyncio.wait_for(asyncio.to_thread(agent.rvc_client.warmup), timeout=40)
-                    agent.rvc_ready = True
-                    logger.info("SCRUM-71 private CPU RVC ready")
-                except Exception:
-                    logger.warning("SCRUM-71 RVC unavailable; keeping existing parody effect")
-            # A cold model must not delay or shorten a paid game turn.
-            rvc_warmup_task = asyncio.create_task(warm_rvc())
+            # Resolve the audio path before paid speech begins. Do not switch
+            # from DSP to RVC midway through the same voice session.
+            try:
+                await asyncio.wait_for(asyncio.to_thread(agent.rvc_client.warmup), timeout=40)
+                agent.rvc_ready = True
+                logger.info("SCRUM-71 RVC warmed before first voice frame")
+            except Exception:
+                logger.warning("SCRUM-71 RVC startup unavailable; fixed DSP for this session")
+                agent.rvc_client = None
+            try:
+                fresh = await game.context()
+                if str(fresh.get("botUid","")) != bot_uid or str(fresh.get("mode","game")) != mode:
+                    return
+            except Exception:
+                return
         # SCRUM-52: return human+Rublisha to the original natural duplex
         # end-of-turn detection.  The 150/180ms thresholds were meant for
         # bot+bot speed rounds; applying them to a human fragmented speech
@@ -627,7 +635,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             extra_kwargs={"responses_options": {
                 "model": BACKEND_MODEL,
                 "instructions": (DUET_BACKEND_INSTRUCTIONS if is_duo
-                                 else BACKEND_INSTRUCTIONS),
+                                 else BACKEND_INSTRUCTIONS) + (" " + ZHRIK_BACKEND_STYLE if agent.parody_voice else ""),
             }},
         ))
         stop = asyncio.Event()
