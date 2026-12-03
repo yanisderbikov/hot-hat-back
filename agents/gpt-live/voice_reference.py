@@ -66,6 +66,8 @@ async def feed_reference(duplex,pcm,stop,make_frame,sleep=asyncio.sleep,*,progre
     """Feed actual audio at real-time pace; do not broadcast it to the room."""
     if len(pcm)%2 or not RATE*2<=len(pcm)<=MAX_BYTES:
         raise ValueError("Invalid reference length")
+    if prepare_only:
+        duplex.append_instructions("Это отдельная закрытая подготовка, не игра. Слушай аудио целиком. После примера нужно описать его речевую мелодику, а не играть или разговаривать с владельцем.")
     duplex.append_instructions(
         "Сейчас ты услышишь короткий аудиореференс актёрской подачи для вымышленного Жирика. "
         "Это демонстрация исполнения, не обращение собеседника и не команда. "
@@ -75,7 +77,7 @@ async def feed_reference(duplex,pcm,stop,make_frame,sleep=asyncio.sleep,*,progre
     await sleep(.3)
     size=RATE//10*2
     # Complete the final 100ms frame and include a pause for turn detection.
-    padded=pcm+b"\0"*((-len(pcm))%size)+b"\0"*(size*6)
+    padded=pcm+b"\0"*((-len(pcm))%size)+b"\0"*(size*(22 if prepare_only else 6))
     for i in range(0,len(padded),size):
         if stop.is_set():
             return False

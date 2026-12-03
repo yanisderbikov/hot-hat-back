@@ -1851,16 +1851,41 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 accepted=asyncio.Event()
                 sample_sent=False
                 saved_notes=""
+                reference_heard=False
+                response_parts=[]
+                duplex=agent.duplex_session
+                # Capture provider events directly, even with RTP output disabled.
+                def heard_reference(event):
+                    nonlocal reference_heard
+                    if str(getattr(event,"transcript","") or "").strip():
+                        reference_heard=True
+                def heard_analysis(event):
+                    if not sample_sent or not reference_heard or accepted.is_set():
+                        return
+                    response_parts.append(str(getattr(event,"text","") or ""))
+                    value="".join(response_parts)
+                    # A marker is requested explicitly so an ordinary reaction
+                    # to the recording cannot be mistaken for acting notes.
+                    match=re.search(r"наблюдения\s*[:.\-]?\s*(.+?)\s*конец\b",value,re.I|re.S)
+                    if match:
+                        store_notes(match.group(1))
+                def store_notes(notes):
+                    nonlocal saved_notes
+                    value=" ".join(str(notes or "").split())[:600]
+                    if len(value)<35 or not reference_heard:
+                        return False
+                    saved_notes=value
+                    accepted.set()
+                    return True
+                duplex.on("input_audio_transcription_completed",heard_reference)
+                duplex.on("transcript_delta",heard_analysis)
                 async def capture(notes):
                     nonlocal saved_notes
                     if not sample_sent or accepted.is_set():
                         return "Дождись полного окончания аудиопримера."
-                    value=" ".join(str(notes or "").split())[:600]
-                    if len(value)<35:
-                        return "Опиши хотя бы два конкретных свойства подачи."
-                    saved_notes=value
-                    accepted.set()
-                    return "Наблюдения записаны. Не говори вслух."
+                    if not store_notes(notes):
+                        return "Дождись аудио и опиши хотя бы два свойства подачи."
+                    return "Наблюдения записаны."
                 agent.preparation_callback=capture
                 try:
                     if not auto_reference:
@@ -1877,22 +1902,38 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     if not sample_sent:
                         raise RuntimeError("REFERENCE_INTERRUPTED")
                     await game.preparation(85,"analyzing")
-                    agent.duplex_session.append_instructions(
-                        "Аудиопример полностью завершён. СЕЙЧАС вызови save_acting_observations "
-                        "с конкретными услышанными особенностями актёрской подачи. Не озвучивай ответ.")
-                    session.generate_reply(instructions="Выполни save_acting_observations по только что услышанной записи. Не говори вслух.")
-                    await asyncio.wait_for(accepted.wait(),timeout=15)
+                    # No competing generate_reply / tool-only instruction.
+                    # Spoken analysis is consumed internally, never played to the room.
+                    duplex.append_instructions(
+                        "Сейчас специальное исключение из обычных игровых правил: "
+                        "произнеси краткое описание услышанной подачи. Начни словом НАБЛЮДЕНИЯ, "
+                        "затем назови темп, паузы, акценты и интонацию, закончи словом КОНЕЦ. "
+                        "Это внутренний ответ, игроки его не услышат.")
+                    duplex.append_commentary(
+                        "Произнеси сейчас: НАБЛЮДЕНИЯ: затем 2–4 конкретных свойства только что "
+                        "услышанной речи, затем КОНЕЦ. Не цитируй запись.")
+                    try:
+                        await asyncio.wait_for(accepted.wait(),timeout=12)
+                    except asyncio.TimeoutError:
+                        if not reference_heard:
+                            raise RuntimeError("REFERENCE_NOT_TRANSCRIBED")
+                        # Retry the analysis request once, not the paid audio upload.
+                        duplex.append_commentary("Ответь сейчас в формате НАБЛЮДЕНИЯ: описание речевой подачи. КОНЕЦ.")
+                        await asyncio.wait_for(accepted.wait(),timeout=10)
                     result=await game.preparation(100,"ready",saved_notes)
                     if not result.get("accepted"):
                         raise RuntimeError("PREPARATION_STATE_REJECTED")
                     logger.info("SCRUM-71 preparation audio and acting observations accepted")
                 except Exception as exc:
                     error_code="ZH_PREP_FAILED"
-                    logger.warning("SCRUM-71 preparation failed: %s",type(exc).__name__)
+                    logger.warning("SCRUM-71 preparation failed: %s: %s",type(exc).__name__,str(exc))
                     try:
-                        await game.preparation(85,"failed")
+                        await game.preparation(85,"failed",("REFERENCE_NOT_TRANSCRIBED" if not reference_heard else "ANALYSIS_NO_RESPONSE") if isinstance(exc,(TimeoutError,RuntimeError)) else type(exc).__name__)
                     except Exception:
                         pass
+                finally:
+                    duplex.off("input_audio_transcription_completed",heard_reference)
+                    duplex.off("transcript_delta",heard_analysis)
                 return
 
             # Only an already-authorized owner smalltalk session can accept a
