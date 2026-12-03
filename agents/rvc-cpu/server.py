@@ -1,0 +1,119 @@
+"""Private RVC HTTP worker. No audio files or audio logging."""
+import asyncio
+import hmac
+import logging
+import os
+import re
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from model_store import DIGEST, ARCHIVE_BYTES, upload_url, prepare
+from stream import Engine, block_bytes, BLOCK_MS, DELAY_MS
+
+log=logging.getLogger("rvc")
+app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
+lock=asyncio.Lock()
+engine=None
+AUD="hot-hat-rvc-bootstrap"
+ISS="https://token.actions.githubusercontent.com"
+REPO="yanisderbikov/hot-hat"
+WORKFLOW=REPO+"/.github/workflows/rvc-cpu-transfer.yml@refs/heads/new-dev"
+
+def authenticate(request):
+    token=os.getenv("HOT_HAT_RVC_TOKEN","")
+    if not token or not hmac.compare_digest(request.headers.get("authorization",""),"Bearer "+token):
+        raise HTTPException(401,"Unauthorized")
+
+def bootstrap_auth(request):
+    if os.getenv("RVC_BOOTSTRAP_ENABLED","false").lower()!="true":
+        raise HTTPException(404,"Not found")
+    auth=request.headers.get("authorization","")
+    if not auth.startswith("Bearer "):
+        raise HTTPException(401,"Unauthorized")
+    try:
+        import jwt
+        jwks=jwt.PyJWKClient(ISS+"/.well-known/jwks",cache_keys=True,timeout=5)
+        token=auth[7:]
+        key=jwks.get_signing_key_from_jwt(token).key
+        claims=jwt.decode(token,key,algorithms=["RS256"],audience=AUD,issuer=ISS,
+            options={"require":["exp","iat","iss","aud","sub"]})
+        if claims.get("repository")!=REPO or claims.get("repository_id")!="1340850940" or claims.get("ref")!="refs/heads/new-dev" or claims.get("workflow_ref")!=WORKFLOW or claims.get("repository_visibility")!="private":
+            raise ValueError("Untrusted workflow")
+    except Exception:
+        raise HTTPException(401,"Unauthorized")
+
+def get_engine():
+    global engine
+    if engine is None:
+        model,index=prepare(Path(os.getenv("RVC_CACHE_DIR","/tmp/private-rvc")))
+        engine=Engine(model,index)
+    return engine
+
+@app.get("/health")
+async def health():
+    return {"status":"ok","device":"cpu"}
+
+@app.post("/bootstrap/upload-url")
+async def bootstrap(request:Request):
+    await asyncio.to_thread(bootstrap_auth,request)
+    if engine is not None:
+        raise HTTPException(409,"Already initialized")
+    return {"url":await asyncio.to_thread(upload_url),"sha256":DIGEST,"bytes":ARCHIVE_BYTES}
+
+@app.post("/bootstrap/verify")
+async def verify(request:Request):
+    await asyncio.to_thread(bootstrap_auth,request)
+    if lock.locked():
+        raise HTTPException(503,"Busy")
+    async with lock:
+        try:
+            t=time.monotonic()
+            await asyncio.to_thread(get_engine)
+            return {"ready":True,"device":"cpu","sha256":DIGEST,"load_ms":round((time.monotonic()-t)*1000)}
+        except Exception:
+            log.exception("Model initialization failed")
+            raise HTTPException(503,"Model unavailable")
+
+@app.get("/ready")
+async def ready(request:Request):
+    authenticate(request)
+    return {"ready":engine is not None,"block_ms":BLOCK_MS,"delay_ms":DELAY_MS}
+
+@app.post("/convert")
+async def convert(request:Request):
+    authenticate(request)
+    try:
+        rate=int(request.headers.get("x-sample-rate",""))
+        seq=int(request.headers.get("x-sequence",""))
+        stream=request.headers.get("x-stream-id","")
+        expected=block_bytes(rate)
+        if not re.fullmatch(r"[0-9a-f]{32}",stream) or not 0<=seq<1000:
+            raise ValueError()
+        if int(request.headers.get("content-length",""))!=expected:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(400,"Invalid PCM request")
+    if lock.locked():
+        raise HTTPException(503,"Busy")
+    async with lock:
+        raw=bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw)>expected:
+                raise HTTPException(413,"Block too large")
+        if len(raw)!=expected:
+            raise HTTPException(400,"Wrong block size")
+        try:
+            proc=await asyncio.to_thread(get_engine)
+            pcm=await asyncio.to_thread(proc.process,stream,seq,rate,bytes(raw))
+            return Response(pcm,media_type="application/octet-stream")
+        except ValueError:
+            raise HTTPException(400,"Invalid stream")
+        except Exception:
+            log.exception("RVC conversion failed")
+            raise HTTPException(503,"RVC unavailable")
+
+if __name__=="__main__":
+    import uvicorn
+    uvicorn.run(app,host="::",port=int(os.getenv("PORT","8080")),access_log=False)

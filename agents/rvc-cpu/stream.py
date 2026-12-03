@@ -1,0 +1,91 @@
+"""One shared CPU model, isolated short-lived per-stream pitch/audio state."""
+import math
+import time
+from collections import OrderedDict
+
+BLOCK_MS=800
+CONTEXT_MS=240
+OVERLAP_MS=40
+SEARCH_MS=10
+DELAY_MS=OVERLAP_MS+SEARCH_MS
+MAX_STREAMS=8
+STREAM_TTL=30
+RATES={16000,24000,32000,40000,48000}
+
+def block_bytes(rate):
+    if rate not in RATES:
+        raise ValueError("Unsupported sample rate")
+    return rate*BLOCK_MS//1000*2
+
+class Engine:
+    def __init__(self, model,index):
+        import numpy as np
+        import torch
+        import faiss
+        from infer.cli import create_config
+        from infer.rtrvc import RVC
+        self.np,self.torch=np,torch
+        torch.set_num_threads(2)
+        torch.set_num_interop_threads(1)
+        faiss.omp_set_num_threads(1)
+        cfg=create_config()
+        if torch.cuda.is_available() or str(cfg.device)!="cpu" or cfg.is_half:
+            raise RuntimeError("CPU-only requirement violated")
+        self.rvc=RVC(0,0,str(model),str(index),0.75,cfg)
+        if self.rvc.net_g is None or self.rvc.tgt_sr!=40000:
+            raise RuntimeError("RVC model failed to load")
+        self.streams=OrderedDict()
+        self.block=BLOCK_MS*16
+        self.context=CONTEXT_MS*16
+        self.overlap=OVERLAP_MS*16
+        self.search=SEARCH_MS*16
+        self.fade=OVERLAP_MS*40
+        self.nout=BLOCK_MS*40
+        self.window=torch.sin(torch.linspace(0,math.pi/2,self.fade))**2
+
+    def process(self,stream,seq,rate,data):
+        from scipy.signal import resample_poly
+        np,torch=self.np,self.torch
+        if len(data)!=block_bytes(rate):
+            raise ValueError("Wrong PCM block size")
+        now=time.monotonic()
+        for key in list(self.streams):
+            if now-self.streams[key]["time"]>STREAM_TTL:
+                del self.streams[key]
+        if seq==0:
+            if stream not in self.streams and len(self.streams)>=MAX_STREAMS:
+                raise ValueError("Too many streams")
+            state=dict(buf=torch.zeros(self.block+self.context+self.overlap+self.search),
+                pitch=torch.zeros_like(self.rvc.cache_pitch),pitchf=torch.zeros_like(self.rvc.cache_pitchf),
+                tail=torch.zeros(self.fade),seq=0,rate=rate,time=now)
+            self.streams[stream]=state
+        else:
+            state=self.streams.get(stream)
+        if state is None or state["seq"]!=seq or state["rate"]!=rate:
+            raise ValueError("Invalid stream sequence")
+        self.rvc.cache_pitch.copy_(state["pitch"])
+        self.rvc.cache_pitchf.copy_(state["pitchf"])
+        raw=np.frombuffer(data,dtype="<i2").astype(np.float32)/32768
+        g=math.gcd(rate,16000)
+        signal=resample_poly(raw,16000//g,rate//g).astype(np.float32)
+        if len(signal)!=self.block:
+            raise ValueError("Resampling changed block size")
+        buf=state["buf"]
+        buf[:-self.block]=buf[self.block:].clone()
+        buf[-self.block:]=torch.from_numpy(signal)
+        with torch.inference_mode():
+            audio=self.rvc.infer(buf,self.block,self.context//160,
+                (self.block+self.overlap+self.search)//160,"pm").float().flatten()
+        audio=audio.clone()
+        if len(audio)<self.nout+self.fade or not torch.isfinite(audio).all():
+            raise RuntimeError("Invalid RVC output")
+        audio[:self.fade]=audio[:self.fade]*self.window+state["tail"]*(1-self.window)
+        state.update(pitch=self.rvc.cache_pitch.clone(),pitchf=self.rvc.cache_pitchf.clone(),
+            tail=audio[self.nout:self.nout+self.fade].clone(),seq=seq+1,time=now)
+        self.streams.move_to_end(stream)
+        g=math.gcd(40000,rate)
+        output=resample_poly(audio[:self.nout].cpu().numpy(),rate//g,40000//g)
+        pcm=np.clip(np.rint(output*32768),-32768,32767).astype("<i2").tobytes()
+        if len(pcm)!=len(data):
+            raise RuntimeError("Invalid output length")
+        return pcm
