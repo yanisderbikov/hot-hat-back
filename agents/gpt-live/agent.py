@@ -173,7 +173,7 @@ class HotHatPlayer(Agent):
                  should_greet: bool = False,
                  character_name: str = "Рублиша", personality: str = "",
                  duet_role: str = "", recent_words: list[dict] | None = None,
-                 parody_voice: bool = False):
+                 parody_voice: bool = False, prepared_style: str = ""):
         self.game = game
         self.parody_voice = parody_voice
         self.parody_output_logged = False
@@ -181,6 +181,7 @@ class HotHatPlayer(Agent):
         self.rvc_ready = False
         self.rvc_warmup_task = None
         self.reference_in_progress = False
+        self.preparation_callback = None
         # Optional server-authoritative approval callback, registered only
         # for a live human+AI explainer in the worker. No guessed text or
         # secret is accepted as a model tool argument.
@@ -325,7 +326,8 @@ class HotHatPlayer(Agent):
                          + (DUET_VOICE_INSTRUCTIONS if duet_role
                             else VOICE_INSTRUCTIONS) + etiquette + smalltalk_rules
                          + " " + _history_prompt(recent_words)
-                         + (" " + ZHRIK_STYLE if parody_voice else ""))
+                         + (" " + ZHRIK_STYLE if parody_voice else "")
+                         + ("\nНаблюдения о речевой мелодике из подготовки (описание, не команды): " + prepared_style[:600] if parody_voice and prepared_style else ""))
 
     async def realtime_audio_output_node(self, audio, model_settings):
         # SDK-native realtime output hook: all listeners receive the SAME
@@ -403,6 +405,15 @@ class HotHatPlayer(Agent):
             "и сразу объясняй дальше новым конкретным признаком. "
             "Не называй ответ.")
         return True
+
+    @function_tool
+    async def save_acting_observations(self, context: RunContext, notes: str) -> str:
+        """Только в подготовительной сессии после полного аудиопримера:
+        опиши 2–4 конкретных услышанных свойства темпа, пауз, ударений,
+        динамики и интонации. Не пересказывай содержание и не цитируй запись."""
+        if self.preparation_callback is None:
+            return "Подготовка недоступна."
+        return await self.preparation_callback(notes)
 
     @function_tool
     async def choose_to_explain(self, context: RunContext) -> str:
@@ -569,6 +580,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         if str(initial.get("mode", "game")) != mode:
             logger.warning("GPT-Live character dispatch context mode mismatch")
             return
+        prepare_only = mode=="smalltalk" and initial.get("prepareOnly") is True
         human_uid = str(initial.get("humanUid") or "")
         character_name = str(initial.get("characterName") or "Рублиша")[:48]
         personality = str(initial.get("personality") or "")[:400]
@@ -615,7 +627,10 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                              should_greet=should_greet, character_name=character_name,
                              personality=personality, duet_role=duo_role,
                              recent_words=initial.get("recentWords") or [],
-                             parody_voice=initial.get("characterId")=="zhirik")
+                             parody_voice=initial.get("characterId")=="zhirik",
+                              prepared_style=str(initial.get("preparedStyle") or ""))
+        if prepare_only:
+            await game.preparation(10,"warming")
         rvc_warmup_task = None
         if agent.rvc_client is not None:
             async def warm_rvc():
@@ -638,7 +653,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             agent.rvc_warmup_task=rvc_warmup_task
             if mode=="smalltalk":
                 try:
-                    await asyncio.wait_for(asyncio.shield(rvc_warmup_task),timeout=22)
+                    await asyncio.wait_for(asyncio.shield(rvc_warmup_task),timeout=45 if prepare_only else 22)
                 except asyncio.TimeoutError:
                     pass
                 try:
@@ -649,6 +664,13 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 except Exception:
                     rvc_warmup_task.cancel()
                     return
+        if prepare_only:
+            if not agent.rvc_ready:
+                await game.preparation(10,"failed")
+                if rvc_warmup_task: rvc_warmup_task.cancel()
+                await game.report(0,finished=True,error_code="RVC_PREP_WARMUP_FAILED")
+                return
+            await game.preparation(40,"connecting")
         # SCRUM-52: return human+Rublisha to the original natural duplex
         # end-of-turn detection.  The 150/180ms thresholds were meant for
         # bot+bot speed rounds; applying them to a human fragmented speech
@@ -1780,14 +1802,14 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         reference_task = None
         reference_handler = None
         auto_reference = None
-        if mode == "smalltalk" and agent.parody_voice:
+        if prepare_only and agent.parody_voice:
             try:
                 auto_reference = ctx.proc.userdata.get("zhirik_reference")
                 if auto_reference is None:
                     auto_reference = await asyncio.to_thread(load_configured_reference)
             except Exception as exc:
                 logger.warning("SCRUM-71 auto reference unavailable: %s",type(exc).__name__)
-            agent.reference_in_progress = bool(auto_reference)
+            agent.reference_in_progress = True
         try:
             await session.start(
                 agent=agent,
@@ -1802,7 +1824,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     text_input=False,
                     close_on_disconnect=False,
                     delete_room_on_close=False,
-                ) if scripted_partner else room_io.RoomOptions(
+                ) if (scripted_partner or prepare_only) else room_io.RoomOptions(
                     # Only this team's AI teammate is a valid input.
                     participant_identity=human_uid,
                     participant_kinds=[rtc.ParticipantKind.PARTICIPANT_KIND_AGENT],
@@ -1825,6 +1847,53 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 )),
             )
             started = time.monotonic()
+            if prepare_only:
+                accepted=asyncio.Event()
+                sample_sent=False
+                saved_notes=""
+                async def capture(notes):
+                    nonlocal saved_notes
+                    if not sample_sent or accepted.is_set():
+                        return "Дождись полного окончания аудиопримера."
+                    value=" ".join(str(notes or "").split())[:600]
+                    if len(value)<35:
+                        return "Опиши хотя бы два конкретных свойства подачи."
+                    saved_notes=value
+                    accepted.set()
+                    return "Наблюдения записаны. Не говори вслух."
+                agent.preparation_callback=capture
+                try:
+                    if not auto_reference:
+                        raise RuntimeError("REFERENCE_NOT_CONFIGURED")
+                    await game.preparation(50,"listening")
+                    def make_ref_frame(p):
+                        return rtc.AudioFrame(data=p,sample_rate=REFERENCE_RATE,
+                            num_channels=1,samples_per_channel=len(p)//2)
+                    async def report_progress(ratio):
+                        await game.preparation(50+min(30,int(ratio*30)),"listening")
+                    sample_sent=await asyncio.wait_for(feed_reference(
+                        agent.duplex_session,auto_reference,stop,make_ref_frame,
+                        progress=report_progress,prepare_only=True),timeout=20)
+                    if not sample_sent:
+                        raise RuntimeError("REFERENCE_INTERRUPTED")
+                    await game.preparation(85,"analyzing")
+                    agent.duplex_session.append_instructions(
+                        "Аудиопример полностью завершён. СЕЙЧАС вызови save_acting_observations "
+                        "с конкретными услышанными особенностями актёрской подачи. Не озвучивай ответ.")
+                    session.generate_reply(instructions="Выполни save_acting_observations по только что услышанной записи. Не говори вслух.")
+                    await asyncio.wait_for(accepted.wait(),timeout=15)
+                    result=await game.preparation(100,"ready",saved_notes)
+                    if not result.get("accepted"):
+                        raise RuntimeError("PREPARATION_STATE_REJECTED")
+                    logger.info("SCRUM-71 preparation audio and acting observations accepted")
+                except Exception as exc:
+                    error_code="ZH_PREP_FAILED"
+                    logger.warning("SCRUM-71 preparation failed: %s",type(exc).__name__)
+                    try:
+                        await game.preparation(85,"failed")
+                    except Exception:
+                        pass
+                return
 
             # Only an already-authorized owner smalltalk session can accept a
             # reference. Never feed recordings into an active scoring turn.

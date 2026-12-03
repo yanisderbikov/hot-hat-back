@@ -38,6 +38,9 @@ class GameClient:
     async def context(self) -> dict:
         return await self.request("GET", "context")
 
+    async def preparation(self,percent,stage,notes=""):
+        return await self.request("POST","preparation",{"percent":percent,"stage":stage,"notes":notes})
+
     async def choose_explainer(self) -> dict:
         return await self.request("POST", "choose-explainer", {})
 

@@ -62,7 +62,7 @@ class ReferenceAssembler:
         except (UnicodeError,ValueError):
             return None
 
-async def feed_reference(duplex,pcm,stop,make_frame,sleep=asyncio.sleep):
+async def feed_reference(duplex,pcm,stop,make_frame,sleep=asyncio.sleep,*,progress=None,prepare_only=False):
     """Feed actual audio at real-time pace; do not broadcast it to the room."""
     if len(pcm)%2 or not RATE*2<=len(pcm)<=MAX_BYTES:
         raise ValueError("Invalid reference length")
@@ -82,6 +82,10 @@ async def feed_reference(duplex,pcm,stop,make_frame,sleep=asyncio.sleep):
         part=padded[i:i+size]
         duplex.push_audio(make_frame(part))
         await sleep(.1)
+        if progress is not None and (i//size)%10==0:
+            await progress(min(1,(i+size)/len(pcm)))
+    if prepare_only:
+        return True
     duplex.append_instructions(
         "Аудиореференс закончился. Продолжай обычный разговор с владельцем. "
         "Применяй услышанную общую актёрскую подачу в собственных новых репликах, "
