@@ -96,6 +96,14 @@ async def ready(request:Request):
 @app.post("/convert")
 async def convert(request:Request):
     authenticate(request)
+    return await convert_block(request)
+
+@app.post("/bootstrap/convert")
+async def bootstrap_convert(request:Request):
+    await asyncio.to_thread(bootstrap_auth,request)
+    return await convert_block(request)
+
+async def convert_block(request:Request):
     try:
         rate=int(request.headers.get("x-sample-rate",""))
         seq=int(request.headers.get("x-sequence",""))

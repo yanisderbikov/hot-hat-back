@@ -167,6 +167,7 @@ class HotHatPlayer(Agent):
         self.parody_voice = parody_voice
         self.parody_output_logged = False
         self.rvc_client = RVCClient.from_env() if parody_voice else None
+        self.rvc_ready = False
         # Optional server-authoritative approval callback, registered only
         # for a live human+AI explainer in the worker. No guessed text or
         # secret is accepted as a model tool argument.
@@ -320,7 +321,7 @@ class HotHatPlayer(Agent):
             async for frame in Agent.default.realtime_audio_output_node(self, audio, model_settings):
                 yield frame
             return
-        if self.rvc_client is not None:
+        if self.rvc_client is not None and self.rvc_ready:
             frames = Agent.default.realtime_audio_output_node(self, audio, model_settings)
             def make_frame(pcm, rate):
                 return rtc.AudioFrame(data=pcm, sample_rate=rate, num_channels=1,
@@ -588,13 +589,17 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                              personality=personality, duet_role=duo_role,
                              recent_words=initial.get("recentWords") or [],
                              parody_voice=initial.get("characterId")=="zhirik")
+        rvc_warmup_task = None
         if agent.rvc_client is not None:
-            try:
-                await asyncio.wait_for(asyncio.to_thread(agent.rvc_client.warmup), timeout=15)
-                logger.info("SCRUM-71 private CPU RVC ready")
-            except Exception:
-                logger.warning("SCRUM-71 RVC unavailable; keeping existing parody effect")
-                agent.rvc_client = None
+            async def warm_rvc():
+                try:
+                    await asyncio.wait_for(asyncio.to_thread(agent.rvc_client.warmup), timeout=40)
+                    agent.rvc_ready = True
+                    logger.info("SCRUM-71 private CPU RVC ready")
+                except Exception:
+                    logger.warning("SCRUM-71 RVC unavailable; keeping existing parody effect")
+            # A cold model must not delay or shorten a paid game turn.
+            rvc_warmup_task = asyncio.create_task(warm_rvc())
         # SCRUM-52: return human+Rublisha to the original natural duplex
         # end-of-turn detection.  The 150/180ms thresholds were meant for
         # bot+bot speed rounds; applying them to a human fragmented speech
@@ -1858,7 +1863,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         finally:
             stop.set()
             await card_prompts.close()
-            for task in (ticker, watcher, duet_first_reply_task, duet_watchdog_task):
+            for task in (ticker, watcher, duet_first_reply_task, duet_watchdog_task, rvc_warmup_task):
                 if task is not None:
                     task.cancel()
                     try:

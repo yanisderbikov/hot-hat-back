@@ -67,7 +67,7 @@ public class RvcPreviewController {
         if (!admission.tryAcquire()) throw ApiException.of("RVC_BUSY", 503);
         try {
             var builder = HttpRequest.newBuilder(URI.create(INTERNAL + path))
-                    .timeout(Duration.ofSeconds(audio ? 4 : 20))
+                    .timeout(Duration.ofSeconds(audio ? 4 : 40))
                     .header("Authorization", "Bearer " + token)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body));
             if (audio) builder.header("Content-Type", "application/octet-stream")

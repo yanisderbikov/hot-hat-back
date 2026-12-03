@@ -44,7 +44,7 @@ class RVCClient:
             conn.close()
 
     def warmup(self):
-        result=json.loads(self._post("/warmup",b"",{},14,2048))
+        result=json.loads(self._post("/warmup",b"",{},38,2048))
         if result.get("ready") is not True or result.get("device")!="cpu":
             raise RuntimeError("RVC is not ready")
 
