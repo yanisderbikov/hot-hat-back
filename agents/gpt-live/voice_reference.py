@@ -87,3 +87,38 @@ async def feed_reference(duplex,pcm,stop,make_frame,sleep=asyncio.sleep):
         "Применяй услышанную общую актёрскую подачу в собственных новых репликах, "
         "без повторения записи и без утверждения, что ты реальный человек.")
     return True
+
+# Private sample from the supplied performer recording; no audio in Git.
+AUTO_SHA256="f90a5541ae545ee3c78e4396367bc6bada48ee5122538da99d5b119878de4940"
+AUTO_PARTS=8
+AUTO_B64_SIZE=11368
+AUTO_PCM_SIZE=RATE*2*8
+
+def load_configured_reference(env=None, decoder=None):
+    import os
+    import base64
+    import hashlib
+    import subprocess
+    env=os.environ if env is None else env
+    if env.get("HOT_HAT_ZHIRIK_AUTO_REFERENCE","false").lower()!="true":
+        return None
+    parts=[env.get(f"HOT_HAT_ZHIRIK_REF_PART_{i}","") for i in range(AUTO_PARTS)]
+    if [len(x) for x in parts]!=[1600]*7+[168]:
+        raise ValueError("Reference parts incomplete")
+    encoded="".join(parts)
+    if len(encoded)!=AUTO_B64_SIZE:
+        raise ValueError("Reference length mismatch")
+    ogg=base64.b64decode(encoded,validate=True)
+    if hashlib.sha256(ogg).hexdigest()!=AUTO_SHA256:
+        raise ValueError("Reference integrity mismatch")
+    if decoder is None:
+        def decoder(data):
+            return subprocess.run(
+                ["ffmpeg","-nostdin","-v","error","-f","ogg","-i","pipe:0",
+                 "-map","0:a:0","-t","8","-ac","1","-ar",str(RATE),"-f","s16le","pipe:1"],
+                input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                check=True,timeout=5).stdout
+    pcm=decoder(ogg)
+    if len(pcm)!=AUTO_PCM_SIZE:
+        raise ValueError("Decoded reference duration mismatch")
+    return pcm

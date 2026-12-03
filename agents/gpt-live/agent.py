@@ -36,7 +36,7 @@ from parody_pcm import ParodyPCM
 from rvc_output import RVCClient, convert_audio
 from zhirik_style import ZHRIK_STYLE, ZHRIK_BACKEND_STYLE
 from voice_reference import (ReferenceAssembler, feed_reference, TOPIC as REFERENCE_TOPIC,
-                             STATUS_TOPIC, RATE as REFERENCE_RATE)
+                             STATUS_TOPIC, RATE as REFERENCE_RATE, load_configured_reference)
 from guess_guidance import (
     CompoundTranscriptWindow, DUET_VOICE_GUESS_TOPIC,
     DUET_VOICE_FEEDBACK_TOPIC, duet_utterance_kind,
@@ -60,6 +60,14 @@ def _prewarm_vad(proc):
         min_silence_duration=0.35,
         activation_threshold=0.55,
     )
+    try:
+        proc.userdata["zhirik_reference"]=load_configured_reference()
+        if proc.userdata["zhirik_reference"]:
+            logger.info("SCRUM-71 automatic reference verified and decoded: %s PCM bytes",
+                        len(proc.userdata["zhirik_reference"]))
+    except Exception as exc:
+        proc.userdata["zhirik_reference"]=None
+        logger.warning("SCRUM-71 reference preflight failed: %s",type(exc).__name__)
 
 
 server.setup_fnc = _prewarm_vad
@@ -171,6 +179,7 @@ class HotHatPlayer(Agent):
         self.parody_output_logged = False
         self.rvc_client = RVCClient.from_env() if parody_voice else None
         self.rvc_ready = False
+        self.reference_in_progress = False
         # Optional server-authoritative approval callback, registered only
         # for a live human+AI explainer in the worker. No guessed text or
         # secret is accepted as a model tool argument.
@@ -321,6 +330,11 @@ class HotHatPlayer(Agent):
         # SDK-native realtime output hook: all listeners receive the SAME
         # transformed RTP, without browser-side srcObject replacement.
         # Other characters take the original SDK path byte-for-byte.
+        if self.reference_in_progress:
+            # Discard the entire utterance if it starts during calibration.
+            async for _ in Agent.default.realtime_audio_output_node(self, audio, model_settings):
+                pass
+            return
         if not self.parody_voice:
             async for frame in Agent.default.realtime_audio_output_node(self, audio, model_settings):
                 yield frame
@@ -836,7 +850,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         session.on("user_state_changed", duet_partner_speech)
 
         async def on_heard(event):
-            if not getattr(event, "is_final", False):
+            if agent.reference_in_progress or not getattr(event, "is_final", False):
                 return
             phrase = str(getattr(event, "transcript", "") or "").strip()
             if not phrase:
@@ -1738,6 +1752,15 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         watcher = None
         reference_task = None
         reference_handler = None
+        auto_reference = None
+        if mode == "smalltalk" and agent.parody_voice:
+            try:
+                auto_reference = ctx.proc.userdata.get("zhirik_reference")
+                if auto_reference is None:
+                    auto_reference = await asyncio.to_thread(load_configured_reference)
+            except Exception as exc:
+                logger.warning("SCRUM-71 auto reference unavailable: %s",type(exc).__name__)
+            agent.reference_in_progress = bool(auto_reference)
         try:
             await session.start(
                 agent=agent,
@@ -1847,6 +1870,38 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         logger.warning("GPT-Live usage callback failed: %s", exc)
 
             ticker = asyncio.create_task(report_usage())
+            if auto_reference:
+                # The owner explicitly opened the existing smalltalk session.
+                # No extra dispatch, no game-turn calibration, no extra time
+                # beyond the session's original paid cap.
+                input_enabled=session.input.audio_enabled
+                output_enabled=session.output.audio_enabled
+                status="failed"
+                try:
+                    reference_assembly.used=True
+                    await reference_status("automatic","playing")
+                    session.input.set_audio_enabled(False)
+                    session.output.set_audio_enabled(False)
+                    def auto_frame(p):
+                        return rtc.AudioFrame(data=p,sample_rate=REFERENCE_RATE,
+                            num_channels=1,samples_per_channel=len(p)//2)
+                    if (not stop.is_set() and max_seconds>=15 and
+                            await asyncio.wait_for(feed_reference(
+                                agent.duplex_session,auto_reference,stop,auto_frame),timeout=13)):
+                        status="sent"
+                        logger.info("SCRUM-71 automatic acting reference delivered: %s PCM bytes",len(auto_reference))
+                except Exception as exc:
+                    logger.warning("SCRUM-71 automatic acting reference failed: %s",type(exc).__name__)
+                finally:
+                    agent.reference_in_progress=False
+                    if not stop.is_set():
+                        session.input.set_audio_enabled(input_enabled)
+                        session.output.set_audio_enabled(output_enabled)
+                        if status!="sent":
+                            reference_assembly.used=False
+                        await reference_status("automatic",status)
+                if stop.is_set():
+                    return
             # Start the game-state watcher AFTER sending the initial voice
             # instruction. Otherwise the watcher and the opening generate_reply
             # race to make GPT-Live talk, and BOTH requests may be declined.
@@ -1926,7 +1981,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 duet_watchdog_task=asyncio.create_task(duet_liveness_watchdog())
             try:
                 await asyncio.wait_for(stop.wait(),
-                                       timeout=min(180, max_seconds))
+                                       timeout=max(0.1,min(180,max_seconds)-(time.monotonic()-started)))
             except asyncio.TimeoutError:
                 logger.info("GPT-Live reached max %ss", max_seconds)
         except Exception as exc:

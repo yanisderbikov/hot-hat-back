@@ -49,3 +49,18 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
         stop.set()
         async def no_sleep(_): pass
         self.assertFalse(await feed_reference(Duplex(),b"\0"*(RATE*2),stop,lambda p:p,no_sleep))
+
+class ConfiguredReferenceTests(unittest.TestCase):
+    def test_disabled_reference_does_not_decode(self):
+        from voice_reference import load_configured_reference
+        self.assertIsNone(load_configured_reference({}))
+
+    def test_missing_and_corrupted_sample_rejected(self):
+        from voice_reference import load_configured_reference
+        with self.assertRaises(ValueError):
+            load_configured_reference({"HOT_HAT_ZHIRIK_AUTO_REFERENCE":"true"})
+        env={"HOT_HAT_ZHIRIK_AUTO_REFERENCE":"true"}
+        for i in range(8):
+            env[f"HOT_HAT_ZHIRIK_REF_PART_{i}"]="A"*(1600 if i<7 else 168)
+        with self.assertRaisesRegex(ValueError,"integrity"):
+            load_configured_reference(env,lambda _:b"")
