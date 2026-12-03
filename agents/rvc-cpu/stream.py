@@ -3,6 +3,7 @@ import math
 import os
 import time
 from collections import OrderedDict
+from speech_cleanup import SpeechCleanup
 
 BLOCK_MS=800
 CONTEXT_MS=240
@@ -72,7 +73,7 @@ class Engine:
                 raise ValueError("Too many streams")
             state=dict(buf=torch.zeros(self.block+self.context+self.overlap+self.search),
                 pitch=torch.zeros_like(self.rvc.cache_pitch),pitchf=torch.zeros_like(self.rvc.cache_pitchf),
-                tail=torch.zeros(self.fade),seq=0,rate=rate,time=now)
+                tail=torch.zeros(self.fade),cleanup=SpeechCleanup(),seq=0,rate=rate,time=now)
             self.streams[stream]=state
         else:
             state=self.streams.get(stream)
@@ -94,12 +95,27 @@ class Engine:
         audio=audio.clone()
         if len(audio)<self.nout+self.fade or not torch.isfinite(audio).all():
             raise RuntimeError("Invalid RVC output")
-        audio[:self.fade]=audio[:self.fade]*self.window+state["tail"]*(1-self.window)
+        # Align the overlap to the previous synthesized tail within the
+        # existing 10 ms search budget (SOLA), rather than mixing misaligned pitches.
+        previous=state["tail"]
+        offset=0
+        if seq>0 and torch.linalg.vector_norm(previous)>0.01:
+            search=self.search*40000//16000
+            candidate=audio[:self.fade+search].unfold(0,self.fade,1)
+            corr=(candidate@previous)/(torch.linalg.vector_norm(candidate,dim=1)*torch.linalg.vector_norm(previous)+1e-8)
+            if torch.isfinite(corr).all():
+                offset=int(torch.argmax(corr).item())
+        audio=audio[offset:].clone()
+        if len(audio)<self.nout+self.fade:
+            raise RuntimeError("Invalid SOLA output length")
+        audio[:self.fade]=audio[:self.fade]*self.window+previous*(1-self.window)
         state.update(pitch=self.rvc.cache_pitch.clone(),pitchf=self.rvc.cache_pitchf.clone(),
             tail=audio[self.nout:self.nout+self.fade].clone(),seq=seq+1,time=now)
         self.streams.move_to_end(stream)
         g=math.gcd(40000,rate)
-        output=resample_poly(audio[:self.nout].cpu().numpy(),rate//g,40000//g)
+        reference=buf[self.context:self.context+self.block].cpu().numpy()
+        cleaned=state["cleanup"].process(audio[:self.nout].cpu().numpy(),reference)
+        output=resample_poly(cleaned,rate//g,40000//g)
         pcm=np.clip(np.rint(output*32768),-32768,32767).astype("<i2").tobytes()
         if len(pcm)!=len(data):
             raise RuntimeError("Invalid output length")
