@@ -850,7 +850,9 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         session.on("user_state_changed", duet_partner_speech)
 
         async def on_heard(event):
-            if agent.reference_in_progress or not getattr(event, "is_final", False):
+            if not getattr(event, "is_final", False):
+                return
+            if agent.reference_in_progress:
                 return
             phrase = str(getattr(event, "transcript", "") or "").strip()
             if not phrase:
@@ -1803,6 +1805,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             # reference. Never feed recordings into an active scoring turn.
             if mode == "smalltalk" and agent.parody_voice:
                 reference_assembly = ReferenceAssembler()
+                reference_assembly.used = bool(auto_reference)
 
                 async def reference_status(ref, status):
                     try:
@@ -1847,7 +1850,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
 
                 def on_reference_packet(packet):
                     nonlocal reference_task
-                    if stop.is_set() or packet.topic!=REFERENCE_TOPIC:
+                    if stop.is_set() or agent.reference_in_progress or packet.topic!=REFERENCE_TOPIC:
                         return
                     sender=getattr(packet,"participant",None)
                     if getattr(sender,"identity",None)!=human_uid:
@@ -1981,7 +1984,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 duet_watchdog_task=asyncio.create_task(duet_liveness_watchdog())
             try:
                 await asyncio.wait_for(stop.wait(),
-                                       timeout=max(0.1,min(180,max_seconds)-(time.monotonic()-started)))
+                                       timeout=(max(0.1,min(180,max_seconds)-(time.monotonic()-started))
+                                                if auto_reference else min(180,max_seconds)))
             except asyncio.TimeoutError:
                 logger.info("GPT-Live reached max %ss", max_seconds)
         except Exception as exc:
