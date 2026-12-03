@@ -35,6 +35,8 @@ from card_prompts import CardPromptCoordinator
 from parody_pcm import ParodyPCM
 from rvc_output import RVCClient, convert_audio
 from zhirik_style import ZHRIK_STYLE, ZHRIK_BACKEND_STYLE
+from voice_reference import (ReferenceAssembler, feed_reference, TOPIC as REFERENCE_TOPIC,
+                             STATUS_TOPIC, RATE as REFERENCE_RATE)
 from guess_guidance import (
     CompoundTranscriptWindow, DUET_VOICE_GUESS_TOPIC,
     DUET_VOICE_FEEDBACK_TOPIC, duet_utterance_kind,
@@ -1734,6 +1736,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         error_code = ""
         ticker = None
         watcher = None
+        reference_task = None
+        reference_handler = None
         try:
             await session.start(
                 agent=agent,
@@ -1771,6 +1775,66 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 )),
             )
             started = time.monotonic()
+
+            # Only an already-authorized owner smalltalk session can accept a
+            # reference. Never feed recordings into an active scoring turn.
+            if mode == "smalltalk" and agent.parody_voice:
+                reference_assembly = ReferenceAssembler()
+
+                async def reference_status(ref, status):
+                    try:
+                        await ctx.room.local_participant.publish_data(
+                            json.dumps({"id":ref,"status":status}).encode(),
+                            reliable=True,destination_identities=[human_uid],
+                            topic=STATUS_TOPIC)
+                    except Exception:
+                        logger.debug("Reference status delivery failed")
+
+                async def play_reference(ref, pcm):
+                    original_input = None
+                    detached = False
+                    status = "failed"
+                    try:
+                        fresh = await game.context()
+                        if (stop.is_set() or fresh.get("mode")!="smalltalk"
+                                or str(fresh.get("botUid",""))!=bot_uid
+                                or str(fresh.get("humanUid",""))!=human_uid
+                                or time.monotonic()-started+len(pcm)/(2*REFERENCE_RATE)+3>=max_seconds):
+                            return
+                        await reference_status(ref,"playing")
+                        # Detach the live input while sending the sample to the
+                        # model. No duplicate mic frames or room playback.
+                        original_input=session.input.audio
+                        session.input.audio=None
+                        detached=True
+                        await asyncio.sleep(0)
+                        def frame(p):
+                            return rtc.AudioFrame(data=p,sample_rate=REFERENCE_RATE,
+                                num_channels=1,samples_per_channel=len(p)//2)
+                        if await feed_reference(agent.duplex_session,pcm,stop,frame):
+                            status="sent"
+                            logger.info("SCRUM-71 reference audio sent to active GPT-Live session: %s bytes",len(pcm))
+                    except Exception as exc:
+                        logger.warning("Reference audio input failed: %s",type(exc).__name__)
+                    finally:
+                        if detached and not stop.is_set():
+                            session.input.audio=original_input
+                        if not stop.is_set():
+                            await reference_status(ref,status)
+
+                def on_reference_packet(packet):
+                    nonlocal reference_task
+                    if stop.is_set() or packet.topic!=REFERENCE_TOPIC:
+                        return
+                    sender=getattr(packet,"participant",None)
+                    if getattr(sender,"identity",None)!=human_uid:
+                        return
+                    assembled=reference_assembly.accept(bytes(packet.data))
+                    if assembled is not None:
+                        reference_task=asyncio.create_task(play_reference(*assembled))
+
+                reference_handler=on_reference_packet
+                ctx.room.on("data_received",reference_handler)
 
             async def report_usage():
                 while not stop.is_set():
@@ -1871,7 +1935,9 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         finally:
             stop.set()
             await card_prompts.close()
-            for task in (ticker, watcher, duet_first_reply_task, duet_watchdog_task, rvc_warmup_task):
+            if reference_handler is not None:
+                ctx.room.off("data_received",reference_handler)
+            for task in (ticker, watcher, duet_first_reply_task, duet_watchdog_task, rvc_warmup_task, reference_task):
                 if task is not None:
                     task.cancel()
                     try:
