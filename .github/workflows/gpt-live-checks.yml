@@ -28,5 +28,5 @@ jobs:
         working-directory: agents/gpt-live
         run: |
           python -m compileall -q .
-          python -m unittest -v test_config test_duet_liveness test_card_prompts
+          python -m unittest -v test_config test_duet_liveness test_card_prompts test_guess_guidance test_parody_pcm test_rvc_output
           python -c "import agent; import game_client; print('GPT-Live smoke OK')"

@@ -1,0 +1,145 @@
+"""Opt-in CPU RVC transport. Preserve PCM duration, interruption and raw fallback."""
+import asyncio
+import http.client
+import json
+import os
+import uuid
+from urllib.parse import urlsplit
+
+BLOCK_MS=800
+DELAY_MS=50
+RATES={16000,24000,32000,40000,48000}
+INTERNAL_HOST="hot-hat-rvc-cpu.railway.internal"
+
+class RVCClient:
+    def __init__(self,url,token):
+        parts=urlsplit(url)
+        if parts.scheme!="http" or parts.hostname!=INTERNAL_HOST or parts.port!=8080 or parts.path not in ("","/") or parts.username or parts.password or parts.query or parts.fragment or not token:
+            raise ValueError("Invalid private RVC configuration")
+        self.host=parts.hostname
+        self.port=parts.port
+        self.token=token
+
+    @classmethod
+    def from_env(cls):
+        if os.getenv("HOT_HAT_RVC_ENABLED","false").lower()!="true":
+            return None
+        try:
+            return cls(os.getenv("HOT_HAT_RVC_URL",""),os.getenv("HOT_HAT_RVC_TOKEN",""))
+        except ValueError:
+            return None
+
+    def _post(self,path,body,headers,timeout,limit):
+        conn=http.client.HTTPConnection(self.host,self.port,timeout=timeout)
+        try:
+            conn.request("POST",path,body=body,headers={"Authorization":"Bearer "+self.token,**headers})
+            res=conn.getresponse()
+            if res.status!=200:
+                raise RuntimeError("RVC HTTP "+str(res.status))
+            data=res.read(limit+1)
+            if len(data)>limit:
+                raise ValueError("Oversize RVC response")
+            return data
+        finally:
+            conn.close()
+
+    def warmup(self):
+        result=json.loads(self._post("/warmup",b"",{},14,2048))
+        if result.get("ready") is not True or result.get("device")!="cpu":
+            raise RuntimeError("RVC is not ready")
+
+    async def convert(self,stream,seq,rate,pcm):
+        return await asyncio.wait_for(asyncio.to_thread(self._post,"/convert",pcm,{
+            "Content-Type":"application/octet-stream","X-Stream-Id":stream,
+            "X-Sequence":str(seq),"X-Sample-Rate":str(rate)},2.4,len(pcm)),timeout=2.5)
+
+def frame_chunks(data,rate,make_frame):
+    size=rate//50*2
+    for i in range(0,len(data),size):
+        yield make_frame(data[i:i+size],rate)
+
+async def convert_audio(frames,request,make_frame,logger):
+    """For mono streams, consume bounded 800 ms chunks; keep all not-yet-played raw PCM.
+    Cancelled generators never flush old speech. Any transport error preserves pending
+    source audio and disables conversion for the rest of that utterance.
+    """
+    stream=uuid.uuid4().hex
+    pending=bytearray()
+    incoming=bytearray()
+    rate=None
+    seq=0
+    bypass=False
+    async def submit(block):
+        nonlocal seq
+        data=await request(stream,seq,rate,block)
+        if len(data)!=len(block):
+            raise ValueError("RVC output size changed")
+        if seq==0:
+            data=data[rate*DELAY_MS//1000*2:]
+        seq+=1
+        count=min(len(data),len(pending))
+        data=data[:count]
+        del pending[:count]
+        return data
+    async for frame in frames:
+        if bypass:
+            yield frame
+            continue
+        if frame.num_channels!=1 or frame.sample_rate not in RATES or (rate is not None and rate!=frame.sample_rate):
+            if pending:
+                for output in frame_chunks(bytes(pending),rate,make_frame):
+                    yield output
+            pending.clear()
+            incoming.clear()
+            bypass=True
+            yield frame
+            continue
+        rate=frame.sample_rate
+        raw=bytes(frame.data)
+        if len(raw)!=frame.samples_per_channel*2:
+            if pending:
+                for output in frame_chunks(bytes(pending),rate,make_frame):
+                    yield output
+            pending.clear()
+            incoming.clear()
+            bypass=True
+            yield frame
+            continue
+        pending.extend(raw)
+        incoming.extend(raw)
+        size=rate*BLOCK_MS//1000*2
+        try:
+            while len(incoming)>=size:
+                block=bytes(incoming[:size])
+                del incoming[:size]
+                converted=await submit(block)
+                if seq==1:
+                    logger.info("SCRUM-71 RVC converted PCM for LiveKit")
+                for output in frame_chunks(converted,rate,make_frame):
+                    yield output
+        except Exception as exc:
+            logger.warning("SCRUM-71 RVC fallback: %s",type(exc).__name__)
+            bypass=True
+            for output in frame_chunks(bytes(pending),rate,make_frame):
+                yield output
+            pending.clear()
+            incoming.clear()
+    if bypass or not pending or rate is None:
+        return
+    size=rate*BLOCK_MS//1000*2
+    try:
+        # Flush delayed tail using zeros; never emit the padding itself.
+        for _ in range(2):
+            if not pending:
+                break
+            block=bytes(incoming).ljust(size,b"\x00")
+            incoming.clear()
+            converted=await submit(block)
+            for output in frame_chunks(converted,rate,make_frame):
+                yield output
+        if pending:
+            raise ValueError("Unflushed PCM")
+    except Exception as exc:
+        logger.warning("SCRUM-71 RVC tail fallback: %s",type(exc).__name__)
+        for output in frame_chunks(bytes(pending),rate,make_frame):
+            yield output

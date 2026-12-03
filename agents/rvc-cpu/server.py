@@ -75,6 +75,19 @@ async def verify(request:Request):
             log.exception("Model initialization failed")
             raise HTTPException(503,"Model unavailable")
 
+@app.post("/warmup")
+async def warmup(request:Request):
+    authenticate(request)
+    if lock.locked():
+        raise HTTPException(503,"Busy")
+    async with lock:
+        try:
+            proc=await asyncio.to_thread(get_engine)
+            return {"ready":proc is not None,"device":"cpu"}
+        except Exception:
+            log.exception("Model initialization failed")
+            raise HTTPException(503,"Model unavailable")
+
 @app.get("/ready")
 async def ready(request:Request):
     authenticate(request)
