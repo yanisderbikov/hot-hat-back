@@ -56,7 +56,7 @@ public class AiVoiceSmallTalkService {
         var prep=ZhirikPreparation.get(roomId,botUid);
         if(!prep.session().isBlank()&&!prep.ready()){
             var row=usage.byId(prep.session()).orElse(null);
-            if(row!=null && List.of("finished","failed").contains(row.getStatus())){
+            if(row!=null && List.of("finished","failed").contains(row.getStatus()) && !"failed".equals(prep.stage())){
                 ZhirikPreparation.update(roomId,botUid,prep.session(),prep.percent(),"failed","");
                 prep=ZhirikPreparation.get(roomId,botUid);
             }
@@ -65,6 +65,7 @@ public class AiVoiceSmallTalkService {
         result.put("preparing",preparing);
         result.put("preparationPercent",prep.percent());
         result.put("preparationStage",prep.stage());
+        result.put("preparationError","failed".equals(prep.stage())?prep.notes():"");
         result.put("preparationReady",prep.ready()&&!preparing);
         return result;
     }
