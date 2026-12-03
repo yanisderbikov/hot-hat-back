@@ -342,20 +342,17 @@ class HotHatPlayer(Agent):
             async for frame in Agent.default.realtime_audio_output_node(self, audio, model_settings):
                 yield frame
             return
-        # Decide only at the start of an utterance. The warmed RVC is retried
-        # on subsequent replies; an unavailable service cannot mute the mic.
-        if self.rvc_client is not None and not self.rvc_ready and self.rvc_warmup_task is not None:
-            try:
-                await asyncio.wait_for(asyncio.shield(self.rvc_warmup_task),timeout=1.0)
-            except asyncio.TimeoutError:
-                pass
-        if self.rvc_client is not None and self.rvc_ready:
+        # Never substitute a different timbre merely because warmup is
+        # still running. The first block waits for the learned model.
+        # Subsequent replies retry independently; failed blocks are not
+        # published as the stock voice.
+        if self.rvc_client is not None:
             frames = Agent.default.realtime_audio_output_node(self, audio, model_settings)
             def make_frame(pcm, rate):
                 return rtc.AudioFrame(data=pcm, sample_rate=rate, num_channels=1,
                                       samples_per_channel=len(pcm)//2)
             async for frame in convert_audio(frames, self.rvc_client.convert, make_frame, logger,
-                    close_stream=self.rvc_client.close_stream, fallback_factory=ParodyPCM):
+                    close_stream=self.rvc_client.close_stream, strict=True):
                 yield frame
             return
         processor = None

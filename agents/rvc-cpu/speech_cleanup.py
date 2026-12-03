@@ -1,10 +1,13 @@
 """Streaming cleanup: band-limit rumble and suppress synthesis during input silence."""
 import numpy as np
-from scipy.signal import butter, sosfilt
+from scipy.signal import butter, sosfilt, iirnotch, tf2sos
 
 class SpeechCleanup:
     def __init__(self, rate=40000):
-        self.sos=butter(2,[65,8500],btype="bandpass",fs=rate,output="sos")
+        # Narrow 50 Hz notch plus a gentle high-pass. Do not notch 100 Hz
+        # harmonics, which can overlap the intended male fundamental.
+        notch=tf2sos(*iirnotch(50,20,fs=rate))
+        self.sos=np.vstack((notch,butter(2,[78,8500],btype="bandpass",fs=rate,output="sos")))
         self.zi=np.zeros((len(self.sos),2),dtype=np.float64)
         self.gain=0.0
         self.hold=0
@@ -23,7 +26,7 @@ class SpeechCleanup:
             part=samples[i:i+win]
             rms=float(np.sqrt(np.mean(part*part)+1e-12))
             db=20*np.log10(rms+1e-12)
-            target=float(np.clip((db+58)/16,0,1))
+            target=float(np.clip((db+54)/16,0,1))
             if target>=0.6:
                 self.hold=4
             elif self.hold>0:

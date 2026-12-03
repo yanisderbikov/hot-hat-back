@@ -131,16 +131,18 @@ async def convert_block(request:Request):
             raise ValueError()
     except ValueError:
         raise HTTPException(400,"Invalid PCM request")
-    if lock.locked():
+    raw=bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>expected:
+            raise HTTPException(413,"Block too large")
+    if len(raw)!=expected:
+        raise HTTPException(400,"Wrong block size")
+    try:
+        await asyncio.wait_for(lock.acquire(),timeout=1.5)
+    except asyncio.TimeoutError:
         raise HTTPException(503,"Busy")
-    async with lock:
-        raw=bytearray()
-        async for chunk in request.stream():
-            raw.extend(chunk)
-            if len(raw)>expected:
-                raise HTTPException(413,"Block too large")
-        if len(raw)!=expected:
-            raise HTTPException(400,"Wrong block size")
+    try:
         try:
             proc=await asyncio.to_thread(get_engine)
             started=time.monotonic()
@@ -152,6 +154,8 @@ async def convert_block(request:Request):
         except Exception:
             log.exception("RVC conversion failed")
             raise HTTPException(503,"RVC unavailable")
+    finally:
+        lock.release()
 
 if __name__=="__main__":
     import uvicorn

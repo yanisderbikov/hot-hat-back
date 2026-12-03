@@ -19,6 +19,7 @@ class RVCClient:
         self.host=parts.hostname
         self.port=parts.port
         self.token=token
+        self._warm=False
 
     @classmethod
     def from_env(cls):
@@ -46,7 +47,9 @@ class RVCClient:
     def warmup(self):
         result=json.loads(self._post("/warmup",b"",{},38,2048))
         if result.get("ready") is not True or result.get("device")!="cpu":
+            self._warm=False
             raise RuntimeError("RVC is not ready")
+        self._warm=True
 
     async def close_stream(self,stream):
         try:
@@ -56,25 +59,45 @@ class RVCClient:
             pass
 
     async def convert(self,stream,seq,rate,pcm):
-        return await asyncio.wait_for(asyncio.to_thread(self._post,"/convert",pcm,{
-            "Content-Type":"application/octet-stream","X-Stream-Id":stream,
-            "X-Sequence":str(seq),"X-Sample-Rate":str(rate)},2.4,len(pcm)),timeout=2.5)
+        # First block must never escape as the stock voice during cold startup.
+        if seq==0 and not self._warm:
+            await asyncio.wait_for(asyncio.to_thread(self.warmup),timeout=40)
+        headers={"Content-Type":"application/octet-stream","X-Stream-Id":stream,
+            "X-Sequence":str(seq),"X-Sample-Rate":str(rate)}
+        for attempt in range(3):
+            try:
+                return await asyncio.wait_for(asyncio.to_thread(self._post,"/convert",pcm,
+                    headers,3.2,len(pcm)),timeout=3.4)
+            except (TimeoutError,OSError,http.client.HTTPException,RuntimeError) as exc:
+                # A lost HTTP response may already have advanced the RVC state.
+                # The server replays the same sequence and bytes idempotently.
+                if isinstance(exc,RuntimeError) and str(exc) not in ("RVC HTTP 503","RVC HTTP 502","RVC HTTP 504","RVC HTTP 429"):
+                    self._warm=False
+                    raise
+                if attempt==2:
+                    self._warm=False
+                    raise
+                if seq==0 and attempt==0:
+                    self._warm=False
+                    await asyncio.wait_for(asyncio.to_thread(self.warmup),timeout=40)
+                else:
+                    await asyncio.sleep(.15*(attempt+1))
 
 def frame_chunks(data,rate,make_frame):
     size=rate//50*2
     for i in range(0,len(data),size):
         yield make_frame(data[i:i+size],rate)
 
-async def convert_audio(frames,request,make_frame,logger,*,close_stream=None,fallback_factory=None):
+async def convert_audio(frames,request,make_frame,logger,*,close_stream=None,fallback_factory=None,strict=False):
     stream=uuid.uuid4().hex
     try:
-        async for frame in _convert_audio(frames,request,make_frame,logger,stream,fallback_factory):
+        async for frame in _convert_audio(frames,request,make_frame,logger,stream,fallback_factory,strict):
             yield frame
     finally:
         if close_stream is not None:
             await close_stream(stream)
 
-async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factory):
+async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factory,strict):
     """For mono streams, consume bounded 800 ms chunks; keep all not-yet-played raw PCM.
     Cancelled generators never flush old speech. Any transport error preserves pending
     source audio and disables conversion for the rest of that utterance.
@@ -87,6 +110,8 @@ async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factor
     fallback_processor=None
     def fallback(data,sample_rate,channels=1):
         nonlocal fallback_processor
+        if strict:
+            return bytes(len(data))
         if fallback_factory is None:
             return data
         try:
@@ -109,6 +134,10 @@ async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factor
         return data
     async for frame in frames:
         if bypass:
+            if strict:
+                if frame.num_channels==1:
+                    yield make_frame(bytes(len(frame.data)),frame.sample_rate)
+                continue
             if fallback_factory is not None and frame.num_channels==1:
                 yield make_frame(fallback(bytes(frame.data),frame.sample_rate),frame.sample_rate)
             else:
@@ -121,7 +150,12 @@ async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factor
             pending.clear()
             incoming.clear()
             bypass=True
-            yield frame
+            if strict:
+                logger.error("SCRUM-71 RVC strict: invalid input format; no unconverted audio emitted")
+                if frame.num_channels==1:
+                    yield make_frame(bytes(len(frame.data)),frame.sample_rate)
+            else:
+                yield frame
             continue
         rate=frame.sample_rate
         raw=bytes(frame.data)
@@ -132,7 +166,12 @@ async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factor
             pending.clear()
             incoming.clear()
             bypass=True
-            yield frame
+            if strict:
+                logger.error("SCRUM-71 RVC strict: invalid input format; no unconverted audio emitted")
+                if frame.num_channels==1:
+                    yield make_frame(bytes(len(frame.data)),frame.sample_rate)
+            else:
+                yield frame
             continue
         pending.extend(raw)
         incoming.extend(raw)
@@ -147,7 +186,7 @@ async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factor
                 for output in frame_chunks(converted,rate,make_frame):
                     yield output
         except Exception as exc:
-            logger.warning("SCRUM-71 RVC fallback: %s",str(exc))
+            logger.warning("SCRUM-71 RVC %s: %s","muted failed utterance (retry next)" if strict else "fallback",str(exc))
             bypass=True
             for output in frame_chunks(fallback(bytes(pending),rate),rate,make_frame):
                 yield output
@@ -169,6 +208,6 @@ async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factor
         if pending:
             raise ValueError("Unflushed PCM")
     except Exception as exc:
-        logger.warning("SCRUM-71 RVC tail fallback: %s",str(exc))
+        logger.warning("SCRUM-71 RVC tail %s: %s","muted (retry next)" if strict else "fallback",str(exc))
         for output in frame_chunks(fallback(bytes(pending),rate),rate,make_frame):
             yield output

@@ -63,3 +63,38 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result),len(raw))
         self.assertEqual(len(closed),1)
         self.assertNotEqual(result,raw)
+
+    async def test_strict_mode_never_emits_raw_voice_after_failure(self):
+        raw=b"\x01\x02"*50000
+        frames=[Frame(raw[i:i+960]) for i in range(0,len(raw),960)]
+        async def fail(*args): raise TimeoutError("busy")
+        output=b"".join([f.data async for f in convert_audio(
+            source(frames),fail,Frame,logging.getLogger("test"),strict=True)])
+        self.assertEqual(len(output),len(raw))
+        self.assertEqual(output,bytes(len(raw)))
+
+    async def test_strict_mode_does_not_switch_timbre_mid_utterance(self):
+        raw=b"\x01\x02"*50000
+        async def convert(stream,seq,rate,pcm):
+            if seq>0: raise TimeoutError("busy")
+            return b"\x03\x04"*(len(pcm)//2)
+        output=b"".join([f.data async for f in convert_audio(
+            source([Frame(raw[i:i+960]) for i in range(0,len(raw),960)]),
+            convert,Frame,logging.getLogger("test"),strict=True)])
+        self.assertEqual(len(output),len(raw))
+        self.assertEqual(output[:2],b"\x03\x04")
+        self.assertNotIn(b"\x01\x02",output)
+        self.assertEqual(output[-960:],bytes(960))
+
+    async def test_retry_keeps_same_stream_sequence_and_payload(self):
+        c=RVCClient("http://hot-hat-rvc-cpu.railway.internal:8080","test")
+        c._warm=True
+        calls=[]
+        def post(path,body,headers,timeout,limit):
+            calls.append((path,body,headers.copy()))
+            if len(calls)==1: raise RuntimeError("RVC HTTP 503")
+            return body
+        c._post=post
+        pcm=b"\x01\x02"*19200
+        self.assertEqual(await c.convert("a"*32,1,24000,pcm),pcm)
+        self.assertEqual(calls[0],calls[1])

@@ -1,5 +1,6 @@
 """One shared CPU model, isolated short-lived per-stream pitch/audio state."""
 import math
+import hashlib
 import os
 import time
 from collections import OrderedDict
@@ -68,6 +69,13 @@ class Engine:
         for key in list(self.streams):
             if now-self.streams[key]["time"]>STREAM_TTL:
                 del self.streams[key]
+        state=self.streams.get(stream)
+        digest=hashlib.sha256(data).digest()
+        if (state is not None and state["seq"]==seq+1 and state["rate"]==rate
+                and state.get("last_digest")==digest and state.get("last_pcm") is not None):
+            state["time"]=now
+            self.streams.move_to_end(stream)
+            return state["last_pcm"]
         if seq==0:
             if stream not in self.streams and len(self.streams)>=MAX_STREAMS:
                 # Lost/disconnected clients must not block all new utterances.
@@ -87,7 +95,7 @@ class Engine:
         signal=resample_poly(raw,16000//g,rate//g).astype(np.float32)
         if len(signal)!=self.block:
             raise ValueError("Resampling changed block size")
-        buf=state["buf"]
+        buf=state["buf"].clone()
         buf[:-self.block]=buf[self.block:].clone()
         buf[-self.block:]=torch.from_numpy(signal)
         with torch.inference_mode():
@@ -110,9 +118,6 @@ class Engine:
         if len(audio)<self.nout+self.fade:
             raise RuntimeError("Invalid SOLA output length")
         audio[:self.fade]=audio[:self.fade]*self.window+previous*(1-self.window)
-        state.update(pitch=self.rvc.cache_pitch.clone(),pitchf=self.rvc.cache_pitchf.clone(),
-            tail=audio[self.nout:self.nout+self.fade].clone(),seq=seq+1,time=now)
-        self.streams.move_to_end(stream)
         g=math.gcd(40000,rate)
         reference=buf[self.context:self.context+self.block].cpu().numpy()
         cleaned=state["cleanup"].process(audio[:self.nout].cpu().numpy(),reference)
@@ -120,4 +125,8 @@ class Engine:
         pcm=np.clip(np.rint(output*32768),-32768,32767).astype("<i2").tobytes()
         if len(pcm)!=len(data):
             raise RuntimeError("Invalid output length")
+        state.update(buf=buf,pitch=self.rvc.cache_pitch.clone(),pitchf=self.rvc.cache_pitchf.clone(),
+            tail=audio[self.nout:self.nout+self.fade].clone(),seq=seq+1,time=time.monotonic(),
+            last_digest=digest,last_pcm=pcm)
+        self.streams.move_to_end(stream)
         return pcm
