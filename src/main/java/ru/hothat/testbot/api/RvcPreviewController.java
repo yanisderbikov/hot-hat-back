@@ -25,10 +25,11 @@ import java.util.concurrent.Semaphore;
 @PreAuthorize("hasRole('OWNER')")
 @SecurityRequirement(name = "Bearer")
 public class RvcPreviewController {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(RvcPreviewController.class);
     private static final String INTERNAL = "http://hot-hat-rvc-cpu.railway.internal:8080";
     private static final Set<Integer> RATES = Set.of(16000, 24000, 32000, 40000, 48000);
     private final HttpClient client = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER).build();
+            .connectTimeout(Duration.ofSeconds(12)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final Semaphore admission = new Semaphore(1);
 
     @Value("${HOT_HAT_RVC_PREVIEW_ENABLED:false}") private boolean enabled;
@@ -80,7 +81,7 @@ public class RvcPreviewController {
         if (!admission.tryAcquire()) throw ApiException.of("RVC_BUSY", 503);
         try {
             var builder = HttpRequest.newBuilder(URI.create(INTERNAL + path))
-                    .timeout(Duration.ofSeconds(audio ? 4 : 40))
+                    .timeout(Duration.ofSeconds(audio ? 5 : 55))
                     .header("Authorization", "Bearer " + token)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body));
             if ("/stream/close".equals(path)) builder.header("X-Stream-Id",streamId);
@@ -90,8 +91,10 @@ public class RvcPreviewController {
                     .header("X-Sample-Rate", Integer.toString(sampleRate));
             var response = client.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
             try (var input = response.body()) {
-                if (response.statusCode() != 200)
+                if (response.statusCode() != 200) {
+                    LOG.warn("RVC proxy {} upstream status={}", path,response.statusCode());
                     throw ApiException.of("RVC_UNAVAILABLE", 503);
+                }
                 byte[] data = input.readNBytes(limit + 1);
                 if (data.length > limit || (audio && data.length != limit))
                     throw ApiException.of("RVC_INVALID_RESPONSE", 503);
@@ -104,6 +107,7 @@ public class RvcPreviewController {
             Thread.currentThread().interrupt();
             throw ApiException.of("RVC_UNAVAILABLE", 503);
         } catch (IOException e) {
+            LOG.warn("RVC proxy {} transport error: {}",path,e.getClass().getSimpleName());
             throw ApiException.of("RVC_UNAVAILABLE", 503);
         } finally {
             admission.release();
