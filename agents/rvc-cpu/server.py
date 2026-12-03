@@ -129,4 +129,11 @@ async def convert(request:Request):
 
 if __name__=="__main__":
     import uvicorn
-    uvicorn.run(app,host="::",port=int(os.getenv("PORT","8080")),access_log=False)
+    # Explicit dual-stack socket: Railway's healthcheck/edge and private IPv6 clients.
+    import socket
+    listener=socket.socket(socket.AF_INET6,socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+    listener.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,0)
+    listener.bind(("::",int(os.getenv("PORT","8080"))))
+    listener.listen(128)
+    uvicorn.Server(uvicorn.Config(app,access_log=False)).run(sockets=[listener])
