@@ -83,8 +83,8 @@ async def verify(request:Request):
 @app.post("/warmup")
 async def warmup(request:Request):
     authenticate(request)
-    if lock.locked():
-        raise HTTPException(503,"Busy")
+    if engine is not None:
+        return {"ready":True,"device":"cpu"}
     async with lock:
         try:
             proc=await asyncio.to_thread(get_engine)
@@ -97,6 +97,17 @@ async def warmup(request:Request):
 async def ready(request:Request):
     authenticate(request)
     return {"ready":engine is not None,"block_ms":BLOCK_MS,"delay_ms":DELAY_MS}
+
+@app.post("/stream/close")
+async def close_stream(request:Request):
+    authenticate(request)
+    stream=request.headers.get("x-stream-id","")
+    if not re.fullmatch(r"[0-9a-f]{32}",stream):
+        raise HTTPException(400,"Invalid stream")
+    async with lock:
+        if engine is not None:
+            engine.streams.pop(stream,None)
+    return {"closed":True}
 
 @app.post("/convert")
 async def convert(request:Request):

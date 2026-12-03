@@ -49,3 +49,17 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
 
     def test_reject_public_endpoint(self):
         with self.assertRaises(ValueError): RVCClient("http://example.com:8080","token")
+
+    async def test_stream_closed_on_success_and_transport_failure(self):
+        from parody_pcm import ParodyPCM
+        closed=[]
+        async def close(stream): closed.append(stream)
+        async def fail(*args): raise TimeoutError("busy")
+        raw=b"\x01\x02"*24000
+        frames=[Frame(raw[i:i+960]) for i in range(0,len(raw),960)]
+        result=b"".join([f.data async for f in convert_audio(
+            source(frames),fail,Frame,logging.getLogger("test"),
+            close_stream=close,fallback_factory=ParodyPCM)])
+        self.assertEqual(len(result),len(raw))
+        self.assertEqual(len(closed),1)
+        self.assertNotEqual(result,raw)

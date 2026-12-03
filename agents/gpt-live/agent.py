@@ -179,6 +179,7 @@ class HotHatPlayer(Agent):
         self.parody_output_logged = False
         self.rvc_client = RVCClient.from_env() if parody_voice else None
         self.rvc_ready = False
+        self.rvc_warmup_task = None
         self.reference_in_progress = False
         # Optional server-authoritative approval callback, registered only
         # for a live human+AI explainer in the worker. No guessed text or
@@ -339,12 +340,20 @@ class HotHatPlayer(Agent):
             async for frame in Agent.default.realtime_audio_output_node(self, audio, model_settings):
                 yield frame
             return
+        # Decide only at the start of an utterance. The warmed RVC is retried
+        # on subsequent replies; an unavailable service cannot mute the mic.
+        if self.rvc_client is not None and not self.rvc_ready and self.rvc_warmup_task is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(self.rvc_warmup_task),timeout=1.0)
+            except asyncio.TimeoutError:
+                pass
         if self.rvc_client is not None and self.rvc_ready:
             frames = Agent.default.realtime_audio_output_node(self, audio, model_settings)
             def make_frame(pcm, rate):
                 return rtc.AudioFrame(data=pcm, sample_rate=rate, num_channels=1,
                                       samples_per_channel=len(pcm)//2)
-            async for frame in convert_audio(frames, self.rvc_client.convert, make_frame, logger):
+            async for frame in convert_audio(frames, self.rvc_client.convert, make_frame, logger,
+                    close_stream=self.rvc_client.close_stream, fallback_factory=ParodyPCM):
                 yield frame
             return
         processor = None
@@ -609,21 +618,37 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                              parody_voice=initial.get("characterId")=="zhirik")
         rvc_warmup_task = None
         if agent.rvc_client is not None:
-            # Resolve the audio path before paid speech begins. Do not switch
-            # from DSP to RVC midway through the same voice session.
-            try:
-                await asyncio.wait_for(asyncio.to_thread(agent.rvc_client.warmup), timeout=40)
-                agent.rvc_ready = True
-                logger.info("SCRUM-71 RVC warmed before first voice frame")
-            except Exception:
-                logger.warning("SCRUM-71 RVC startup unavailable; fixed DSP for this session")
-                agent.rvc_client = None
-            try:
-                fresh = await game.context()
-                if str(fresh.get("botUid","")) != bot_uid or str(fresh.get("mode","game")) != mode:
+            async def warm_rvc():
+                # Railway may be waking, or another request may own model
+                # initialization. Never permanently disable RVC after one 503.
+                for attempt in range(4):
+                    try:
+                        await asyncio.wait_for(asyncio.to_thread(agent.rvc_client.warmup),timeout=42)
+                        agent.rvc_ready=True
+                        logger.info("SCRUM-71 RVC ready after attempt=%s",attempt+1)
+                        return
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        logger.warning("SCRUM-71 RVC warmup attempt=%s failed: %s",attempt+1,str(exc))
+                        await asyncio.sleep(1)
+            # The game timer belongs to the server: never delay connection
+            # or microphone processing while waiting on a sleeping CPU worker.
+            rvc_warmup_task=asyncio.create_task(warm_rvc())
+            agent.rvc_warmup_task=rvc_warmup_task
+            if mode=="smalltalk":
+                try:
+                    await asyncio.wait_for(asyncio.shield(rvc_warmup_task),timeout=22)
+                except asyncio.TimeoutError:
+                    pass
+                try:
+                    fresh=await game.context()
+                    if str(fresh.get("botUid",""))!=bot_uid or str(fresh.get("mode","game"))!=mode:
+                        rvc_warmup_task.cancel()
+                        return
+                except Exception:
+                    rvc_warmup_task.cancel()
                     return
-            except Exception:
-                return
         # SCRUM-52: return human+Rublisha to the original natural duplex
         # end-of-turn detection.  The 150/180ms thresholds were meant for
         # bot+bot speed rounds; applying them to a human fragmented speech

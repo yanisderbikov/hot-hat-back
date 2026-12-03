@@ -70,7 +70,8 @@ class Engine:
                 del self.streams[key]
         if seq==0:
             if stream not in self.streams and len(self.streams)>=MAX_STREAMS:
-                raise ValueError("Too many streams")
+                # Lost/disconnected clients must not block all new utterances.
+                self.streams.popitem(last=False)
             state=dict(buf=torch.zeros(self.block+self.context+self.overlap+self.search),
                 pitch=torch.zeros_like(self.rvc.cache_pitch),pitchf=torch.zeros_like(self.rvc.cache_pitchf),
                 tail=torch.zeros(self.fade),cleanup=SpeechCleanup(),seq=0,rate=rate,time=now)
