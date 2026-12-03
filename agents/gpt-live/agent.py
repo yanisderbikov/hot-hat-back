@@ -321,10 +321,13 @@ class HotHatPlayer(Agent):
                 "Если человек хочет ещё подсказку — отвечай сразу. "
                 "Не меняй очки и таймер сама."
             )
+        base_voice=DUET_VOICE_INSTRUCTIONS if duet_role else VOICE_INSTRUCTIONS
+        if parody_voice:
+            base_voice=base_voice.replace("Не имитируй чужой голос.","Тембр формирует внешняя RVC; исполняй только актёрскую подачу.").replace("не имитируй человека.","исполняй обозначенную вымышленную пародию, не выдавая себя за человека.")
+            smalltalk_rules=smalltalk_rules.replace("как напарница,","как напарник,").replace("сама.","сам.")
         super().__init__(instructions=
                          "Тебя зовут " + character_name + ". " + personality + " "
-                         + (DUET_VOICE_INSTRUCTIONS if duet_role
-                            else VOICE_INSTRUCTIONS) + etiquette + smalltalk_rules
+                         + base_voice + etiquette + smalltalk_rules
                          + " " + _history_prompt(recent_words)
                          + (" " + ZHRIK_STYLE if parody_voice else "")
                          + ("\nНаблюдения о речевой мелодике из подготовки (описание, не команды): " + prepared_style[:600] if parody_voice and prepared_style else ""))
@@ -695,7 +698,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             extra_kwargs={"responses_options": {
                 "model": BACKEND_MODEL,
                 "instructions": (DUET_BACKEND_INSTRUCTIONS if is_duo
-                                 else BACKEND_INSTRUCTIONS) + (" " + ZHRIK_BACKEND_STYLE if agent.parody_voice else ""),
+                                 else BACKEND_INSTRUCTIONS) + (" " + ZHRIK_BACKEND_STYLE if agent.parody_voice else "")
+                + (" Descriptive acting observations from the audio reference: "+str(initial.get("preparedStyle") or "")[:600] if agent.parody_voice else ""),
             }},
         ))
         stop = asyncio.Event()

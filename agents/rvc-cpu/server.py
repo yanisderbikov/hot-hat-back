@@ -125,7 +125,7 @@ async def convert_block(request:Request):
         seq=int(request.headers.get("x-sequence",""))
         stream=request.headers.get("x-stream-id","")
         expected=block_bytes(rate)
-        if not re.fullmatch(r"[0-9a-f]{32}",stream) or not 0<=seq<1000:
+        if not re.fullmatch(r"[0-9a-f]{32}",stream) or not 0<=seq<1000000:
             raise ValueError()
         if int(request.headers.get("content-length",""))!=expected:
             raise ValueError()

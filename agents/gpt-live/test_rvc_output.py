@@ -98,3 +98,21 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         pcm=b"\x01\x02"*19200
         self.assertEqual(await c.convert("a"*32,1,24000,pcm),pcm)
         self.assertEqual(calls[0],calls[1])
+
+    async def test_prefetch_converts_next_block_while_playout_paused(self):
+        from rvc_output import _prefetch_playout
+        requested=asyncio.Event()
+        async def produce():
+            for i in range(38):
+                yield Frame(bytes(960))
+            requested.set()
+            for i in range(40):
+                yield Frame(bytes(960))
+        out=_prefetch_playout(produce())
+        try:
+            first=await anext(out)
+            self.assertEqual(len(first.data),960)
+            self.assertTrue(requested.is_set())
+            self.assertEqual(1+len([f async for f in out]),78)
+        finally:
+            await out.aclose()

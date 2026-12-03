@@ -40,6 +40,19 @@ public class RvcPreviewController {
             throw ApiException.of("RVC_PREVIEW_DISABLED", 503);
     }
 
+    @GetMapping("/availability")
+    public java.util.Map<String,Boolean> availability() {
+        requireConfigured();
+        return java.util.Map.of("enabled",true);
+    }
+
+    @PostMapping("/close")
+    public ResponseEntity<byte[]> close(@RequestParam String streamId) {
+        requireConfigured();
+        if (!streamId.matches("[0-9a-f]{32}")) throw ApiException.of("RVC_INVALID_BLOCK",400);
+        return proxy("/stream/close", new byte[0], 2048, false, streamId, 0, 0);
+    }
+
     @PostMapping("/warmup")
     public ResponseEntity<byte[]> warmup() {
         return proxy("/warmup", new byte[0], 2048, false, null, 0, 0);
@@ -51,7 +64,7 @@ public class RvcPreviewController {
             HttpServletRequest request) throws IOException {
         requireConfigured();
         if (!RATES.contains(sampleRate) || !streamId.matches("[0-9a-f]{32}")
-                || sequence < 0 || sequence >= 1000)
+                || sequence < 0 || sequence >= 1000000)
             throw ApiException.of("RVC_INVALID_BLOCK", 400);
         int size = sampleRate * 800 / 1000 * 2;
         if (request.getContentLengthLong() != size)
@@ -70,6 +83,7 @@ public class RvcPreviewController {
                     .timeout(Duration.ofSeconds(audio ? 4 : 40))
                     .header("Authorization", "Bearer " + token)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body));
+            if ("/stream/close".equals(path)) builder.header("X-Stream-Id",streamId);
             if (audio) builder.header("Content-Type", "application/octet-stream")
                     .header("X-Stream-Id", streamId)
                     .header("X-Sequence", Integer.toString(sequence))

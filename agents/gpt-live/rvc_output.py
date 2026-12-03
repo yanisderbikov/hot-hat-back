@@ -91,11 +91,70 @@ def frame_chunks(data,rate,make_frame):
 async def convert_audio(frames,request,make_frame,logger,*,close_stream=None,fallback_factory=None,strict=False):
     stream=uuid.uuid4().hex
     try:
-        async for frame in _convert_audio(frames,request,make_frame,logger,stream,fallback_factory,strict):
-            yield frame
+        output=_convert_audio(frames,request,make_frame,logger,stream,fallback_factory,strict)
+        # Strict learned-voice playback uses an independent conversion task.
+        # SDK playout no longer stalls the next HTTP request.
+        if strict:
+            output=_prefetch_playout(output)
+        try:
+            async for frame in output:
+                yield frame
+        finally:
+            await output.aclose()
     finally:
         if close_stream is not None:
             await close_stream(stream)
+
+async def _prefetch_playout(frames, target_seconds=1.2, startup_wait=1.25):
+    """Bounded producer/consumer with a little converted-audio lookahead.
+    Short utterances play as soon as the producer finishes. Cancellation
+    drops all pending frames, including on conversational interruption."""
+    queue=asyncio.Queue(maxsize=160)  # at most 3.2 seconds of 20 ms frames
+    done=object()
+    failure=None
+    async def produce():
+        nonlocal failure
+        try:
+            async for frame in frames:
+                await queue.put(frame)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            failure=exc
+        await queue.put(done)
+    producer=asyncio.create_task(produce())
+    try:
+        first=await queue.get()
+        if first is done:
+            if failure: raise failure
+            return
+        pending=[first]
+        duration=first.samples_per_channel/first.sample_rate
+        deadline=asyncio.get_running_loop().time()+startup_wait
+        ended=False
+        while duration<target_seconds:
+            remaining=deadline-asyncio.get_running_loop().time()
+            if remaining<=0: break
+            try:
+                frame=await asyncio.wait_for(queue.get(),remaining)
+            except asyncio.TimeoutError:
+                break
+            if frame is done:
+                ended=True
+                break
+            pending.append(frame)
+            duration+=frame.samples_per_channel/frame.sample_rate
+        for frame in pending:
+            yield frame
+        while not ended:
+            frame=await queue.get()
+            if frame is done: break
+            yield frame
+        if failure: raise failure
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer,return_exceptions=True)
+        await frames.aclose()
 
 async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factory,strict):
     """For mono streams, consume bounded 800 ms chunks; keep all not-yet-played raw PCM.
