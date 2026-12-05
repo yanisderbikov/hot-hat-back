@@ -349,11 +349,10 @@ public class AiVoiceGameService {
     }
 
     /**
-     * The authenticated explainer may adjudicate the linked teammate's
-     * actual spoken guess, whether that teammate is human or AI. A short
-     * verbal "Да!" is NOT a score by itself: the trusted worker must submit
-     * the actual finalized teammate utterance, a one-shot explicit approval,
-     * and the EXACT turn
+     * A human's teammate is allowed to adjudicate the game, just like a
+     * human explainer pressing "Угадали". A short verbal "Да!" is NOT a
+     * score by itself: the trusted worker must submit the actual finalized
+     * HUMAN utterance, a one-shot explicit AI approval, and the EXACT turn
      * and card revision the explainer was judging.
      *
      * This supplements strict ASR matching for equivalent spoken variants.
@@ -366,7 +365,8 @@ public class AiVoiceGameService {
             String wordActionId) {
         Verified valid=verify(sessionId);
         AiVoiceSession u=valid.usage();
-        if("smalltalk".equals(u.getMode()))
+        if("smalltalk".equals(u.getMode()) ||
+                AiVoiceSeatPolicy.isAi(valid.humanUid()))
             return Map.of("matched",false,"reason","HUMAN_AI_GAME_ONLY");
         if(!Objects.equals(valid.humanUid(),speakerUid))
             return Map.of("matched",false,"reason","OTHER_SPEAKER");
