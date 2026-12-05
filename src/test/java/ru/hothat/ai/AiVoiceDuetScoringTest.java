@@ -206,13 +206,38 @@ class AiVoiceDuetScoringTest {
         verify(f.engine(),never()).guess(any(),anyString(),anyString());
     }
 
-    @Test void duetExplainerCannotScoreViaHumanVerbalApprovalRoute() {
+    @Test void duetExplainerCanApproveSemanticGuessFromAuthenticatedAiTeammate() {
         Fixture f=make(EXPLAINER);
         Map<String,Object> reply=f.service().assistantApprovesHumanGuess(
-                "ai_voice",GUESSER,"компас","Да",
+                "ai_voice",GUESSER,"навигационный прибор","Верно!",
+                "turn-1",0,"aia_123456789012345678");
+        assertEquals(true,reply.get("matched"));
+        verify(f.engine(),times(1)).guess(any(),eq("turn-1"),anyString());
+        verify(f.transaction(),times(1)).addTeamScore(TEAM,1);
+        verify(f.transaction(),times(1)).commit();
+    }
+
+    @Test void duetExplainerCannotApprovePartialCompoundGuessFromAiTeammate() {
+        Fixture f=make(EXPLAINER);
+        f.game().setCurrentWord("Морской пират");
+        Map<String,Object> partial=f.service().assistantApprovesHumanGuess(
+                "ai_voice",GUESSER,"Пират?","Верно!",
+                "turn-1",0,"aia_123456789012345678");
+        assertEquals(false,partial.get("matched"));
+        assertEquals("COMPOUND_NOT_COMPLETE",partial.get("reason"));
+        verify(f.engine(),never()).guess(any(),anyString(),anyString());
+        verify(f.transaction(),never()).addTeamScore(anyString(),anyInt());
+        verify(f.transaction(),never()).commit();
+    }
+
+    @Test void aiGuesserCannotUseExplainerApprovalTool() {
+        Fixture f=make(GUESSER);
+        Map<String,Object> reply=f.service().assistantApprovesHumanGuess(
+                "ai_voice",EXPLAINER,"компас","Верно!",
                 "turn-1",0,"aia_123456789012345678");
         assertEquals(false,reply.get("matched"));
         verify(f.engine(),never()).guess(any(),anyString(),anyString());
+        verify(f.transaction(),never()).addTeamScore(anyString(),anyInt());
     }
 
     @Test void humanExplainerAloneConfirmsWhenAiGuesses() {

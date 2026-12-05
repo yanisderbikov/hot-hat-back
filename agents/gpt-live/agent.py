@@ -186,6 +186,8 @@ class HotHatPlayer(Agent):
         # for a live human+AI explainer in the worker. No guessed text or
         # secret is accepted as a model tool argument.
         self.confirm_last_human_guess = None
+        # One-shot semantic adjudication for a fully spoken AI+AI teammate guess.
+        self.confirm_last_duet_guess = None
         self.human_uid = human_uid
         self.smalltalk = smalltalk
         self.duet_role = duet_role
@@ -487,6 +489,32 @@ class HotHatPlayer(Agent):
                 "Уточни загадку другим кратким признаком.")
 
     @function_tool
+    async def confirm_correct_duet_guess(
+            self, context: RunContext, guess_id: str) -> str:
+        """Подтвердить полную смысловую догадку ИИ-напарника.
+
+        Вызывай только в роли ОБЪЯСНЯЮЩЕГО, когда напарник уже произнёс
+        полный ответ, который однозначно означает загаданное слово
+        (например, общепринятый синоним). Передай guess_id из последней
+        внутренней инструкции. Не вызывай для частичного ответа, ассоциации
+        или сомнения. Сервер проверит говорящего, карточку, срок хода и
+        целостность составных ответов. Не передавай текст ответа.
+        """
+        callback = self.confirm_last_duet_guess
+        if callback is None or self.smalltalk or self.duet_role != "explainer":
+            return "Смысловой зачёт недоступен. Не подтверждай догадку."
+        try:
+            matched = await callback(str(guess_id or ""))
+        except Exception as exc:
+            logger.warning("Duet semantic approval failed: %s", type(exc).__name__)
+            return "Зачёт не подтверждён. Дай другую подсказку."
+        if matched:
+            return ("Слово засчитано. Скажи ОДНО короткое подтверждение "
+                    "и сразу объясняй следующую карточку.")
+        return ("Зачёт не подтверждён. Не говори «Да» или «Верно». "
+                "Продолжай объяснять текущую карточку.")
+
+    @function_tool
     async def read_game_role(self, context: RunContext) -> str:
         """Получить у сервера текущую роль, фазу хода и секретное слово
         только когда ты официально назначен объясняющим."""
@@ -743,6 +771,10 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         # Only the immediately preceding FINAL spoken HUMAN guess may be
         # approved by a short verbal "Да!" from an AI explainer.
         pending_human_guess = None
+        # Latest complete AI-guesser utterance awaiting semantic approval by
+        # the authenticated explainer. It is bound to one card revision.
+        pending_duet_guess = None
+        duet_guess_sequence = 0
         score_lock = asyncio.Lock()
         role_selection_lock = asyncio.Lock()
         role_selection_done = False
@@ -919,6 +951,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             if latest != "explainer":
                 return
             nonlocal duet_wrong_guesses, duet_guess_verification_pending
+            nonlocal pending_duet_guess, duet_guess_sequence
             nonlocal last_immediate_hint, last_duet_wrong_nudge, active_prompt_key
             nonlocal duet_partial_key, duet_partial_repeats
             nonlocal pending_human_guess
@@ -1031,6 +1064,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                     bot_uid[-6:], "MATCH" if result.get("matched")
                                     else str(result.get("reason") or "NO_MATCH")[:32])
                     if result.get("matched"):
+                        pending_duet_guess = None
                         # The point has already changed on the server. Never
                         # continue the old secret in the model's inner state.
                         agent.duplex_session.append_thinking(
@@ -1080,9 +1114,11 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         duet_wrong_guesses += 1
                         if duet_wrong_guesses in (2, 4):
                             agent.duplex_session.append_thinking(
-                                "Напарник уже пробовал назвать ответ. "
-                                "Нужен другой образ или признак, без "
-                                "повтора предыдущей подсказки.")
+                                "Не объявляй полную догадку неверной только "
+                                "из-за другой формулировки. Сверь её смысл "
+                                "с секретным словом; если это однозначный "
+                                "синоним, вызови confirm_correct_duet_guess. "
+                                "Иначе дай другой признак.")
                         # A completed FINAL transcript from the linked agent
                         # is a real interruption, not a noisy VAD fragment.
                         # First verify it still belongs to the same card:
@@ -1132,32 +1168,51 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                 else:
                                     duet_partial_key = None
                                     duet_partial_repeats = 0
+                                    duet_guess_sequence += 1
+                                    pending_duet_guess = {
+                                        "id": str(duet_guess_sequence),
+                                        "key": candidate_card_key,
+                                        "phrase": phrase,
+                                        "at": now,
+                                        "approval_requested": False,
+                                    }
                                     followup = (
-                                        "Ответ напарника пока другой. Сразу дай "
-                                        "иной короткий признак предмета, затем "
-                                        "дослушай следующую попытку. "
-                                        "Никаких комментариев о проверке.")
+                                        "Напарник произнёс полную догадку: «"
+                                        + phrase[:180] + "». Идентификатор этой "
+                                        "догадки: " + pending_duet_guess["id"]
+                                        + ". При вызове confirm_correct_duet_guess "
+                                        "передай его как guess_id. Сверь смысл "
+                                        "с секретным словом. Если это "
+                                        "однозначный синоним или другое "
+                                        "общепринятое название того же "
+                                        "предмета, сначала вызови "
+                                        "confirm_correct_duet_guess и дождись "
+                                        "успешного результата. Не подтверждай "
+                                        "голосом до зачёта. Если смысл другой, "
+                                        "не вызывай инструмент и дай новый "
+                                        "конкретный признак.")
                                     continue_followup = True
-                                # The guessing bot needs structured feedback
-                                # when it is close, not just another hint.
-                                # Relay STATUS ONLY. No secret, missing word
-                                # or human/audio transcript leaves this seat.
-                                feedback_kind = partial.kind if partial else "different"
-                                try:
-                                    await ctx.room.local_participant.publish_data(
-                                        json.dumps({
-                                            "v":1,"turnId":str(candidate_card_key[0]),
-                                            "cardRevision":int(candidate_card_key[3]),
-                                            "kind":feedback_kind,
-                                        },ensure_ascii=False).encode("utf-8"),
-                                        reliable=True,
-                                        destination_identities=[human_uid],
-                                        topic=DUET_VOICE_FEEDBACK_TOPIC)
-                                    logger.info("Duet feedback relayed bot=%s kind=%s",
-                                                bot_uid[-6:],feedback_kind)
-                                except Exception as relay_error:
-                                    logger.debug("Duet feedback relay unavailable: %s",
-                                                 type(relay_error).__name__)
+                                # Partial compounds receive explicit feedback.
+                                # A non-literal full answer is left for the
+                                # explainer's semantic adjudication; do not tell
+                                # the guesser it was wrong before that decision.
+                                feedback_kind = partial.kind if partial else "semantic_review"
+                                if partial:
+                                    try:
+                                        await ctx.room.local_participant.publish_data(
+                                            json.dumps({
+                                                "v":1,"turnId":str(candidate_card_key[0]),
+                                                "cardRevision":int(candidate_card_key[3]),
+                                                "kind":feedback_kind,
+                                            },ensure_ascii=False).encode("utf-8"),
+                                            reliable=True,
+                                            destination_identities=[human_uid],
+                                            topic=DUET_VOICE_FEEDBACK_TOPIC)
+                                        logger.info("Duet feedback relayed bot=%s kind=%s",
+                                                    bot_uid[-6:],feedback_kind)
+                                    except Exception as relay_error:
+                                        logger.debug("Duet feedback relay unavailable: %s",
+                                                     type(relay_error).__name__)
                                 # A SAME-card guess is not a reason to start
                                 # a new provider reply. Only update the
                                 # running native audio conversation.
@@ -1165,9 +1220,15 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                     cue = ("Ты услышала частично правильную "
                                            "догадку. Естественно уточни "
                                            "недостающую часть." if partial else
-                                           "Услышь попытку напарника и дай "
-                                           "ДРУГОЙ конкретный отличительный "
-                                           "признак. Не отвечай шаблоном.")
+                                           "Сверь последнюю полную догадку "
+                                           "напарника с секретным словом. "
+                                           "Если это однозначный синоним или "
+                                           "общее название того же предмета, "
+                                           "сначала вызови confirm_correct_duet_guess "
+                                           "с guess_id=" + pending_duet_guess["id"]
+                                           + " и дождись успеха. Если нет — дай "
+                                           "новый конкретный признак. Не "
+                                           "подтверждай ответ без зачёта.")
                                     if not card_prompts.react_to_guess(
                                             candidate_card_key,cue):
                                         agent.duplex_session.append_commentary(cue)
@@ -1465,6 +1526,62 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 stop.set()
             return True
 
+        async def commit_duet_guess_approval(guess_id: str) -> bool:
+            """Approve only the identified full AI-guesser utterance on this card."""
+            nonlocal pending_duet_guess, duet_guess_verification_pending
+            nonlocal duet_wrong_guesses, last_tool_score_at
+            if not is_duo or latest != "explainer" or stop.is_set():
+                return False
+            guess = pending_duet_guess
+            if (not guess or guess.get("approval_requested") or
+                    str(guess.get("id") or "") != str(guess_id or "")):
+                return False
+            candidate = guess["key"]
+            if (candidate != active_prompt_key or
+                    time.monotonic() - guess["at"] > 6.0):
+                return False
+            async with score_lock:
+                if (pending_duet_guess is not guess or
+                        str(guess.get("id") or "") != str(guess_id or "") or
+                        candidate != active_prompt_key or
+                        guess.get("approval_requested")):
+                    return False
+                guess["approval_requested"] = True
+                duet_guess_verification_pending = True
+                try:
+                    # The server authenticates this session as the EXPLAINER,
+                    # verifies the actual linked GUESSER and exact card revision,
+                    # and rejects incomplete multiword answers.
+                    result = await game.approve_human_guess(
+                        human_uid, guess["phrase"], "Верно!",
+                        str(candidate[0]), int(candidate[3]))
+                    if result.get("matched"):
+                        pending_duet_guess = None
+                        last_tool_score_at = time.monotonic()
+                        duet_wrong_guesses = 0
+                        compound_asr.clear()
+                        action_id = str(result.get("actionId") or "")
+                        agent.recent_word_keys.add(action_id)
+                        agent.pending_voice_confirmation = _voice_confirmation(
+                            "explainer", True, len(agent.recent_word_keys))
+                        agent.duplex_session.append_thinking(
+                            "Сервер засчитал последнюю догадку напарника. "
+                            "Старая карточка закрыта. Следующую подсказку "
+                            "строй только по новому слову из контекста.")
+                finally:
+                    duet_guess_verification_pending = False
+            logger.info(
+                "Duet semantic approval: bot=%s scored=%s reason=%s",
+                bot_uid[-6:], bool(result.get("matched")),
+                str(result.get("reason") or "MATCH")[:24])
+            if not result.get("matched"):
+                if pending_duet_guess is guess:
+                    pending_duet_guess = None
+                return False
+            if result.get("turnClosed"):
+                stop.set()
+            return True
+
         async def on_assistant_spoken_approval(event):
             """Backward-compatible speech fallback when model skips its tool."""
             if not solo_explainer or latest != "explainer" or stop.is_set():
@@ -1487,6 +1604,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         # still speaking. The ordinary completed-utterance fallback remains.
         if solo_explainer:
             agent.confirm_last_human_guess = commit_solo_approval
+        if is_duo and duo_role == "explainer":
+            agent.confirm_last_duet_guess = commit_duet_guess_approval
 
         async def on_solo_assistant_item(event):
             await on_assistant_role_commitment(event)
@@ -1505,7 +1624,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             nonlocal last_card_switched_at, duet_partial_key, duet_partial_repeats
             nonlocal duet_guesser_last_key, duet_guesser_repeat_count
             nonlocal duet_guesser_feedback_key
-            nonlocal pending_human_guess
+            nonlocal pending_human_guess, pending_duet_guess
             previous = None
             pending_duet_ack = None
             while not stop.is_set():
@@ -1571,6 +1690,9 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     # A delayed assistant 'yes' from the PREVIOUS word must
                     # not grant the NEXT word a point.
                     pending_human_guess=None
+                if (pending_duet_guess is not None and
+                        pending_duet_guess["key"] != key):
+                    pending_duet_guess=None
                 if key != previous and not (
                         is_duo and duet_guess_verification_pending):
                     # Switching cards is an actual gameplay transition, not
