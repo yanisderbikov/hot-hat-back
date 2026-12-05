@@ -201,12 +201,14 @@ class SettingsTests(unittest.TestCase):
         self.assertNotIn('currentWord',source[begin:end])
         self.assertNotIn('secret',source[begin:end])
 
-    def test_duet_backend_prompts_speak_guesses_without_tools(self):
+    def test_duet_backend_prompts_require_exact_words_without_tools(self):
         from config import DUET_VOICE_INSTRUCTIONS, DUET_BACKEND_INSTRUCTIONS
-        self.assertIn("инструмент не нужен", DUET_VOICE_INSTRUCTIONS)
-        self.assertIn("confirm_correct_duet_guess", DUET_VOICE_INSTRUCTIONS)
+        self.assertIn("инструмент для догадки не нужен", DUET_VOICE_INSTRUCTIONS)
+        self.assertIn("Синонимы, близкие понятия и ассоциации НЕ засчитываются", DUET_VOICE_INSTRUCTIONS)
         self.assertIn("NO tool to submit a spoken guess", DUET_BACKEND_INSTRUCTIONS)
-        self.assertIn("confirm_correct_duet_guess", DUET_BACKEND_INSTRUCTIONS)
+        self.assertIn("Synonyms, related concepts and associations are NOT", DUET_BACKEND_INSTRUCTIONS)
+        self.assertNotIn("confirm_correct_duet_guess", DUET_VOICE_INSTRUCTIONS)
+        self.assertNotIn("confirm_correct_duet_guess", DUET_BACKEND_INSTRUCTIONS)
         self.assertIn("Never invent points", DUET_BACKEND_INSTRUCTIONS)
         self.assertIn("Only the EXPLAINER may utter", DUET_BACKEND_INSTRUCTIONS)
         self.assertIn("the GUESSER never acknowledges", DUET_BACKEND_INSTRUCTIONS)
@@ -214,11 +216,11 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("DUET_VOICE_INSTRUCTIONS if duet_role", source)
         self.assertIn("DUET_BACKEND_INSTRUCTIONS if is_duo", source)
         self.assertIn("else BACKEND_INSTRUCTIONS", source)
-        self.assertIn("confirm_correct_duet_guess", source)
-        self.assertIn("guess_id: str", source)
-        self.assertIn("async def commit_duet_guess_approval(guess_id: str)", source)
-        self.assertIn("str(guess.get(\"id\") or \"\") != str(guess_id or \"\")", source)
-        self.assertIn("agent.confirm_last_duet_guess = commit_duet_guess_approval", source)
+        self.assertIn("def _duet_spoken_transition(text: str)", source)
+        self.assertIn("async def commit_duet_guess_after_explainer_ack()", source)
+        self.assertIn('result = await game.heard(human_uid, guess["phrase"])', source)
+        self.assertIn("async def on_duet_assistant_item(event)", source)
+        self.assertNotIn("confirm_correct_duet_guess", source)
 
     def test_solo_explainer_liveness_and_duet_own_speech_scoring(self):
         source=Path(__file__).with_name("agent.py").read_text(encoding="utf-8")
