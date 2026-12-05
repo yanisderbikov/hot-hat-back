@@ -203,7 +203,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_duet_backend_prompts_require_exact_words_without_tools(self):
         from config import DUET_VOICE_INSTRUCTIONS, DUET_BACKEND_INSTRUCTIONS
-        self.assertIn("инструмент для догадки не нужен", DUET_VOICE_INSTRUCTIONS)
+        self.assertIn("Инструмент для догадки не нужен", DUET_VOICE_INSTRUCTIONS)
         self.assertIn("Синонимы, близкие понятия и ассоциации НЕ засчитываются", DUET_VOICE_INSTRUCTIONS)
         self.assertIn("NO tool to submit a spoken guess", DUET_BACKEND_INSTRUCTIONS)
         self.assertIn("Synonyms, related concepts and associations are NOT", DUET_BACKEND_INSTRUCTIONS)
