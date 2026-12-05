@@ -206,25 +206,13 @@ class AiVoiceDuetScoringTest {
         verify(f.engine(),never()).guess(any(),anyString(),anyString());
     }
 
-    @Test void duetExplainerCanApproveSemanticGuessFromAuthenticatedAiTeammate() {
+    @Test void duetExplainerCannotUseHumanApprovalRouteForAiTeammate() {
         Fixture f=make(EXPLAINER);
         Map<String,Object> reply=f.service().assistantApprovesHumanGuess(
                 "ai_voice",GUESSER,"навигационный прибор","Верно!",
                 "turn-1",0,"aia_123456789012345678");
-        assertEquals(true,reply.get("matched"));
-        verify(f.engine(),times(1)).guess(any(),eq("turn-1"),anyString());
-        verify(f.transaction(),times(1)).addTeamScore(TEAM,1);
-        verify(f.transaction(),times(1)).commit();
-    }
-
-    @Test void duetExplainerCannotApprovePartialCompoundGuessFromAiTeammate() {
-        Fixture f=make(EXPLAINER);
-        f.game().setCurrentWord("Морской пират");
-        Map<String,Object> partial=f.service().assistantApprovesHumanGuess(
-                "ai_voice",GUESSER,"Пират?","Верно!",
-                "turn-1",0,"aia_123456789012345678");
-        assertEquals(false,partial.get("matched"));
-        assertEquals("COMPOUND_NOT_COMPLETE",partial.get("reason"));
+        assertEquals(false,reply.get("matched"));
+        assertEquals("HUMAN_AI_GAME_ONLY",reply.get("reason"));
         verify(f.engine(),never()).guess(any(),anyString(),anyString());
         verify(f.transaction(),never()).addTeamScore(anyString(),anyInt());
         verify(f.transaction(),never()).commit();
@@ -310,9 +298,28 @@ class AiVoiceDuetScoringTest {
         verify(f.transaction(),times(1)).commit();
     }
 
+    @Test void explainerSideAsrRequiresExactGuesserPhrase() {
+        Fixture f=make(EXPLAINER);
+        Map<String,Object> synonym=f.service().observedSpeech(
+                "ai_voice",GUESSER,"навигационный прибор","aiw_123456789012345678");
+        assertEquals(false,synonym.get("matched"));
+        assertEquals("FORM_NOT_EXACT",synonym.get("reason"));
+        verify(f.engine(),never()).guess(any(),anyString(),anyString());
+        verify(f.transaction(),never()).addTeamScore(anyString(),anyInt());
+        verify(f.transaction(),never()).commit();
+
+        Map<String,Object> exact=f.service().observedSpeech(
+                "ai_voice",GUESSER,"Компас!","aiw_123456789012345679");
+        assertEquals(true,exact.get("matched"));
+        verify(f.engine(),times(1)).guess(any(),eq("turn-1"),anyString());
+        verify(f.transaction(),times(1)).addTeamScore(TEAM,1);
+        verify(f.transaction(),times(1)).commit();
+    }
+
     @Test void incorrectGuessesAndSubstringsNeverAwardPoints() {
         Fixture f=make(GUESSER);
-        for(String guess:List.of("Это карта","Компасик","Угадали!")) {
+        for(String guess:List.of("Это карта","Компасик","Угадали!",
+                "навигационный прибор")) {
             assertEquals("FORM_NOT_EXACT",f.service().guessedByDuetVoice(
                 "ai_voice",guess,"aig_123456789012345678").get("reason"));
         }
