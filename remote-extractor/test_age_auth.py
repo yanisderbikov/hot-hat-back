@@ -115,5 +115,33 @@ class AgeVerifiedSessionTests(unittest.TestCase):
                 clip_server.prepare_uncached("hAmi3ddwJIg",0)
         self.assertEqual(len(calls),1)
 
+    def test_monitor_stable_versions_and_failure_recovery(self):
+        self.assertLess(clip_server._version_tuple("2026.10.26"),
+                        clip_server._version_tuple("2026.12.12"))
+        self.assertIsNone(clip_server._version_tuple("2026.12.13.dev0"))
+        with patch.dict(clip_server._MONITOR, {"consecutiveFailures": 0}, clear=False):
+            first = clip_server._record_monitor("2026.10.26", "2026.12.12", True,
+                                               "YOUTUBE_IMPORT_UNAVAILABLE")
+            self.assertEqual(first["state"], "UPDATE_AVAILABLE")
+            second = clip_server._record_monitor("2026.10.26", "2026.12.12", True,
+                                                "YOUTUBE_IMPORT_UNAVAILABLE")
+            self.assertEqual(second["consecutiveFailures"], 2)
+            third = clip_server._record_monitor("2026.12.12", "2026.12.12", False)
+            self.assertEqual(third["state"], "OK")
+            self.assertEqual(third["consecutiveFailures"], 0)
+            self.assertIsNotNone(third["lastSuccessUtc"])
+
+    def test_monitor_checks_uncached_and_does_not_log_raw_error(self):
+        with patch.dict(os.environ, {"HOT_HAT_CLIP_SOURCE_SMOKE_ID": "abcdefghijk"}), \
+                patch.object(clip_server, "_release_status", return_value=("2026.12.12", "2026.12.12", False)), \
+                patch.object(clip_server, "prepare_uncached", side_effect=RuntimeError(
+                    "YOUTUBE_AGE_CONFIRMATION_REQUIRED: secret-url")), \
+                patch.object(clip_server, "prepare") as cached, \
+                patch("builtins.print") as output:
+            clip_server.smoke()
+            cached.assert_not_called()
+            self.assertNotIn("secret-url", str(output.call_args_list))
+            self.assertIn("YOUTUBE_AGE_CONFIRMATION_REQUIRED", str(output.call_args_list))
+
 if __name__ == "__main__":
     unittest.main()

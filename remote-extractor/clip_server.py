@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,6 +22,8 @@ CACHE_MAX_BYTES = 24 * 1024 * 1024
 CACHE_TTL_SECONDS = 240
 _CACHE = OrderedDict()
 _CACHE_LOCK = threading.Lock()
+_MONITOR_LOCK = threading.Lock()
+_MONITOR = {"state": "NOT_CHECKED", "consecutiveFailures": 0, "lastCheckedUtc": None, "lastSuccessUtc": None, "installedVersion": None, "latestStable": None, "updateAvailable": None, "lastErrorCode": None}
 
 
 # Optional age-verified SESSION AUTH for restricted videos, NOT an OAuth login.
@@ -232,6 +235,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             return self.answer(200, b'{"ok":true}')
+        if self.path == "/internal/monitor":
+            received = self.headers.get("X-Hot-Hat-Clip-Token", "")
+            if not TOKEN or not hmac.compare_digest(received, TOKEN):
+                return self.answer(401, b'{"error":"unauthorized"}')
+            with _MONITOR_LOCK:
+                data = json.dumps(dict(_MONITOR)).encode()
+            return self.answer(200, data)
         return self.answer(404, b'{"error":"not found"}')
     def do_POST(self):
         if self.path != "/clip":
@@ -267,17 +277,98 @@ class Handler(BaseHTTPRequestHandler):
             code = msg.partition(":")[0]
             return self.answer(422, json.dumps({"code":code,"error":"source unavailable"}).encode())
 
-def smoke():
-    video_id = os.environ.get("HOT_HAT_CLIP_SOURCE_SMOKE_ID", "").strip()
-    if not video_id: return
-    print("CLIP_SOURCE_SMOKE_START id=" + video_id,flush=True)
-    started_at = time.monotonic()
+def _utc_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+def _version_tuple(value):
+    if not re.fullmatch(r"\d{4}\.\d{1,2}\.\d{1,2}(?:\.\d+)?", str(value or "")):
+        return None
+    return tuple(int(part) for part in value.split("."))
+
+def _release_status():
+    installed = None
+    latest = None
     try:
-        clip = prepare(video_id, 0)
-        print("CLIP_SOURCE_SMOKE_OK id=%s bytes=%s elapsedMs=%s" %
-              (video_id,len(clip),int((time.monotonic()-started_at)*1000)),flush=True)
-    except Exception as e:
-        print("CLIP_SOURCE_SMOKE_FAILED id=%s reason=%s" % (video_id,str(e)[:400]),flush=True)
+        result = subprocess.run(["/opt/yt-dlp/bin/yt-dlp", "--version"],
+                                capture_output=True, text=True, timeout=10, check=True)
+        candidate = result.stdout.strip()
+        if _version_tuple(candidate):
+            installed = candidate
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        request = urllib.request.Request("https://pypi.org/pypi/yt-dlp/json",
+                                         headers={"User-Agent": "HotHat-DependencyMonitor/1"})
+        with urllib.request.urlopen(request, timeout=8) as response:
+            data = json.loads(response.read(4 * 1024 * 1024))
+        candidate = data.get("info", {}).get("version")
+        if _version_tuple(candidate):
+            latest = candidate
+    except Exception:
+        pass
+    newer = (_version_tuple(latest) > _version_tuple(installed)
+             if installed and latest else None)
+    return installed, latest, newer
+
+def _record_monitor(installed, latest, newer, error_code=None):
+    with _MONITOR_LOCK:
+        _MONITOR.update(installedVersion=installed, latestStable=latest,
+                        updateAvailable=newer, lastCheckedUtc=_utc_now(),
+                        lastErrorCode=error_code)
+        if error_code is None:
+            _MONITOR.update(state="OK", consecutiveFailures=0,
+                            lastSuccessUtc=_MONITOR["lastCheckedUtc"])
+        else:
+            _MONITOR["consecutiveFailures"] += 1
+            _MONITOR["state"] = ("UPDATE_AVAILABLE" if newer else
+                "AUTH_OR_SOURCE_REFUSED" if error_code in (
+                    "YOUTUBE_AGE_CONFIRMATION_REQUIRED", "YOUTUBE_BOT_CONFIRMATION_REQUIRED")
+                else "IMPORT_FAILED")
+        snapshot = dict(_MONITOR)
+    print("CLIP_MONITOR " + json.dumps(snapshot, sort_keys=True), flush=True)
+    if snapshot["consecutiveFailures"] >= 2:
+        print("CLIP_MONITOR_ALERT " + json.dumps(snapshot, sort_keys=True), flush=True)
+    return snapshot
+
+def smoke():
+    # Use a configured, authorized test video. Never remove/evade source checks.
+    video_id = os.environ.get("HOT_HAT_CLIP_SOURCE_SMOKE_ID", "").strip()
+    installed, latest, newer = _release_status()
+    if not ID.fullmatch(video_id):
+        with _MONITOR_LOCK:
+            _MONITOR.update(state="SMOKE_NOT_CONFIGURED", installedVersion=installed,
+                            latestStable=latest, updateAvailable=newer, lastCheckedUtc=_utc_now())
+            snapshot = dict(_MONITOR)
+        print("CLIP_MONITOR " + json.dumps(snapshot, sort_keys=True), flush=True)
+        return
+    if not SEM.acquire(blocking=False):
+        return
+    try:
+        # Bypass the local cache only, to verify the live authorized import.
+        clip = prepare_uncached(video_id, 0)
+        print("CLIP_SOURCE_SMOKE_OK id=%s bytes=%s" % (video_id, len(clip)), flush=True)
+        _record_monitor(installed, latest, newer)
+    except Exception as error:
+        # Never log signed media URLs, cookie values or raw extractor output.
+        code = str(error).partition(":")[0]
+        if code not in ("YOUTUBE_AGE_CONFIRMATION_REQUIRED", "YOUTUBE_BOT_CONFIRMATION_REQUIRED",
+                        "YOUTUBE_IMPORT_UNAVAILABLE"):
+            code = "EXTRACTOR_TIMEOUT" if isinstance(error, subprocess.TimeoutExpired) else "IMPORT_FAILED"
+        print("CLIP_SOURCE_SMOKE_FAILED id=%s code=%s" % (video_id, code), flush=True)
+        _record_monitor(installed, latest, newer, code)
+    finally:
+        SEM.release()
+
+def monitor_loop():
+    # Run at startup and every 12 hours while the instance is awake.
+    # Railway may sleep idle services; the external scheduled monitor handles
+    # dependency checks and stale health information independently.
+    while True:
+        try:
+            smoke()
+        except Exception:
+            print("CLIP_MONITOR_INTERNAL_ERROR", flush=True)
+        time.sleep(12 * 60 * 60)
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8080"))
@@ -286,6 +377,6 @@ if __name__ == "__main__":
     # file is private and immediately removed. Never expose diagnostics via HTTP.
     with tempfile.TemporaryDirectory(prefix="hat-auth-check-") as temp:
         _authorized_cookie_file(temp, report=True)
-    threading.Thread(target=smoke, daemon=True).start()
+    threading.Thread(target=monitor_loop, daemon=True).start()
     print("CLIP_SOURCE_STARTED port=%s" % port, flush=True)
     server.serve_forever()
