@@ -62,13 +62,16 @@ public final class WeaponRegistry {
                 EffectLock.VIDEO, true, true, false, 0, false, false, true));
         // SCRUM-73: four independent reactive sprite masks share Penot restrictions.
         put(weapons, new Weapon(WeaponType.MASK_KIT3_BEAR, null, 0, 30000,
-                EffectLock.VIDEO, true, true, false, 0, false, false, true));
+                EffectLock.VIDEO, false, true, false, 0, false, false, true));
         put(weapons, new Weapon(WeaponType.MASK_KIT3_DOG, null, 0, 30000,
-                EffectLock.VIDEO, true, true, false, 0, false, false, true));
+                EffectLock.VIDEO, false, true, false, 0, false, false, true));
         put(weapons, new Weapon(WeaponType.MASK_KIT3_RACCOON, null, 0, 30000,
-                EffectLock.VIDEO, true, true, false, 0, false, false, true));
+                EffectLock.VIDEO, false, true, false, 0, false, false, true));
         put(weapons, new Weapon(WeaponType.MASK_KIT3_CAT, null, 0, 30000,
-                EffectLock.VIDEO, true, true, false, 0, false, false, true));
+                EffectLock.VIDEO, false, true, false, 0, false, false, true));
+        // Private model + voice effect, owner-only in classic, sabotage and test matches.
+        put(weapons, new Weapon(WeaponType.MASK_KIT_ZHIRIK, null, 0, 30000,
+                EffectLock.VIDEO, false, true, false, 0, false, false, true));
         put(weapons, new Weapon(WeaponType.OBJECT, "object", 1, 10000,
                 EffectLock.OVERLAY, true, false, false, 0, false, false, true));
         put(weapons, new Weapon(WeaponType.POOP, "poop", 1, 10000,

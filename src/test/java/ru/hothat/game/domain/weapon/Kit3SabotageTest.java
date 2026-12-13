@@ -8,7 +8,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.*;
 
 class Kit3SabotageTest {
-    private static final List<WeaponType> ANIMALS = List.of(WeaponType.MASK_KIT3_BEAR, WeaponType.MASK_KIT3_DOG, WeaponType.MASK_KIT3_RACCOON, WeaponType.MASK_KIT3_CAT);
+    private static final List<WeaponType> ANIMALS = List.of(WeaponType.MASK_KIT3_BEAR, WeaponType.MASK_KIT3_DOG, WeaponType.MASK_KIT3_RACCOON, WeaponType.MASK_KIT3_CAT, WeaponType.MASK_KIT_ZHIRIK);
 
     @Test void allAnimalsUsePenotPermissionsAndVideoLock() {
         for (var animal : ANIMALS) {
@@ -17,6 +17,7 @@ class Kit3SabotageTest {
             assertThat(weapon.lock()).isEqualTo(EffectLock.VIDEO);
             assertThat(weapon.durationMs()).isEqualTo(30000);
             assertThat(weapon.ownerOnly()).isTrue();
+            assertThat(weapon.advanced()).isFalse();
             assertThat(weapon.targetsExplainer()).isTrue();
             assertThat(weapon.consumesAmmo()).isFalse();
             assertThat(weapon.allowedDuringReplacement()).isFalse();
@@ -39,6 +40,7 @@ class Kit3SabotageTest {
             assertThat(result.event().targetUid()).isEqualTo(Matches.ANN);
             assertThat(result.event().durationMs()).isEqualTo(30000);
             assertThat(state.getLocks().videoUntil()).isGreaterThan(clock.millis());
+            if (animal == WeaponType.MASK_KIT_ZHIRIK) assertThat(state.getLocks().voiceUntil()).isGreaterThan(clock.millis());
             assertThat(attacker.getArsenal()).isEqualTo(WeaponRegistry.baseArsenal());
         }
     }

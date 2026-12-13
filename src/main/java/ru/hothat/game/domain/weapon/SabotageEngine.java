@@ -71,6 +71,9 @@ public final class SabotageEngine {
         if (weapon.lock() != EffectLock.NONE) {
             state.getLocks().occupy(weapon.lock(), decision.lockUntilMs());
         }
+        if (weapon.type() == WeaponType.MASK_KIT_ZHIRIK) {
+            state.getLocks().occupy(EffectLock.VOICE, decision.lockUntilMs());
+        }
         if (weapon.lock() == EffectLock.REPLACEMENT) {
             // Ход помечен: вторая Подмена в том же ходу невозможна.
             state.getLocks().setReplacementTurnId(state.getTurnId() == null ? "" : state.getTurnId());
@@ -161,6 +164,9 @@ public final class SabotageEngine {
             throw ApiException.of("REPLACEMENT_ACTIVE", 409);
         }
         requireFreeLock(state, weapon, now);
+        if (weapon.type() == WeaponType.MASK_KIT_ZHIRIK && state.getLocks().busy(EffectLock.VOICE, now)) {
+            throw ApiException.of("VOICE_EFFECT_BUSY", 409);
+        }
         if (!TurnRules.fitsInTurn(state, now, weapon.minimumTurnRemainingMs())) {
             throw ApiException.of("NOT_ENOUGH_TURN_TIME", 409);
         }

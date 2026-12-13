@@ -35,6 +35,7 @@ public enum WeaponType {
     MASK_KIT3_DOG("mask_kit3_dog"),
     MASK_KIT3_RACCOON("mask_kit3_raccoon"),
     MASK_KIT3_CAT("mask_kit3_cat"),
+    MASK_KIT_ZHIRIK("mask_kit_zhirik"),
     OBJECT("object"),
     POOP("poop"),
     MEGA_TEXT("mega_text"),
