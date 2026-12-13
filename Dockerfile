@@ -14,7 +14,7 @@ FROM eclipse-temurin:21-jre
 # The extractor and FFmpeg run on HOT-HAT's server; players install nothing.
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg python3 python3-venv \
     && python3 -m venv /opt/yt-dlp \
-    && /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp[default]==2026.10.26" \
+    && /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp[default]==2026.12.12" \
     && rm -rf /var/lib/apt/lists/*
 # The Debian apt nodejs is often Node 18, unsupported by yt-dlp's EJS solver.
 # Include both supported Node 22 and yt-dlp-ejs from its default extras;
