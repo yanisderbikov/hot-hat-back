@@ -124,6 +124,26 @@ public class AiVoiceGameService {
         view.put("turnId",g.getTurnId());
         view.put("deadlineMs",g.getPhase()==MatchPhase.ACTIVE?TurnRules.deadline(g):0);
         view.put("currentWord",aiExplaining?g.getCurrentWord():null);
+        // Only authorize speech captions while the current explaining agent
+        // is actually under a server-recorded Crocodile event.
+        long now=System.currentTimeMillis();
+        long crocodileUntil=aiExplaining && !g.isPaused()
+                ? g.getRecentEvents().stream()
+                    .filter(e->"crocodile".equals(e.type()) && Objects.equals(e.targetUid(),u.getBotUid())
+                            && e.gameNumber()==g.getGameNumber())
+                    .mapToLong(e->e.createdAtMs()+e.durationMs()).max().orElse(0L)
+                : 0L;
+        view.put("crocodileUntilMs",crocodileUntil>now?crocodileUntil:0L);
+        // Explicit owner-test exception: the last 15 seconds of the first
+        // 60-second explaining turn. Do not disable the human's microphone
+        // publication (the human still needs ASR); only this AI's input.
+        boolean ownerTestMute=aiGuessing && g.isTestRoom() && !g.isPaused()
+                && g.getTestOwnerExplainerGameNumber()==g.getGameNumber()
+                && g.getTestOwnerExplainerTurnNumber()==1
+                && Objects.equals(g.getExplainerUid(),valid.humanUid())
+                && Math.abs(g.getDefaultTurnDurationSeconds()-60.0)<0.5
+                && TurnRules.deadline(g)>now && TurnRules.deadline(g)-now<=15000;
+        view.put("testOwnerCrocodileMute",ownerTestMute);
         // Per-turn monotonic revision of the actual card. Unlike spelling,
         // this changes even if the bag contains a repeated word.
         view.put("cardRevision",g.getGuessedWords().size());

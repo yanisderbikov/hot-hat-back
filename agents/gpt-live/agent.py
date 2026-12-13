@@ -1667,12 +1667,75 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 session.on("conversation_item_added",
                            lambda event: asyncio.create_task(on_solo_assistant_item(event)))
 
+        # The AI has no browser microphone. Relay its actual spoken assistant
+        # transcript under server authorization, not secret cards or thinking.
+        caption_state = {"epoch": None, "sequence": 0, "final": "", "partial": ""}
+        caption_snapshot = dict(initial)
+        caption_lock = asyncio.Lock()
+        caption_last_send = 0.0
+        async def send_bot_caption(fragment, *, final=False):
+            nonlocal caption_last_send
+            if stop.is_set() or mode!="game" or agent.reference_in_progress:
+                return
+            async with caption_lock:
+                current=caption_snapshot
+                until=int(current.get("crocodileUntilMs") or 0)
+                if (current.get("role")!="explainer" or current.get("phase")!="active"
+                    or current.get("isPaused") or until<=int(time.time()*1000)):
+                    caption_state.update(epoch=None,sequence=0,final="",partial="")
+                    return
+                epoch=(str(current.get("turnId") or ""),until)
+                if caption_state["epoch"]!=epoch:
+                    caption_state.update(epoch=epoch,sequence=0,final="",partial="")
+                if final:
+                    phrase=str(fragment or "").strip()
+                    if not phrase:return
+                    caption_state["final"]=(" ".join([caption_state["final"],phrase]).strip())[-2200:]
+                    caption_state["partial"]=""
+                else:
+                    if str(getattr(session,"agent_state",""))!="speaking":return
+                    caption_state["partial"]=(caption_state["partial"]+str(fragment or ""))[-2200:]
+                    if time.monotonic()-caption_last_send<.08:return
+                spoken=(" ".join([caption_state["final"],caption_state["partial"]]).strip())[-2200:]
+                if not spoken:return
+                caption_state["sequence"]+=1
+                caption_last_send=time.monotonic()
+                packet={"hotHatEvent":"crocodile-caption","roomId":room_id,
+                        "gameNumber":int(current.get("gameNumber") or 0),
+                        "turnId":epoch[0],"targetUid":bot_uid,
+                        "sequence":caption_state["sequence"],"text":spoken}
+                try:
+                    await ctx.room.local_participant.publish_data(
+                        json.dumps(packet,ensure_ascii=False).encode("utf-8"),
+                        reliable=True,topic="hot-hat-game-state")
+                except Exception as exc:
+                    logger.debug("Crocodile caption transport unavailable: %s",type(exc).__name__)
+
+        def caption_final(event):
+            item=getattr(event,"item",None)
+            if (getattr(item,"role","")=="assistant"
+                and last_agent_spoke>0 and time.monotonic()-last_agent_spoke<20):
+                phrase=str(getattr(item,"text_content","") or "").strip()
+                if phrase:
+                    asyncio.create_task(send_bot_caption(phrase,final=True))
+
+        def caption_partial(event):
+            # Duplex provider speech transcript; gate on real speech state
+            # and server Crocodile expiry in send_bot_caption.
+            fragment=str(getattr(event,"text","") or "")
+            if fragment and str(getattr(session,"agent_state",""))=="speaking":
+                asyncio.create_task(send_bot_caption(fragment))
+
+        if mode=="game":
+            session.on("conversation_item_added",caption_final)
+
+        test_owner_input_suppressed=False
         async def follow_game_state():
             nonlocal latest, duet_wrong_guesses, active_prompt_key
             nonlocal last_card_switched_at, duet_partial_key, duet_partial_repeats
             nonlocal duet_guesser_last_key, duet_guesser_repeat_count
             nonlocal duet_guesser_feedback_key
-            nonlocal pending_human_guess, pending_duet_guess
+            nonlocal pending_human_guess, pending_duet_guess, test_owner_input_suppressed
             previous = None
             pending_duet_ack = None
             while not stop.is_set():
@@ -1687,6 +1750,12 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     await stop_stale_explanation(verified_score=True)
                     stop.set()
                     break
+                caption_snapshot.clear()
+                caption_snapshot.update(state)
+                should_mute=bool(state.get("testOwnerCrocodileMute")) and not scripted_partner
+                if should_mute!=test_owner_input_suppressed:
+                    session.input.set_audio_enabled(not should_mute)
+                    test_owner_input_suppressed=should_mute
                 role = state.get("role", "unselected")
                 if watch_game_speech:
                     duet_snapshot.clear()
@@ -2054,6 +2123,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 )),
             )
             started = time.monotonic()
+            if mode=="game":
+                agent.duplex_session.on("transcript_delta",caption_partial)
             if agent.parody_voice and mode=="game":
                 logger.info("SCRUM-73 game input bound: bot=%s expected_peer_present=%s role=%s",
                             bot_uid[-6:],human_uid in ctx.room.remote_participants,initial.get("role"))
@@ -2344,6 +2415,9 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             logger.warning("GPT-Live voice session failed: %s", exc)
         finally:
             stop.set()
+            if mode=="game":
+                try: agent.duplex_session.off("transcript_delta",caption_partial)
+                except Exception: pass
             await card_prompts.close()
             if reference_handler is not None:
                 ctx.room.off("data_received",reference_handler)
