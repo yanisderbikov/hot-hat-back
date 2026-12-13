@@ -40,6 +40,26 @@ class AgeVerifiedSessionTests(unittest.TestCase):
                 self.assertIsNone(clip_server._authorized_cookie_file(d))
                 self.assertEqual(list(Path(d).glob("*")), [])
 
+    def test_session_summary_reports_only_counts_and_expiry_metadata(self):
+        lines = [
+            ".youtube.com\tTRUE\t/\tTRUE\t900\tSID\tDO_NOT_LOG_EXPIRED",
+            ".youtube.com\tTRUE\t/\tTRUE\t2000\tSAPISID\tDO_NOT_LOG_VALID",
+            ".youtube.com\tTRUE\t/\tTRUE\t0\tHSID\tDO_NOT_LOG_SESSION",
+            ".youtube.com\tTRUE\t/\tTRUE\tbad\tSSID\tDO_NOT_LOG_INVALID",
+        ]
+        summary = clip_server._cookie_session_summary(lines, now=1000)
+        self.assertEqual(summary["total"], 4)
+        self.assertEqual(summary["loginExpired"], 1)
+        self.assertEqual(summary["loginUnexpired"], 1)
+        self.assertEqual(summary["loginSession"], 1)
+        self.assertEqual(summary["invalidExpiry"], 1)
+        self.assertEqual(summary["state"], "LOGIN_COOKIES_PRESENT_NOT_VERIFIED")
+        self.assertNotIn("DO_NOT_LOG", str(summary))
+        self.assertEqual(clip_server._cookie_session_summary(lines[:1], now=1000)["state"],
+                         "NO_UNEXPIRED_LOGIN_COOKIES")
+        self.assertEqual(clip_server._cookie_session_summary([], now=1000)["state"],
+                         "NO_RECOGNIZED_LOGIN_COOKIES")
+
     def test_age_gate_recognition(self):
         self.assertTrue(clip_server._is_age_gate("Sign in to confirm your age"))
         self.assertTrue(clip_server._is_age_gate("ERROR: This video is age-restricted"))

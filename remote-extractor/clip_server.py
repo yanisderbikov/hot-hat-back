@@ -29,9 +29,61 @@ _CACHE_LOCK = threading.Lock()
 AUTH_COOKIES_ENV = "HOT_HAT_YOUTUBE_COOKIES_B64"
 AUTH_COOKIE_MAX_BYTES = 128 * 1024
 
-def _authorized_cookie_file(temp_dir):
+# Inspect session metadata only. Expiry is not proof of authentication: the
+# provider can revoke a cookie before its nominal expiry. No name/value pairs,
+# cookie contents, user identifiers or tokens are returned or logged.
+def _cookie_session_summary(lines, now=None):
+    now = int(time.time()) if now is None else int(now)
+    login_names = {"SID", "HSID", "SSID", "APISID", "SAPISID",
+                   "__Secure-1PSID", "__Secure-3PSID",
+                   "__Secure-1PAPISID", "__Secure-3PAPISID"}
+    result = {"total": 0, "expired": 0, "session": 0, "login": 0,
+              "loginExpired": 0, "loginUnexpired": 0, "loginSession": 0,
+              "invalidExpiry": 0}
+    expiry = []
+    for line in lines:
+        fields = line.split("\t")
+        if len(fields) != 7:
+            continue
+        result["total"] += 1
+        login = fields[5] in login_names
+        if login:
+            result["login"] += 1
+        try:
+            expires = int(fields[4])
+            if expires < 0:
+                raise ValueError("negative expiry")
+        except ValueError:
+            result["invalidExpiry"] += 1
+            continue
+        if expires == 0:
+            result["session"] += 1
+            if login:
+                result["loginSession"] += 1
+        elif expires <= now:
+            result["expired"] += 1
+            if login:
+                result["loginExpired"] += 1
+        elif login:
+            result["loginUnexpired"] += 1
+            expiry.append(expires)
+    result["nextLoginExpiryUtc"] = (
+        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(min(expiry)))
+        if expiry else None
+    )
+    if not result["login"]:
+        result["state"] = "NO_RECOGNIZED_LOGIN_COOKIES"
+    elif not (result["loginUnexpired"] or result["loginSession"]):
+        result["state"] = "NO_UNEXPIRED_LOGIN_COOKIES"
+    else:
+        result["state"] = "LOGIN_COOKIES_PRESENT_NOT_VERIFIED"
+    return result
+
+def _authorized_cookie_file(temp_dir, *, report=False):
     encoded = os.environ.get(AUTH_COOKIES_ENV, "").strip()
     if not encoded:
+        if report:
+            print("CLIP_AUTH_METADATA {\"state\":\"NOT_CONFIGURED\"}", flush=True)
         return None
     try:
         if len(encoded) > AUTH_COOKIE_MAX_BYTES * 2:
@@ -57,6 +109,8 @@ def _authorized_cookie_file(temp_dir):
             filtered.append(line)
         if not filtered:
             raise ValueError("no valid YouTube login cookies")
+        if report:
+            print("CLIP_AUTH_METADATA " + json.dumps(_cookie_session_summary(filtered), sort_keys=True), flush=True)
         dest = Path(temp_dir) / "age-verified-youtube-cookies.txt"
         dest.write_text("# Netscape HTTP Cookie File\n" + "\n".join(filtered) + "\n",
                         encoding="utf-8")
@@ -116,7 +170,7 @@ def prepare_uncached(video_id, start_seconds):
             elif _is_bot_gate(finished.stdout):
                 challenge = "BOT"
         if challenge:
-            cookie_file = _authorized_cookie_file(temp)
+            cookie_file = _authorized_cookie_file(temp, report=True)
             if cookie_file:
                 print("CLIP_%s_AUTH_RETRY videoId=%s" % (challenge, video_id), flush=True)
                 authenticated = command[:-1] + ["--cookies", str(cookie_file), command[-1]]
@@ -228,6 +282,10 @@ def smoke():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8080"))
     server = ThreadingHTTPServer(("0.0.0.0",port), Handler)
+    # Report metadata at startup even without a video request. The temporary
+    # file is private and immediately removed. Never expose diagnostics via HTTP.
+    with tempfile.TemporaryDirectory(prefix="hat-auth-check-") as temp:
+        _authorized_cookie_file(temp, report=True)
     threading.Thread(target=smoke, daemon=True).start()
     print("CLIP_SOURCE_STARTED port=%s" % port, flush=True)
     server.serve_forever()
