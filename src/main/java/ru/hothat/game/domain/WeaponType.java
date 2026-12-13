@@ -24,6 +24,8 @@ public enum WeaponType {
 
     MEME("meme"),
     TOMATO("tomato"),
+    EGG("egg"),
+    BANANA("banana"),
     CROCODILE("crocodile"),
     VOICE_BOGDAN("voice_bogdan"),
     VOICE_PROKURISH("voice_prokurish"),

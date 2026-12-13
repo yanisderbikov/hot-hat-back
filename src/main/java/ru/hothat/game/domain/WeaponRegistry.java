@@ -43,6 +43,11 @@ public final class WeaponRegistry {
         // Помидор — единственное оружие без перезарядки: им кидаются очередями.
         put(weapons, new Weapon(WeaponType.TOMATO, "tomato", 7, 2000,
                 EffectLock.NONE, false, false, false, 0, true, true, true));
+        // All thrown objects share the existing seven-shot ammo pool and rapid-fire rules.
+        put(weapons, new Weapon(WeaponType.EGG, "tomato", 7, 2000,
+                EffectLock.NONE, false, false, false, 0, true, true, true));
+        put(weapons, new Weapon(WeaponType.BANANA, "tomato", 7, 2000,
+                EffectLock.NONE, false, false, false, 0, true, true, true));
         put(weapons, new Weapon(WeaponType.CROCODILE, "crocodile", 2, Weapon.DURATION_TO_TURN_END,
                 EffectLock.CROCODILE, false, false, false, 0, false, false, true));
         put(weapons, new Weapon(WeaponType.VOICE_BOGDAN, "voice", 4, 30000,
