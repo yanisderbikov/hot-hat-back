@@ -741,8 +741,11 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         ))
         stop = asyncio.Event()
         session.on("close", lambda *_: stop.set())
-        latest = ""
+        latest = str(initial.get("role") or "")
         started = 0.0
+        last_final_human_input = 0.0
+        recovered_input_version = 0
+        last_mic_probe = 0.0
         duet_bootstrap_word = None
         duet_bootstrap_turn = None
         duet_first_reply_task = None
@@ -938,6 +941,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         session.on("user_state_changed", duet_partner_speech)
 
         async def on_heard(event):
+            nonlocal last_final_human_input
             if not getattr(event, "is_final", False):
                 return
             if agent.reference_in_progress:
@@ -951,6 +955,9 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             # teammate. Nobody from another team can trigger guess/skip.
             agent.last_human_phrase = phrase
             agent.human_input_version += 1
+            last_final_human_input = time.monotonic()
+            if agent.parody_voice and mode == "game" and not is_duo:
+                logger.info("SCRUM-73 human ASR final: bot=%s role=%s input=%d",bot_uid[-6:],latest,agent.human_input_version)
             input_version = agent.human_input_version
             if latest == "unselected":
                 if _human_delegated_explaining(phrase):
@@ -1851,7 +1858,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                     else 0.7)
 
         async def duet_liveness_watchdog():
-            nonlocal error_code
+            nonlocal error_code, recovered_input_version, last_mic_probe
             # Only uses trusted turn state and LiveKit speech events.
             # Never sends private card text to guesser or logs transcripts.
             while not stop.is_set():
@@ -1862,6 +1869,42 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 # pushed while EXPLAINING. Never inject guessed words or
                 # filler into its legitimate role as human teammate's guesser.
                 if solo_explainer and duet_snapshot.get("role") != "explainer":
+                    # Zhirik's learned output transport must not leave the
+                    # human teammate waiting forever after a real final ASR.
+                    # Only recover a confirmed, NEW human utterance; never
+                    # fabricate a guess from silence or disclose a card.
+                    if agent.parody_voice:
+                        now=time.monotonic()
+                        if now-last_mic_probe>=4:
+                            last_mic_probe=now
+                            peer=ctx.room.remote_participants.get(human_uid)
+                            publications=list(peer.track_publications.values()) if peer else []
+                            mics=[p for p in publications if p.kind==rtc.TrackKind.KIND_AUDIO and p.source==rtc.TrackSource.SOURCE_MICROPHONE]
+                            for mic in mics:
+                                if not mic.subscribed:
+                                    mic.set_subscribed(True)
+                            logger.info("SCRUM-73 human microphone: bot=%s peer=%s mic=%d subscribed=%d",
+                                        bot_uid[-6:],bool(peer),len(mics),sum(bool(p.subscribed) for p in mics))
+                        if (duet_snapshot.get("phase")=="active" and
+                            duet_snapshot.get("role")=="guesser" and
+                            not duet_snapshot.get("isPaused") and
+                            int(duet_snapshot.get("deadlineMs") or 0)>int(time.time()*1000)+2500 and
+                            agent.human_input_version>recovered_input_version and
+                            last_final_human_input>last_agent_spoke and
+                            now-last_final_human_input>=2.8 and
+                            str(getattr(session,"user_state",""))!="speaking" and
+                            str(getattr(session,"agent_state",""))=="listening"):
+                            recovered_input_version=agent.human_input_version
+                            logger.info("SCRUM-73 recovering unanswered human clue: bot=%s input=%d",
+                                        bot_uid[-6:],recovered_input_version)
+                            try:
+                                handle=session.generate_reply(instructions=(
+                                    "Ответь на последнюю услышанную подсказку напарника. "
+                                    "Назови один конкретный вариант либо задай один уточняющий вопрос. "
+                                    "Не меняй роль и не засчитывай ответ сам."))
+                                await asyncio.wait_for(asyncio.shield(handle),timeout=8)
+                            except Exception as exc:
+                                logger.warning("SCRUM-73 recovery deferred: %s",type(exc).__name__)
                     continue
                 now=time.monotonic()
                 # A human pauses to think or offers another guess: do NOT
@@ -2011,6 +2054,9 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 )),
             )
             started = time.monotonic()
+            if agent.parody_voice and mode=="game":
+                logger.info("SCRUM-73 game input bound: bot=%s expected_peer_present=%s role=%s",
+                            bot_uid[-6:],human_uid in ctx.room.remote_participants,initial.get("role"))
             if prepare_only:
                 accepted=asyncio.Event()
                 sample_sent=False
@@ -2272,6 +2318,12 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         "второго ИИ, затем отвечай одной догадкой за раз. "
                         "Не объявляй очки, пока сервер их не подтвердил."
                     )
+            elif agent.parody_voice and initial.get("role")=="guesser":
+                # Do not block an already-started human explanation with an
+                # unnecessary RVC greeting and a second role negotiation.
+                agent.duplex_session.append_instructions(
+                    "Ты уже угадываешь. Слушай напарника и сразу называй короткую догадку. "
+                    "Не задавай вопрос о ролях и не жди дополнительной команды.")
             else:
                 session.generate_reply(instructions=(
                     ("Поздоровайся с напарником в двух словах. " if should_greet else
