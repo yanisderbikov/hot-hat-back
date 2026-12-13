@@ -6,7 +6,7 @@ import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.Optional;
 
 /**
- * Вид диверсионного оружия — закрытый набор из тринадцати значений.
+ * Вид диверсионного оружия — закрытый набор значений.
  *
  * <p>Ради этого перечисления и затевался единственный адрес диверсий вместо
  * тринадцати: раньше вид оружия был свободной строкой в теле запроса, и
@@ -31,6 +31,10 @@ public enum WeaponType {
     NEGATIVE("negative"),
     REPLACEMENT("replacement"),
     MASK_KIT_PENOT("mask_kit_penot"),
+    MASK_KIT3_BEAR("mask_kit3_bear"),
+    MASK_KIT3_DOG("mask_kit3_dog"),
+    MASK_KIT3_RACCOON("mask_kit3_raccoon"),
+    MASK_KIT3_CAT("mask_kit3_cat"),
     OBJECT("object"),
     POOP("poop"),
     MEGA_TEXT("mega_text"),

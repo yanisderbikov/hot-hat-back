@@ -42,7 +42,7 @@ public class GameServiceImpl implements GameService {
     private static final Set<String> VOICE_TYPES = Set.of("voice_bogdan", "voice_prokurish", "voice_apozh");
     private static final Set<String> ALLOWED_SABOTAGE = Set.of("meme", "tomato", "crocodile",
             "voice_bogdan", "voice_prokurish", "voice_apozh", "negative", "replacement",
-            "mask_kit_penot", "object", "poop", "mega_text", "fart");
+            "mask_kit_penot", "mask_kit3_bear", "mask_kit3_dog", "mask_kit3_raccoon", "mask_kit3_cat", "object", "poop", "mega_text", "fart");
 
     private final GetterRoom getterRoom;
     private final SaverRoom saverRoom;
@@ -985,7 +985,7 @@ public class GameServiceImpl implements GameService {
             throw ApiException.of("WEAPON_INVALID");
         }
         boolean isVoice = VOICE_TYPES.contains(type);
-        boolean isPenot = "mask_kit_penot".equals(type);
+        boolean isPenot = "mask_kit_penot".equals(type) || List.of("mask_kit3_bear", "mask_kit3_dog", "mask_kit3_raccoon", "mask_kit3_cat").contains(type);
         boolean isNegative = "negative".equals(type);
         boolean isReplacement = "replacement".equals(type);
         boolean isFart = "fart".equals(type);

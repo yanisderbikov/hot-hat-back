@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Каталог арсенала: тринадцать видов оружия и всё, что про них известно.
+ * Каталог арсенала: семнадцать видов оружия и всё, что про них известно.
  *
  * <p>Единственный источник правды. Базовый боезапас
  * ({@code GameRules.BASE_ARSENAL}) и список ключей ({@code ARSENAL_KEYS})
@@ -60,6 +60,15 @@ public final class WeaponRegistry {
         // Маска Кита Пено — инструмент владельца сервиса: заряда у неё нет.
         put(weapons, new Weapon(WeaponType.MASK_KIT_PENOT, null, 0, 30000,
                 EffectLock.VIDEO, true, true, false, 0, false, false, true));
+        // SCRUM-73: four independent reactive sprite masks share Penot restrictions.
+        put(weapons, new Weapon(WeaponType.MASK_KIT3_BEAR, null, 0, 30000,
+                EffectLock.VIDEO, true, true, false, 0, false, false, true));
+        put(weapons, new Weapon(WeaponType.MASK_KIT3_DOG, null, 0, 30000,
+                EffectLock.VIDEO, true, true, false, 0, false, false, true));
+        put(weapons, new Weapon(WeaponType.MASK_KIT3_RACCOON, null, 0, 30000,
+                EffectLock.VIDEO, true, true, false, 0, false, false, true));
+        put(weapons, new Weapon(WeaponType.MASK_KIT3_CAT, null, 0, 30000,
+                EffectLock.VIDEO, true, true, false, 0, false, false, true));
         put(weapons, new Weapon(WeaponType.OBJECT, "object", 1, 10000,
                 EffectLock.OVERLAY, true, false, false, 0, false, false, true));
         put(weapons, new Weapon(WeaponType.POOP, "poop", 1, 10000,
@@ -92,7 +101,7 @@ public final class WeaponRegistry {
 
     /**
      * Ключи боезапаса в порядке объявления оружия. Голосовые эффекты делят
-     * один ключ, поэтому ключей десять, а оружия тринадцать.
+     * один ключ, поэтому ключей десять, а оружия семнадцать.
      */
     public static List<String> ammoKeys() {
         LinkedHashSet<String> keys = new LinkedHashSet<>();
