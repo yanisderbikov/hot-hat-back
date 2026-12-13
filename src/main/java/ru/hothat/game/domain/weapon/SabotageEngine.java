@@ -45,6 +45,9 @@ public final class SabotageEngine {
      * @param attacker стрелок; меняется на месте — боезапас, обойма, перезарядка
      */
     public SabotageOutcome fire(MatchState state, MatchPlayer attacker, SabotageCommand command) {
+        if (command.type() == WeaponType.MASK_KIT_PENOT) {
+            throw ApiException.of("WEAPON_INVALID", 400);
+        }
         long now = clock.millis();
         Weapon weapon = WeaponRegistry.of(command.type());
         requireShootable(state, attacker, weapon, command.owner(), now);

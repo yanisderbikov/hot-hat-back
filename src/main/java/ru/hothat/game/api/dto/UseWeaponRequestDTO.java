@@ -23,7 +23,7 @@ public record UseWeaponRequestDTO(
 
         @Schema(description = "Вид оружия", example = "tomato",
                 allowableValues = {"meme", "tomato", "egg", "banana", "crocodile", "voice_bogdan", "voice_prokurish",
-                        "voice_apozh", "negative", "replacement", "mask_kit_penot",
+                        "voice_apozh", "negative", "replacement",
                         "mask_kit3_bear", "mask_kit3_dog", "mask_kit3_raccoon", "mask_kit3_cat", "mask_kit_zhirik", "object", "poop",
                         "mega_text", "fart"})
         @NotNull(message = "Не выбрано оружие.")
