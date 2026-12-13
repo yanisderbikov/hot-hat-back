@@ -137,7 +137,7 @@ public class AiVoiceGameService {
         // Explicit owner-test exception: the last 15 seconds of the first
         // 60-second explaining turn. Do not disable the human's microphone
         // publication (the human still needs ASR); only this AI's input.
-        boolean ownerTestMute=aiGuessing && g.isTestRoom() && !g.isPaused()
+        boolean ownerTestMute=aiGuessing && !aiExplaining && g.isTestRoom() && !g.isPaused()
                 && g.getTestOwnerExplainerGameNumber()==g.getGameNumber()
                 && g.getTestOwnerExplainerTurnNumber()==1
                 && Objects.equals(g.getExplainerUid(),valid.humanUid())

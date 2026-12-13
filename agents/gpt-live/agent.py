@@ -1730,12 +1730,13 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             session.on("conversation_item_added",caption_final)
 
         test_owner_input_suppressed=False
+        crocodile_audio_route=None
         async def follow_game_state():
             nonlocal latest, duet_wrong_guesses, active_prompt_key
             nonlocal last_card_switched_at, duet_partial_key, duet_partial_repeats
             nonlocal duet_guesser_last_key, duet_guesser_repeat_count
             nonlocal duet_guesser_feedback_key
-            nonlocal pending_human_guess, pending_duet_guess, test_owner_input_suppressed
+            nonlocal pending_human_guess, pending_duet_guess, test_owner_input_suppressed, crocodile_audio_route
             previous = None
             pending_duet_ack = None
             while not stop.is_set():
@@ -1752,11 +1753,26 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     break
                 caption_snapshot.clear()
                 caption_snapshot.update(state)
-                should_mute=bool(state.get("testOwnerCrocodileMute")) and not scripted_partner
-                if should_mute!=test_owner_input_suppressed:
-                    session.input.set_audio_enabled(not should_mute)
-                    test_owner_input_suppressed=should_mute
                 role = state.get("role", "unselected")
+                # Crocodile affects the victim's OUTGOING speech, not their
+                # ability to listen. In particular a muted explaining AI must
+                # still receive its human guesser's mic. Keep its own output
+                # published for speech captions; browsers mute only that UID.
+                self_crocodile=(role=="explainer" and
+                    int(state.get("crocodileUntilMs") or 0)>int(time.time()*1000))
+                should_mute=(role=="guesser" and not self_crocodile
+                    and bool(state.get("testOwnerCrocodileMute")) and not scripted_partner)
+                if not agent.reference_in_progress:
+                    if not scripted_partner and (should_mute!=test_owner_input_suppressed or
+                            (self_crocodile and not session.input.audio_enabled)):
+                        session.input.set_audio_enabled(not should_mute)
+                        test_owner_input_suppressed=should_mute
+                    route=(self_crocodile,should_mute)
+                    if route!=crocodile_audio_route:
+                        crocodile_audio_route=route
+                        if any(route):
+                            logger.info("Crocodile audio route: bot=%s role=%s own_output_muted=%s peer_input_enabled=%s",
+                                bot_uid[-6:],role,self_crocodile,session.input.audio_enabled)
                 if watch_game_speech:
                     duet_snapshot.clear()
                     duet_snapshot.update(state)
