@@ -99,6 +99,22 @@ public class NeuroReplacementHistoryController {
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store")
                 .contentType(MediaType.parseMediaType("video/mp4")).body(pilot.songOriginalActing(owner.uid(),jobId));
     }
+    @GetMapping("/studio/song/native-photos/config")
+    public Map<String,Object> photoNativeConfig(@AuthenticationPrincipal HotHatUser owner) {
+        return pilot.photoNativeConfig();
+    }
+    @GetMapping("/studio/song/native-photos/by-test/{testId}")
+    public Map<String,Object> photoNativeByTest(@AuthenticationPrincipal HotHatUser owner,@PathVariable String testId) {
+        return pilot.photoNativeByTest(owner.uid(),testId);
+    }
+    @PostMapping(value="/studio/song/native-photos",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String,Object>> startPhotoNative(
+            @AuthenticationPrincipal HotHatUser owner,@RequestParam("testId") String testId,
+            @RequestParam(name="consented",defaultValue="false") boolean consented,
+            @RequestPart("video") MultipartFile video) {
+        return ResponseEntity.accepted().body(pilot.startPhotoNative(owner.uid(),testId,consented,video));
+    }
+
     @GetMapping("/studio/song/native/config")
     public Map<String,Object> songNativeConfig(@AuthenticationPrincipal HotHatUser owner) {
         return pilot.songNativeConfig();

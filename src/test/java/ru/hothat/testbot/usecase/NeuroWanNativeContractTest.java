@@ -10,6 +10,26 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NeuroWanNativeContractTest {
+    @Test void photosAndAudioNeverSendVideoReference() {
+        NeuroReplacementPilotService pilot=new NeuroReplacementPilotService(new ObjectMapper());
+        try {
+            NeuroScenePlan scene=ReflectionTestUtils.invokeMethod(NeuroReplacementPilotService.class,"songScene");
+            List<String> images=List.of("https://example.test/one.jpg","https://example.test/two.jpg","https://example.test/three.jpg");
+            Map<String,Object> body=ReflectionTestUtils.invokeMethod(pilot,"wanPhotoNativeFields",scene,images,"https://example.test/input.wav");
+            assertEquals(images,body.get("image_urls"));
+            assertFalse(body.containsKey("video_urls"));
+            assertFalse(body.containsKey("image_url"));
+            assertEquals(List.of("https://example.test/input.wav"),body.get("audio_urls"));
+            assertEquals(true,body.get("audio"));
+            assertEquals("720p",body.get("resolution"));
+            assertEquals(10,body.get("duration"));
+            Map<String,Object> quote=pilot.photoNativeConfig();
+            assertEquals("photo",quote.get("scenario"));
+            assertEquals(0,quote.get("wanReferenceSeconds"));
+            assertEquals(255,quote.get("priceTotalEstimateRoubles"));
+        } finally { pilot.close(); }
+    }
+
     @Test void songNativeUsesExactSongAndSeparateNamespace() {
         NeuroReplacementPilotService pilot=new NeuroReplacementPilotService(new ObjectMapper());
         try {
