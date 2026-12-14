@@ -1,11 +1,46 @@
 package ru.hothat.testbot.usecase;
 
 import org.junit.jupiter.api.Test;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.test.util.ReflectionTestUtils;
+import java.util.List;
+import java.util.Map;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NeuroWanNativeContractTest {
+    @Test void nativePayloadAndQuoteAreIndependentOfRtx4090() {
+        NeuroReplacementPilotService pilot=new NeuroReplacementPilotService(new ObjectMapper());
+        try {
+            NeuroScenePlan scene=ReflectionTestUtils.invokeMethod(
+                    NeuroReplacementPilotService.class,"keyboardRapScene");
+            String video="https://media.example.test/ref/input.mp4";
+            String image="https://media.example.test/still/input.jpg";
+            String audio="https://media.example.test/speech/input.wav";
+            Map<String,Object> nativeBody=ReflectionTestUtils.invokeMethod(
+                    pilot,"wanNativeReferenceFields",scene,video,image,audio);
+            assertNotNull(nativeBody);
+            assertEquals(List.of(video),nativeBody.get("video_urls"));
+            assertEquals(List.of(audio),nativeBody.get("audio_urls"));
+            assertEquals(true,nativeBody.get("audio"));
+            assertEquals("720p",nativeBody.get("resolution"));
+            assertFalse(nativeBody.containsKey("image_url"));
+            String prompt=(String)nativeBody.get("prompt");
+            assertTrue(prompt.contains("Follow the supplied Russian speech audio exactly"));
+            assertFalse(prompt.contains("overlaid later"));
+            Map<String,Object> legacy=ReflectionTestUtils.invokeMethod(
+                    pilot,"wanReferenceFields",scene,video,image);
+            assertNotNull(legacy);
+            assertEquals(false,legacy.get("audio"));
+            assertFalse(legacy.containsKey("audio_urls"));
+            Map<String,Object> quote=pilot.keyboardNativeConfig();
+            assertEquals(251,quote.get("priceTotalEstimateRoubles"));
+            assertEquals("browser WebGPU",quote.get("mattingBackend"));
+            assertFalse(quote.containsKey("gpuOnline"));
+        } finally { pilot.close(); }
+    }
+
     @Test void nativeExperimentDoesNotUseServerQueueOrLipSync() throws Exception {
         String source=Files.readString(Path.of("src/main/java/ru/hothat/testbot/usecase/NeuroReplacementPilotService.java"));
         assertTrue(source.contains("hat-fac7edkeyboardnative"));
