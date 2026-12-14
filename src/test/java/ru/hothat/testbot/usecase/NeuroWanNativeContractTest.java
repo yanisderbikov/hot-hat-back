@@ -10,6 +10,27 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NeuroWanNativeContractTest {
+    @Test void songNativeUsesExactSongAndSeparateNamespace() {
+        NeuroReplacementPilotService pilot=new NeuroReplacementPilotService(new ObjectMapper());
+        try {
+            Map<String,Object> quote=pilot.songNativeConfig();
+            assertEquals("Человек смотрит в камеру и поёт «я могууууу почесать яйцо, пока течет мой любимый кетчуп». Затем грозит кулаком в камеру и говорит «мяу».",quote.get("requestedAssignment"));
+            assertEquals("song",quote.get("scenario"));
+            assertEquals(false,quote.get("lipSyncEnabled"));
+            assertEquals(true,quote.get("nativeAudioReference"));
+            NeuroScenePlan scene=ReflectionTestUtils.invokeMethod(NeuroReplacementPilotService.class,"songScene");
+            Map<String,Object> body=ReflectionTestUtils.invokeMethod(pilot,"wanNativeReferenceFields",scene,
+                    "https://media.example.test/ref/input.mp4","https://media.example.test/still/input.jpg","https://media.example.test/speech/input.wav");
+            assertEquals(List.of("https://media.example.test/speech/input.wav"),body.get("audio_urls"));
+            assertEquals(true,body.get("audio"));
+            assertTrue(((String)body.get("prompt")).contains("supplied singing audio"));
+            assertFalse(((String)body.get("prompt")).contains("Lip Sync applied afterwards"));
+            String id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+            String room=ReflectionTestUtils.invokeMethod(NeuroReplacementPilotService.class,"songNativeRoom",id);
+            assertTrue(room.startsWith("hat-fac7edsongnative"));
+        } finally { pilot.close(); }
+    }
+
     @Test void nativePayloadAndQuoteAreIndependentOfRtx4090() {
         NeuroReplacementPilotService pilot=new NeuroReplacementPilotService(new ObjectMapper());
         try {

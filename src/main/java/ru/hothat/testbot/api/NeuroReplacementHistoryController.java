@@ -99,6 +99,22 @@ public class NeuroReplacementHistoryController {
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store")
                 .contentType(MediaType.parseMediaType("video/mp4")).body(pilot.songOriginalActing(owner.uid(),jobId));
     }
+    @GetMapping("/studio/song/native/config")
+    public Map<String,Object> songNativeConfig(@AuthenticationPrincipal HotHatUser owner) {
+        return pilot.songNativeConfig();
+    }
+    @GetMapping("/studio/song/native/by-test/{testId}")
+    public Map<String,Object> songNativeByTest(@AuthenticationPrincipal HotHatUser owner,@PathVariable String testId) {
+        return pilot.songNativeByTest(owner.uid(),testId);
+    }
+    @PostMapping(value="/studio/song/native",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String,Object>> startSongNative(
+            @AuthenticationPrincipal HotHatUser owner,@RequestParam("testId") String testId,
+            @RequestParam(name="consented",defaultValue="false") boolean consented,
+            @RequestPart("video") MultipartFile video,@RequestPart("voice") MultipartFile voice) {
+        return ResponseEntity.accepted().body(pilot.startSongNative(owner.uid(),testId,consented,video,voice));
+    }
+
     @GetMapping("/studio/keyboard-rap/native/config")
     @org.springframework.security.access.prepost.PreAuthorize("hasRole('OWNER')")
     public Map<String,Object> keyboardRapNativeConfig(@AuthenticationPrincipal HotHatUser owner) {
