@@ -985,7 +985,7 @@ public class GameServiceImpl implements GameService {
             throw ApiException.of("WEAPON_INVALID");
         }
         boolean isVoice = VOICE_TYPES.contains(type);
-        if ("voice_vitya".equals(type) && !user.owner()) throw ApiException.of("OWNER_ONLY",403);
+        if (ru.hothat.testbot.api.VoiceModelGateway.profileForWeapon(type)!=null) throw ApiException.of("WEAPON_INVALID",400); // new voices require the canonical, readiness-gated game use case
         boolean isZhirik = "mask_kit_zhirik".equals(type);
         boolean isNewKit = isZhirik || List.of("mask_kit3_bear", "mask_kit3_dog", "mask_kit3_raccoon", "mask_kit3_cat").contains(type);
         boolean isPenot = "mask_kit_penot".equals(type) || isNewKit;
