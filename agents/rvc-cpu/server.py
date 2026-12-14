@@ -9,6 +9,10 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from model_store import DIGEST, ARCHIVE_BYTES, upload_url, prepare
+import bogdan_store
+PROFILE=os.getenv("RVC_MODEL_PROFILE","parody")
+if PROFILE not in ("parody","bogdan"):
+    raise RuntimeError("Unknown RVC profile")
 from stream import Engine, block_bytes, BLOCK_MS, DELAY_MS
 
 log=logging.getLogger("rvc")
@@ -28,7 +32,7 @@ def authenticate(request):
 
 def bootstrap_auth(request):
     global jwks_client
-    if os.getenv("RVC_BOOTSTRAP_ENABLED","false").lower()!="true":
+    if PROFILE!="parody" or os.getenv("RVC_BOOTSTRAP_ENABLED","false").lower()!="true":
         raise HTTPException(404,"Not found")
     auth=request.headers.get("authorization","")
     if not auth.startswith("Bearer "):
@@ -49,7 +53,8 @@ def bootstrap_auth(request):
 def get_engine():
     global engine
     if engine is None:
-        model,index=prepare(Path(os.getenv("RVC_CACHE_DIR","/tmp/private-rvc")))
+        loader=bogdan_store.prepare if PROFILE=="bogdan" else prepare
+        model,index=loader(Path(os.getenv("RVC_CACHE_DIR","/tmp/private-rvc")))
         candidate=Engine(model,index)
         candidate.warmup()
         engine=candidate
@@ -79,6 +84,36 @@ async def verify(request:Request):
         except Exception:
             log.exception("Model initialization failed")
             raise HTTPException(503,"Model unavailable")
+
+@app.post("/model/upload")
+async def upload_bogdan(request:Request):
+    authenticate(request)
+    if PROFILE!="bogdan":
+        raise HTTPException(404,"Not found")
+    if request.headers.get("content-length","")!=str(bogdan_store.ARCHIVE_BYTES):
+        raise HTTPException(400,"Wrong archive size")
+    if lock.locked():
+        raise HTTPException(503,"Busy")
+    import tempfile
+    async with lock:
+        with tempfile.TemporaryDirectory(prefix="bogdan-upload-") as tmp:
+            path=Path(tmp)/"archive.zip"
+            count=0
+            with path.open("wb") as f:
+                async for chunk in request.stream():
+                    count+=len(chunk)
+                    if count>bogdan_store.ARCHIVE_BYTES:
+                        raise HTTPException(413,"Archive too large")
+                    f.write(chunk)
+            if count!=bogdan_store.ARCHIVE_BYTES:
+                raise HTTPException(400,"Incomplete archive")
+            try:
+                return await asyncio.to_thread(bogdan_store.store_archive,path)
+            except ValueError:
+                raise HTTPException(400,"Archive digest mismatch")
+            except Exception:
+                log.exception("Bogdan storage unavailable")
+                raise HTTPException(503,"Storage unavailable")
 
 @app.post("/warmup")
 async def warmup(request:Request):
