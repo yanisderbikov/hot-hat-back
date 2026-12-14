@@ -86,6 +86,8 @@ public class NeuroReplacementPilotService {
     private static final String LIPSYNC_SYNC_MODE = "cut_off";
     // Upper bound for local pitch-preserving tempo correction. Never crop spoken words.
     private static final double MAX_SAFE_SPEECH_TEMPO = 1.45;
+    // SCRUM-74: allow a tiny measurement tolerance for the native song only.
+    private static final double MAX_NATIVE_SONG_SPEECH_TEMPO = 1.46;
     private static final String TTS_MODEL_ID = "gemini-tts";
     private static final String SPEECH_STYLE =
             "Russian male human speaker delivering a playful, expressive, clear catchphrase to a friend. " +
@@ -1923,6 +1925,61 @@ public class NeuroReplacementPilotService {
         return snapshot(job);
     }
 
+    private static boolean nativeSongTempoRecoveryEligible(Job job,String ownerUid) {
+        if(job==null||!ownerUid.equals(job.ownerUid)||!(songNativeMode(job)||photoNativeMode(job))||
+                !"failed".equals(job.state)||job.submittingModel!=null||job.error==null||
+                !job.error.startsWith("NEURO_SPEECH_TOO_FAST_OR_SILENT")||
+                !WAN_VIDEO_MODEL_ID.equals(videoModelFor(job))||job.sourceCameraKey==null||
+                job.sourceVoiceKey==null||job.cameraMime==null||job.voiceMime==null||
+                job.providerRequests.get("tts")==null||job.providerRequests.get("tts").isBlank()||
+                job.providerRequests.containsKey(WAN_VIDEO_MODEL_ID)||job.providerRequests.containsKey("lipsync")||
+                job.providerRequests.containsKey("__diag.nativeTempoResume"))return false;
+        var match=java.util.regex.Pattern.compile("requiredTempo=([0-9]+(?:[.][0-9]+)?)").matcher(job.error);
+        if(!match.find())return false;
+        double tempo=Double.parseDouble(match.group(1));
+        return tempo>MAX_SAFE_SPEECH_TEMPO && tempo<=MAX_NATIVE_SONG_SPEECH_TEMPO;
+    }
+
+    public synchronized Map<String,Object> resumeNativeSongTempo(String ownerUid,String jobId,boolean consented) {
+        if(!consented)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_RESUME_EXPLICIT_CONSENT_REQUIRED");
+        if(!enabled||key==null||key.isBlank()||jdbc==null||objectStore==null||!objectStore.configured())
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"NEURO_NATIVE_RESUME_NOT_READY");
+        Job job=loadJobById(jobId);
+        if(!nativeSongTempoRecoveryEligible(job,ownerUid))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_NATIVE_RESUME_NOT_ELIGIBLE");
+        // Load existing source bytes before claiming. Never create another room or source job.
+        byte[] camera,voice;
+        try {
+            camera=objectStore.get(job.sourceCameraKey);
+            voice=objectStore.get(job.sourceVoiceKey);
+            if(camera==null||camera.length==0||voice==null||voice.length==0)
+                throw new IOException("missing archive");
+        }catch(Exception e){
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_NATIVE_RESUME_SOURCE_UNAVAILABLE",e);
+        }
+        String stage="Восстановление: прежний оплаченный голос, допуск темпа 1.46, затем Wan";
+        // Durable CAS: one explicit attempt, no replay of a known or uncertain Wan POST.
+        int claimed=jdbc.update("""
+                UPDATE neuro_replacement_job
+                   SET state='processing',stage=?,error_message=NULL,
+                       provider_requests=jsonb_set(provider_requests,'{__diag.nativeTempoResume}','"1"'::jsonb,true),
+                       updated_at=now()
+                 WHERE job_id=? AND owner_uid=? AND room_id=? AND state='failed'
+                   AND error_message=? AND submitting_model IS NULL
+                   AND provider_requests->>'tts'=?
+                   AND NOT jsonb_exists(provider_requests,'wan-3')
+                   AND NOT jsonb_exists(provider_requests,'lipsync')
+                   AND NOT jsonb_exists(provider_requests,'__diag.nativeTempoResume')
+                """,stage,jobId,ownerUid,job.roomId,job.error,job.providerRequests.get("tts"));
+        if(claimed!=1)throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_NATIVE_RESUME_ALREADY_CLAIMED");
+        Job current=loadJobById(jobId);
+        if(current==null)throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,"NEURO_NATIVE_RESUME_CHECKPOINT_MISSING");
+        byRoom.put(current.roomId,current);
+        // paidStage reuses every persisted provider ID via GET; only missing stages may POST.
+        executor.execute(()->process(current,camera,current.cameraMime,voice,current.voiceMime,current.startSeconds));
+        return snapshot(current);
+    }
+
     private boolean gpuWorkerRecentlySeen() {
         if(jdbc==null)return false;
         try {
@@ -3484,6 +3541,11 @@ public class NeuroReplacementPilotService {
         result.put("clientMatte",nativeMode(job));
         if(nativeMode(job))result.put("nativeScenario",photoNativeMode(job)?"photo":songNativeMode(job)?"song":"keyboard");
         if(photoNativeMode(job)){result.put("referenceType","images");result.put("wanReferenceSeconds",0);result.put("imageReferenceCount",3);}
+        if(nativeSongTempoRecoveryEligible(job,job.ownerUid)){
+            result.put("nativeTempoResumeAvailable",true);
+            result.put("nativeTempoResumeWanEstimateRoubles",photoNativeMode(job)?250:500);
+            result.put("nativeTempoResumeChatterboxNeeded",!job.providerRequests.containsKey("chatterbox-speech"));
+        }
         if(songMode(job)){result.put("songLocalMatte",true);result.put("wanReferenceSeconds",5);}
         result.put("serverMatte",keyboardGpuMode(job)
                 ? job.providerRequests.getOrDefault("__diag.serverMatte","waiting-for-wan")
@@ -3845,7 +3907,8 @@ public class NeuroReplacementPilotService {
                 ? "Проверка длительности TTS перед Chatterbox и Wan 3"
                 : "Проверка длины TTS до Chatterbox и Kling";
         checkpoint(job);
-        verifyExpressiveSpeechDuration(tts,scene);
+        double maxTempo=(songNativeMode(job)||photoNativeMode(job))?MAX_NATIVE_SONG_SPEECH_TEMPO:MAX_SAFE_SPEECH_TEMPO;
+        verifyExpressiveSpeechDuration(tts,scene,maxTempo);
         byte[] refVoice=transcodeMedia(referenceVoice,
                 voiceMime.contains("wav")?"wav":
                         voiceMime.equals("audio/mp4")?"m4a":"webm",
@@ -3859,7 +3922,7 @@ public class NeuroReplacementPilotService {
                 ? "Проверка полного голоса и темпа перед Wan 3"
                 : "Проверка полного голоса и темпа до Kling";
         checkpoint(job);
-        double tempo=verifyExpressiveSpeechDuration(transferred,scene);
+        double tempo=verifyExpressiveSpeechDuration(transferred,scene,maxTempo);
         return new NeuroVoiceReady(transferred,tempo);
     }
 
@@ -5742,6 +5805,9 @@ public class NeuroReplacementPilotService {
     }
 
     private double verifyExpressiveSpeechDuration(String voiceUrl, NeuroScenePlan scene) throws Exception {
+        return verifyExpressiveSpeechDuration(voiceUrl,scene,MAX_SAFE_SPEECH_TEMPO);
+    }
+    private double verifyExpressiveSpeechDuration(String voiceUrl, NeuroScenePlan scene,double maxTempo) throws Exception {
         byte[] voiceBytes = download(voiceUrl, MAX_VOICE_BYTES);
         Path input = Files.createTempFile("neuro-speech-", ".audio");
         Path decoded = Files.createTempFile("neuro-speech-", ".pcm");
@@ -5797,7 +5863,7 @@ public class NeuroReplacementPilotService {
                     Math.max(1.0, (lastActiveSeconds + 0.10) / maximumVoiceSeconds);
             boolean exceedsSceneWindow = scene == null
                     ? fileSeconds > maximumVoiceSeconds + 0.25
-                    : speechTempo > MAX_SAFE_SPEECH_TEMPO;
+                    : speechTempo > maxTempo;
             if (tooShortOrSilent || exceedsSceneWindow) {
                 throw new IOException("NEURO_SPEECH_TOO_FAST_OR_SILENT voiced=" +
                         (activeFrames/10.0) + "s lastSpeech=" + lastActiveSeconds +

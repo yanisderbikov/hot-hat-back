@@ -10,6 +10,15 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NeuroWanNativeContractTest {
+    @Test void nativeSongTempoBoundaryAllowsReportedCaseWithoutChangingLegacyLimit() {
+        double legacy=ReflectionTestUtils.getField(NeuroReplacementPilotService.class,"MAX_SAFE_SPEECH_TEMPO") instanceof Number n?n.doubleValue():0;
+        double nativeLimit=ReflectionTestUtils.getField(NeuroReplacementPilotService.class,"MAX_NATIVE_SONG_SPEECH_TEMPO") instanceof Number n?n.doubleValue():0;
+        double required=(13.9+0.10)/9.65;
+        assertTrue(required>legacy);
+        assertTrue(required<=nativeLimit);
+        assertTrue(1.47>nativeLimit);
+    }
+
     @Test void photosAndAudioNeverSendVideoReference() {
         NeuroReplacementPilotService pilot=new NeuroReplacementPilotService(new ObjectMapper());
         try {

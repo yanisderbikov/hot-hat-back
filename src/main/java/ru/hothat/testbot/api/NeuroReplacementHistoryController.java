@@ -99,6 +99,13 @@ public class NeuroReplacementHistoryController {
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store")
                 .contentType(MediaType.parseMediaType("video/mp4")).body(pilot.songOriginalActing(owner.uid(),jobId));
     }
+    @PostMapping("/{jobId}/native-tempo-resume")
+    @ApiResponse(responseCode="200", description="Resume native song with saved provider IDs, only after explicit payment consent")
+    public Map<String,Object> resumeNativeSongTempo(@AuthenticationPrincipal HotHatUser owner,
+            @PathVariable String jobId,@RequestParam(name="consented",defaultValue="false") boolean consented) {
+        return pilot.resumeNativeSongTempo(owner.uid(),jobId,consented);
+    }
+
     @GetMapping("/studio/song/native-photos/config")
     public Map<String,Object> photoNativeConfig(@AuthenticationPrincipal HotHatUser owner) {
         return pilot.photoNativeConfig();
