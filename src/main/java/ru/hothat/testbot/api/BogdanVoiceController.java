@@ -9,6 +9,17 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import ru.hothat.config.ApiException;
+import ru.hothat.config.HotHatUser;
+import ru.hothat.game.domain.MatchPhase;
+import ru.hothat.game.domain.MatchState;
+import ru.hothat.game.domain.SabotageEvent;
+import ru.hothat.game.store.MatchStore;
+import ru.hothat.game.port.RoomLifecyclePort;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.stream.Stream;
 
 import java.io.IOException;
 import java.net.URI;
@@ -21,8 +32,8 @@ import java.util.concurrent.Semaphore;
 
 /** Owner-only local studio monitoring; no recording, persistent audio or public model access. */
 @RestController
-@RequestMapping("/api/v2/admin/bogdan")
-@PreAuthorize("hasRole('OWNER')")
+@RequestMapping("/api/v2")
+@PreAuthorize("isAuthenticated()")
 @SecurityRequirement(name = "Bearer")
 public class BogdanVoiceController {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(BogdanVoiceController.class);
@@ -31,6 +42,85 @@ public class BogdanVoiceController {
     private final HttpClient client = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(12)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final Semaphore admission = new Semaphore(3);
+    private final MatchStore matches;
+    private final RoomLifecyclePort rooms;
+
+    public BogdanVoiceController(MatchStore matches, RoomLifecyclePort rooms) {
+        this.matches=matches;
+        this.rooms=rooms;
+    }
+
+    // Game clients can convert only their own microphone during a real,
+    // server-issued Bogdan attack. Owner preview stays on the admin endpoints.
+    static boolean eligible(MatchState state, String uid, String eventId, long now) {
+        if (state == null || uid == null || state.getPhase()!=MatchPhase.ACTIVE ||
+                state.isPaused() || !uid.equals(state.getExplainerUid()) ||
+                !state.isPlayer(uid)) return false;
+        return Stream.concat(Stream.ofNullable(state.getLastEvent()),state.getRecentEvents().stream())
+                .anyMatch(e -> eligibleEvent(state,e,uid,eventId,now));
+    }
+
+    private static boolean eligibleEvent(MatchState state,SabotageEvent e,String uid,String id,long now) {
+        if(e==null || !id.equals(e.id()) || !uid.equals(e.targetUid()) ||
+                e.gameNumber()!=state.getGameNumber() || e.createdAtMs()>now ||
+                e.durationMs()<=0 || now-e.createdAtMs()>=Math.min(30000,e.durationMs())) return false;
+        if(state.getTurnStartedAtMs()!=null && e.createdAtMs()<state.getTurnStartedAtMs()) return false;
+        // Legacy test bot events are deliberately remapped by the client
+        // to Bogdan/Prokurish; only a genuine bot event in a test room may qualify.
+        if(state.isTestRoom() && state.isTestBot(e.attackerUid()))
+            return Set.of("voice_bogdan","voice_prokurish","mask_gaddafi").contains(e.type());
+        return state.isSabotageMode() && "voice_bogdan".equals(e.type()) &&
+                state.getLocks().voiceUntil()>now;
+    }
+
+    private String gameStream(HotHatUser user,String roomId,String eventId) {
+        requireConfigured();
+        if(user==null || user.guest() || !roomId.matches("hat-[a-f0-9]{16}") ||
+                !eventId.matches("(?:sab_|test-sab-)[a-f0-9]{8,40}") ||
+                !rooms.isMember(roomId,user.uid()) ||
+                !eligible(matches.read(roomId),user.uid(),eventId,System.currentTimeMillis()))
+            throw ApiException.of("RVC_GAME_EFFECT_REQUIRED",403);
+        return boundStream(user.uid(),roomId,eventId);
+    }
+
+    static String boundStream(String uid,String roomId,String eventId) {
+        try {
+            byte[] digest=MessageDigest.getInstance("SHA-256").digest(
+                (uid+"\n"+roomId+"\n"+eventId).getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest,0,16);
+        } catch(java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    @PostMapping("/game/bogdan/{roomId}/{eventId}/warmup")
+    public ResponseEntity<byte[]> gameWarmup(@AuthenticationPrincipal HotHatUser user,
+            @PathVariable String roomId,@PathVariable String eventId) {
+        gameStream(user,roomId,eventId);
+        return proxy("/warmup",new byte[0],2048,false,null,0,0);
+    }
+
+    @PostMapping(value="/game/bogdan/{roomId}/{eventId}/convert",consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    public ResponseEntity<byte[]> gameConvert(@AuthenticationPrincipal HotHatUser user,
+            @PathVariable String roomId,@PathVariable String eventId,
+            @RequestParam int sampleRate,@RequestParam int sequence,HttpServletRequest request) throws IOException {
+        String stream=gameStream(user,roomId,eventId);
+        if(!RATES.contains(sampleRate)||sequence<0||sequence>=40)
+            throw ApiException.of("RVC_INVALID_BLOCK",400);
+        int size=sampleRate*800/1000*2;
+        if(request.getContentLengthLong()!=size)throw ApiException.of("RVC_INVALID_BLOCK",400);
+        byte[] pcm=request.getInputStream().readNBytes(size+1);
+        if(pcm.length!=size)throw ApiException.of("RVC_INVALID_BLOCK",400);
+        return proxy("/convert",pcm,size,true,stream,sequence,sampleRate);
+    }
+
+    @PostMapping("/game/bogdan/{roomId}/{eventId}/close")
+    public ResponseEntity<byte[]> gameClose(@AuthenticationPrincipal HotHatUser user,
+            @PathVariable String roomId,@PathVariable String eventId) {
+        // Closing is restricted to the caller's derived stream, even after the event expires.
+        if(user==null||user.guest()||!roomId.matches("hat-[a-f0-9]{16}")||
+                !eventId.matches("(?:sab_|test-sab-)[a-f0-9]{8,40}"))
+            throw ApiException.of("RVC_GAME_EFFECT_REQUIRED",403);
+        return proxy("/stream/close",new byte[0],2048,false,boundStream(user.uid(),roomId,eventId),0,0);
+    }
 
     @Value("${HOT_HAT_BOGDAN_ENABLED:false}") private boolean enabled;
     @Value("${HOT_HAT_BOGDAN_URL:}") private String url;
@@ -41,13 +131,15 @@ public class BogdanVoiceController {
             throw ApiException.of("RVC_PREVIEW_DISABLED", 503);
     }
 
-    @GetMapping("/availability")
+    @PreAuthorize("hasRole('OWNER')")
+    @GetMapping("/admin/bogdan/availability")
     public java.util.Map<String,Boolean> availability() {
         requireConfigured();
         return java.util.Map.of("enabled",true);
     }
 
-    @PostMapping("/close")
+    @PreAuthorize("hasRole('OWNER')")
+    @PostMapping("/admin/bogdan/close")
     public ResponseEntity<byte[]> close(@RequestParam String streamId) {
         requireConfigured();
         if (!streamId.matches("[0-9a-f]{32}")) throw ApiException.of("RVC_INVALID_BLOCK",400);
@@ -57,12 +149,14 @@ public class BogdanVoiceController {
     private static final long ARCHIVE_BYTES = 78569814L;
     private static final int CHUNK_BYTES = 512 * 1024;
 
-    @PostMapping("/archive/status")
+    @PreAuthorize("hasRole('OWNER')")
+    @PostMapping("/admin/bogdan/archive/status")
     public ResponseEntity<byte[]> archiveStatus() {
         return archiveProxy("/model/upload/status", new byte[0], 30);
     }
 
-    @PostMapping(value="/archive/chunk", consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    @PreAuthorize("hasRole('OWNER')")
+    @PostMapping(value="/admin/bogdan/archive/chunk", consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
     public ResponseEntity<byte[]> archiveChunk(@RequestParam long offset, HttpServletRequest request) throws IOException {
         requireConfigured();
         if (offset < 0 || offset >= ARCHIVE_BYTES || offset % CHUNK_BYTES != 0)
@@ -74,7 +168,8 @@ public class BogdanVoiceController {
         return archiveProxy("/model/upload/chunk?offset="+offset,data,45);
     }
 
-    @PostMapping("/archive/finish")
+    @PreAuthorize("hasRole('OWNER')")
+    @PostMapping("/admin/bogdan/archive/finish")
     public ResponseEntity<byte[]> archiveFinish() {
         return archiveProxy("/model/upload/finish", new byte[0], 180);
     }
@@ -110,12 +205,14 @@ public class BogdanVoiceController {
         }
     }
 
-    @PostMapping("/warmup")
+    @PreAuthorize("hasRole('OWNER')")
+    @PostMapping("/admin/bogdan/warmup")
     public ResponseEntity<byte[]> warmup() {
         return proxy("/warmup", new byte[0], 2048, false, null, 0, 0);
     }
 
-    @PostMapping(value="/convert", consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    @PreAuthorize("hasRole('OWNER')")
+    @PostMapping(value="/admin/bogdan/convert", consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
     public ResponseEntity<byte[]> convert(@RequestParam int sampleRate,
             @RequestParam String streamId, @RequestParam int sequence,
             HttpServletRequest request) throws IOException {
