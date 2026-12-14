@@ -85,35 +85,70 @@ async def verify(request:Request):
             log.exception("Model initialization failed")
             raise HTTPException(503,"Model unavailable")
 
-@app.post("/model/upload")
-async def upload_bogdan(request:Request):
+from bogdan_upload import ArchiveUpload, CHUNK_BYTES
+upload_lock=asyncio.Lock()
+upload=ArchiveUpload(Path(os.getenv("RVC_CACHE_DIR","/tmp/private-rvc"))/"bogdan-upload"/"archive.part")
+
+def require_bogdan(request):
     authenticate(request)
     if PROFILE!="bogdan":
         raise HTTPException(404,"Not found")
-    if request.headers.get("content-length","")!=str(bogdan_store.ARCHIVE_BYTES):
-        raise HTTPException(400,"Wrong archive size")
-    if lock.locked():
-        raise HTTPException(503,"Busy")
-    import tempfile
-    async with lock:
-        with tempfile.TemporaryDirectory(prefix="bogdan-upload-") as tmp:
-            path=Path(tmp)/"archive.zip"
-            count=0
-            with path.open("wb") as f:
-                async for chunk in request.stream():
-                    count+=len(chunk)
-                    if count>bogdan_store.ARCHIVE_BYTES:
-                        raise HTTPException(413,"Archive too large")
-                    f.write(chunk)
-            if count!=bogdan_store.ARCHIVE_BYTES:
-                raise HTTPException(400,"Incomplete archive")
+
+@app.post("/model/upload/status")
+async def upload_status(request:Request):
+    require_bogdan(request)
+    async with upload_lock:
+        return {"offset":upload.offset(),"chunkBytes":CHUNK_BYTES,"bytes":bogdan_store.ARCHIVE_BYTES}
+
+@app.post("/model/upload/chunk")
+async def upload_chunk(request:Request):
+    require_bogdan(request)
+    try:
+        offset=int(request.query_params.get("offset",""))
+        length=int(request.headers.get("content-length",""))
+        if offset<0 or offset>=bogdan_store.ARCHIVE_BYTES or offset%CHUNK_BYTES or length!=min(CHUNK_BYTES,bogdan_store.ARCHIVE_BYTES-offset):
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(400,"Invalid chunk")
+    raw=bytearray()
+    async for part in request.stream():
+        raw.extend(part)
+        if len(raw)>length:
+            raise HTTPException(413,"Chunk too large")
+    if len(raw)!=length:
+        raise HTTPException(400,"Incomplete chunk")
+    async with upload_lock:
+        try:
+            result=await asyncio.to_thread(upload.append,offset,bytes(raw))
+            return {"offset":result}
+        except ValueError:
+            raise HTTPException(409,"Upload offset or chunk mismatch")
+
+@app.post("/model/upload/finish")
+async def upload_finish(request:Request):
+    require_bogdan(request)
+    async with upload_lock:
+        if upload.offset()!=bogdan_store.ARCHIVE_BYTES:
+            # Retry after a lost final response, but only for the exact stored object.
             try:
-                return await asyncio.to_thread(bogdan_store.store_archive,path)
-            except ValueError:
-                raise HTTPException(400,"Archive digest mismatch")
+                meta=await asyncio.to_thread(bogdan_store.s3().head_object,
+                    Bucket=os.environ["HOT_HAT_S3_BUCKET"],Key=bogdan_store.KEY)
+                if meta.get("ContentLength")==bogdan_store.ARCHIVE_BYTES:
+                    return {"stored":True,"sha256":bogdan_store.DIGEST,"bytes":bogdan_store.ARCHIVE_BYTES}
             except Exception:
-                log.exception("Bogdan storage unavailable")
-                raise HTTPException(503,"Storage unavailable")
+                pass
+            raise HTTPException(409,"Incomplete archive")
+        try:
+            result=await asyncio.to_thread(bogdan_store.store_archive,upload.path)
+            upload.reset()
+            log.warning("BOGDAN_ARCHIVE_STORED sha256=%s",bogdan_store.DIGEST)
+            return result
+        except ValueError:
+            upload.reset()
+            raise HTTPException(400,"Archive digest mismatch")
+        except Exception:
+            log.exception("Bogdan storage unavailable")
+            raise HTTPException(503,"Storage unavailable")
 
 def warmup_result(ready):
     result={"ready":bool(ready),"device":"cpu"}

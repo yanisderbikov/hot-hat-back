@@ -54,35 +54,56 @@ public class BogdanVoiceController {
         return proxy("/stream/close", new byte[0], 2048, false, streamId, 0, 0);
     }
 
-    // Owner-only transfer of the exact supplied 78,569,814-byte archive.
-    // Do not buffer it in JVM memory or write microphone data to disk.
     private static final long ARCHIVE_BYTES = 78569814L;
-    @PostMapping(value="/archive", consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
-    public ResponseEntity<byte[]> archive(HttpServletRequest request) throws IOException {
+    private static final int CHUNK_BYTES = 512 * 1024;
+
+    @PostMapping("/archive/status")
+    public ResponseEntity<byte[]> archiveStatus() {
+        return archiveProxy("/model/upload/status", new byte[0], 30);
+    }
+
+    @PostMapping(value="/archive/chunk", consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    public ResponseEntity<byte[]> archiveChunk(@RequestParam long offset, HttpServletRequest request) throws IOException {
         requireConfigured();
-        if (request.getContentLengthLong() != ARCHIVE_BYTES)
+        if (offset < 0 || offset >= ARCHIVE_BYTES || offset % CHUNK_BYTES != 0)
             throw ApiException.of("RVC_INVALID_ARCHIVE",400);
+        int size = (int)Math.min(CHUNK_BYTES, ARCHIVE_BYTES-offset);
+        if (request.getContentLengthLong()!=size) throw ApiException.of("RVC_INVALID_ARCHIVE",400);
+        byte[] data=request.getInputStream().readNBytes(size+1);
+        if(data.length!=size) throw ApiException.of("RVC_INVALID_ARCHIVE",400);
+        return archiveProxy("/model/upload/chunk?offset="+offset,data,45);
+    }
+
+    @PostMapping("/archive/finish")
+    public ResponseEntity<byte[]> archiveFinish() {
+        return archiveProxy("/model/upload/finish", new byte[0], 180);
+    }
+
+    private ResponseEntity<byte[]> archiveProxy(String path, byte[] data, int timeout) {
+        requireConfigured();
         if (!admission.tryAcquire()) throw ApiException.of("RVC_BUSY",503);
-        try (var input = request.getInputStream()) {
-            var publisher = HttpRequest.BodyPublishers.fromPublisher(
-                    HttpRequest.BodyPublishers.ofInputStream(() -> input), ARCHIVE_BYTES);
-            var upstream = HttpRequest.newBuilder(URI.create(INTERNAL + "/model/upload"))
-                    .timeout(Duration.ofSeconds(240))
+        try {
+            var upstream = HttpRequest.newBuilder(URI.create(INTERNAL + path))
+                    .timeout(Duration.ofSeconds(timeout))
                     .header("Authorization","Bearer " + token)
                     .header("Content-Type",MediaType.APPLICATION_OCTET_STREAM_VALUE)
-                    .POST(publisher).build();
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(data)).build();
             var response = client.send(upstream,HttpResponse.BodyHandlers.ofInputStream());
             try (var body = response.body()) {
-                byte[] data = body.readNBytes(2049);
-                if (response.statusCode()!=200 || data.length>2048)
-                    throw ApiException.of("RVC_ARCHIVE_REJECTED", response.statusCode()==400?400:503);
+                byte[] payload = body.readNBytes(2049);
+                int status=response.statusCode();
+                if (status!=200 || payload.length>2048) {
+                    LOG.warn("Bogdan archive request {} upstream status={}",path.split("\\?")[0],status);
+                    throw ApiException.of("RVC_ARCHIVE_REJECTED",status==400||status==409?status:503);
+                }
                 return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store")
-                        .contentType(MediaType.APPLICATION_JSON).body(data);
+                        .contentType(MediaType.APPLICATION_JSON).body(payload);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw ApiException.of("RVC_UNAVAILABLE",503);
         } catch (IOException e) {
+            LOG.warn("Bogdan archive transport: {}", e.getClass().getSimpleName());
             throw ApiException.of("RVC_UNAVAILABLE",503);
         } finally {
             admission.release();
