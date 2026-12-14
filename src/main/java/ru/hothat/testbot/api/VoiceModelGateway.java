@@ -1,0 +1,72 @@
+package ru.hothat.testbot.api;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.springframework.http.*;
+import ru.hothat.config.ApiException;
+import java.net.URI;
+import java.net.http.*;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.Semaphore;
+
+@Component
+public class VoiceModelGateway {
+    public static final Set<String> PROFILES=Set.of("potsyk","shirik","vini","vitya","toretto","dasha","ghost");
+    public static final Map<String,Long> SIZES=Map.of("potsyk",52285122L,"shirik",290309643L,"vini",60038011L,"vitya",65837263L,"toretto",144121776L,"dasha",74749888L,"ghost",142645703L);
+    private static final String INTERNAL="http://hot-hat-voices-rvc.railway.internal:8080";
+    private final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(12)).followRedirects(HttpClient.Redirect.NEVER).build();
+    private final Semaphore admission=new Semaphore(4);
+    private final ObjectMapper json;
+    @Value("${HOT_HAT_VOICES_ENABLED:false}") private boolean enabled;
+    @Value("${HOT_HAT_VOICES_TOKEN:}") private String token;
+    private volatile Set<String> cached=Set.of();
+    private volatile long checkedAt=0;
+    public VoiceModelGateway(ObjectMapper json){this.json=json;}
+    public static String profileForWeapon(String type){
+        if(type==null||!type.startsWith("voice_"))return null;
+        String p=type.substring(6);return PROFILES.contains(p)?p:null;
+    }
+    public static void requireProfile(String p){if(!PROFILES.contains(p))throw ApiException.of("WEAPON_INVALID",400);}
+    public Set<String> available(){
+        if(!enabled)return Set.of();
+        if(System.currentTimeMillis()-checkedAt<10000)return cached;
+        synchronized(this){
+            if(System.currentTimeMillis()-checkedAt<10000)return cached;
+            try{
+                var data=exchange("/available","GET",new byte[0],8192,30,null,0,0).getBody();
+                Set<String> profiles=new HashSet<>();
+                for(var item:json.readTree(data).path("profiles"))if(PROFILES.contains(item.asText()))profiles.add(item.asText());
+                cached=Set.copyOf(profiles);
+            }catch(Exception e){cached=Set.of();}
+            checkedAt=System.currentTimeMillis();return cached;
+        }
+    }
+    public void requireAvailable(String p){if(!available().contains(p))throw ApiException.of("RVC_MODEL_NOT_READY",409);}
+    public void invalidate(){checkedAt=0;}
+    public ResponseEntity<byte[]> post(String profile,String path,byte[] body,int limit,int timeout,String stream,int sequence,int rate){
+        requireProfile(profile);return exchange("/"+profile+path,"POST",body,limit,timeout,stream,sequence,rate);
+    }
+    private ResponseEntity<byte[]> exchange(String path,String method,byte[] body,int limit,int timeout,String stream,int seq,int rate){
+        if(!enabled||token==null||token.isBlank())throw ApiException.of("RVC_UNAVAILABLE",503);
+        if(!admission.tryAcquire())throw ApiException.of("RVC_BUSY",503);
+        try{
+            var req=HttpRequest.newBuilder(URI.create(INTERNAL+path)).timeout(Duration.ofSeconds(timeout))
+                .header("Authorization","Bearer "+token).header("Content-Type","application/octet-stream");
+            if(stream!=null)req.header("X-Stream-Id",stream);
+            if(rate>0)req.header("X-Sequence",Integer.toString(seq)).header("X-Sample-Rate",Integer.toString(rate));
+            if("GET".equals(method))req.GET();else req.POST(HttpRequest.BodyPublishers.ofByteArray(body));
+            var r=client.send(req.build(),HttpResponse.BodyHandlers.ofInputStream());
+            try(var in=r.body()){
+                if(r.statusCode()!=200)throw ApiException.of("RVC_UNAVAILABLE",r.statusCode()==400||r.statusCode()==409?r.statusCode():503);
+                byte[] data=in.readNBytes(limit+1);
+                if(data.length>limit||(rate>0&&data.length!=limit))throw ApiException.of("RVC_INVALID_RESPONSE",503);
+                return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store")
+                    .contentType(rate>0?MediaType.APPLICATION_OCTET_STREAM:MediaType.APPLICATION_JSON).body(data);
+            }
+        }catch(InterruptedException e){Thread.currentThread().interrupt();throw ApiException.of("RVC_UNAVAILABLE",503);}
+        catch(java.io.IOException e){throw ApiException.of("RVC_UNAVAILABLE",503);}
+        finally{admission.release();}
+    }
+}

@@ -39,9 +39,9 @@ public class GameServiceImpl implements GameService {
     private static final int REPLACEMENT_SLOTS = 3;
     private static final long REPLACEMENT_RECORD_MS = 10500;
 
-    private static final Set<String> VOICE_TYPES = Set.of("voice_bogdan", "voice_prokurish", "voice_apozh");
+    private static final Set<String> VOICE_TYPES = Set.of("voice_bogdan", "voice_potsyk", "voice_shirik", "voice_vini", "voice_vitya", "voice_toretto", "voice_dasha", "voice_ghost", "voice_apozh");
     private static final Set<String> ALLOWED_SABOTAGE = Set.of("meme", "tomato", "crocodile",
-            "voice_bogdan", "voice_prokurish", "voice_apozh", "negative", "replacement",
+            "voice_bogdan", "voice_potsyk", "voice_shirik", "voice_vini", "voice_vitya", "voice_toretto", "voice_dasha", "voice_ghost", "voice_apozh", "negative", "replacement",
             "mask_kit_penot", "mask_kit3_bear", "mask_kit3_dog", "mask_kit3_raccoon", "mask_kit3_cat", "mask_kit_zhirik", "object", "poop", "mega_text", "fart");
 
     private final GetterRoom getterRoom;
@@ -985,6 +985,7 @@ public class GameServiceImpl implements GameService {
             throw ApiException.of("WEAPON_INVALID");
         }
         boolean isVoice = VOICE_TYPES.contains(type);
+        if ("voice_vitya".equals(type) && !user.owner()) throw ApiException.of("OWNER_ONLY",403);
         boolean isZhirik = "mask_kit_zhirik".equals(type);
         boolean isNewKit = isZhirik || List.of("mask_kit3_bear", "mask_kit3_dog", "mask_kit3_raccoon", "mask_kit3_cat").contains(type);
         boolean isPenot = "mask_kit_penot".equals(type) || isNewKit;

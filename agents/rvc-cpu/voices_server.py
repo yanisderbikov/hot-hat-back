@@ -1,0 +1,135 @@
+"""Shared private CPU worker for the seven new voices. One loaded engine at a time."""
+import asyncio,gc,hmac,logging,os,re,time
+from pathlib import Path
+from fastapi import FastAPI,HTTPException,Request,Response
+from bogdan_upload import ArchiveUpload,CHUNK_BYTES
+from stream import Engine,block_bytes
+import voices_store as store
+
+log=logging.getLogger("voices")
+app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
+root=Path(os.getenv("RVC_CACHE_DIR","/tmp/private-rvc-voices"))
+lock=asyncio.Lock()
+uploads={p:ArchiveUpload(root/"uploads"/(p+".part"),m["bytes"]) for p,m in store.PROFILES.items()}
+upload_locks={p:asyncio.Lock() for p in uploads}
+engine=None
+loaded=None
+
+def auth(request,profile=None):
+    token=os.getenv("HOT_HAT_RVC_TOKEN","")
+    if not token or not hmac.compare_digest(request.headers.get("authorization",""),"Bearer "+token):
+        raise HTTPException(401,"Unauthorized")
+    if profile is not None and profile not in store.PROFILES: raise HTTPException(404,"Unknown voice")
+
+def load(profile):
+    global engine,loaded
+    if engine is not None and loaded==profile: return engine
+    if engine is not None and any(time.monotonic()-s["time"]<15 for s in engine.streams.values()):
+        raise HTTPException(503,"Another voice is processing")
+    engine=None;loaded=None;gc.collect()
+    model,index=store.prepare(profile,root/"models")
+    candidate=Engine(model,index);candidate.warmup()
+    engine=candidate;loaded=profile
+    return engine
+
+@app.get("/health")
+async def health(): return {"status":"ok","profiles":len(store.PROFILES)}
+
+@app.get("/available")
+async def available(request:Request):
+    auth(request)
+    results=await asyncio.gather(*(asyncio.to_thread(store.verified,p) for p in store.PROFILES),return_exceptions=True)
+    return {"profiles":[p for p,r in zip(store.PROFILES,results) if r is True]}
+
+@app.post("/{profile}/archive/status")
+async def status(profile:str,request:Request):
+    auth(request,profile);m=store.spec(profile)
+    async with upload_locks[profile]:
+        stored=await asyncio.to_thread(store.exists,profile)
+        return {"stored":stored,"offset":m["bytes"] if stored else uploads[profile].offset(),"chunkBytes":CHUNK_BYTES,"bytes":m["bytes"],"sha256":m["sha256"]}
+
+@app.post("/{profile}/archive/chunk")
+async def chunk(profile:str,request:Request):
+    auth(request,profile);m=store.spec(profile)
+    try:
+        offset=int(request.query_params.get("offset",""));length=int(request.headers.get("content-length",""))
+        if offset<0 or offset>=m["bytes"] or offset%CHUNK_BYTES or length!=min(CHUNK_BYTES,m["bytes"]-offset):raise ValueError()
+    except ValueError:raise HTTPException(400,"Invalid chunk")
+    raw=bytearray()
+    async for part in request.stream():
+        raw.extend(part)
+        if len(raw)>length:raise HTTPException(413,"Chunk too large")
+    if len(raw)!=length:raise HTTPException(400,"Incomplete chunk")
+    async with upload_locks[profile]:
+        try:return {"offset":await asyncio.to_thread(uploads[profile].append,offset,bytes(raw))}
+        except ValueError:raise HTTPException(409,"Offset mismatch")
+
+@app.post("/{profile}/archive/finish")
+async def finish(profile:str,request:Request):
+    auth(request,profile);m=store.spec(profile)
+    async with upload_locks[profile]:
+        if await asyncio.to_thread(store.exists,profile):
+            uploads[profile].reset()
+            return {"stored":True,"sha256":m["sha256"],"bytes":m["bytes"]}
+        if uploads[profile].offset()!=m["bytes"]:raise HTTPException(409,"Incomplete archive")
+        try:
+            result=await asyncio.to_thread(store.store,profile,uploads[profile].path)
+            uploads[profile].reset()
+            log.warning("VOICE_ARCHIVE_STORED profile=%s sha256=%s",profile,m["sha256"])
+            return result
+        except ValueError:
+            uploads[profile].reset();raise HTTPException(400,"Archive digest mismatch")
+        except Exception:
+            log.exception("Voice archive storage failed profile=%s",profile);raise HTTPException(503,"Storage unavailable")
+
+@app.post("/{profile}/warmup")
+async def warmup(profile:str,request:Request):
+    auth(request,profile)
+    async with lock:
+        try:
+            await asyncio.to_thread(load,profile)
+            if not await asyncio.to_thread(store.verified,profile):
+                await asyncio.to_thread(store.mark_verified,profile)
+            log.warning("VOICE_READY profile=%s sha256=%s",profile,store.spec(profile)["sha256"])
+            return {"ready":True,"profile":profile,"sha256":store.spec(profile)["sha256"]}
+        except HTTPException: raise
+        except Exception:
+            log.exception("Voice initialization failed profile=%s",profile);raise HTTPException(503,"Model unavailable")
+
+@app.post("/{profile}/close")
+async def close(profile:str,request:Request):
+    auth(request,profile);sid=request.headers.get("x-stream-id","")
+    if not re.fullmatch("[0-9a-f]{32}",sid):raise HTTPException(400,"Invalid stream")
+    async with lock:
+        if loaded==profile and engine is not None:engine.streams.pop(sid,None)
+    return {"closed":True}
+
+@app.post("/{profile}/convert")
+async def convert(profile:str,request:Request):
+    auth(request,profile)
+    try:
+        rate=int(request.headers.get("x-sample-rate",""));seq=int(request.headers.get("x-sequence",""));sid=request.headers.get("x-stream-id","")
+        expected=block_bytes(rate)
+        if not re.fullmatch("[0-9a-f]{32}",sid) or not 0<=seq<1000000 or int(request.headers.get("content-length",""))!=expected:raise ValueError()
+    except ValueError:raise HTTPException(400,"Invalid PCM")
+    raw=bytearray()
+    async for part in request.stream():
+        raw.extend(part)
+        if len(raw)>expected:raise HTTPException(413,"PCM too large")
+    if len(raw)!=expected:raise HTTPException(400,"Wrong PCM size")
+    # Browser sends sequential blocks for new voices; reject unordered requests.
+    async with lock:
+        if engine is None or loaded!=profile:raise HTTPException(503,"Warm up requested voice first")
+        try:
+            pcm=await asyncio.to_thread(engine.process,sid,seq,rate,bytes(raw))
+            return Response(pcm,media_type="application/octet-stream")
+        except ValueError:raise HTTPException(400,"Invalid stream sequence")
+        except Exception:
+            log.exception("Voice conversion failed profile=%s",profile);raise HTTPException(503,"Conversion failed")
+
+if __name__=="__main__":
+    import socket,uvicorn
+    listener=socket.socket(socket.AF_INET6,socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);listener.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,0)
+    listener.bind(("::",int(os.getenv("PORT","8080"))));listener.listen(128)
+    uvicorn.Server(uvicorn.Config(app,access_log=False)).run(sockets=[listener])

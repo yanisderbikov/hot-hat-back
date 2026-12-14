@@ -41,10 +41,16 @@ public class UseWeaponUseCase {
     private final MemeCatalogPort memes;
     private final MatchViewAssembler views;
     private final ApplicationEventPublisher events;
+    private final ru.hothat.testbot.api.VoiceModelGateway voiceModels;
 
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     @Transactional
     public SabotageEventResponseDTO run(HotHatUser user, String roomId, UseWeaponRequestDTO request) {
+        String voiceProfile=ru.hothat.testbot.api.VoiceModelGateway.profileForWeapon(request.type().code());
+        if(voiceProfile!=null){
+            if("vitya".equals(voiceProfile)&&!user.owner())throw ApiException.of("OWNER_ONLY",403);
+            voiceModels.requireAvailable(voiceProfile);
+        }
         MemeMedia media = null;
         if (request.type() == WeaponType.MEME) {
             String memeId = request.memeId() == null ? "" : request.memeId().trim();

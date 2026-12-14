@@ -22,7 +22,7 @@ import ru.hothat.game.domain.WeaponType;
 public record UseWeaponRequestDTO(
 
         @Schema(description = "Вид оружия", example = "tomato",
-                allowableValues = {"meme", "tomato", "egg", "banana", "crocodile", "voice_bogdan", "voice_prokurish",
+                allowableValues = {"meme", "tomato", "egg", "banana", "crocodile", "voice_bogdan", "voice_potsyk", "voice_shirik", "voice_vini", "voice_vitya", "voice_toretto", "voice_dasha", "voice_ghost",
                         "voice_apozh", "negative", "replacement",
                         "mask_kit3_bear", "mask_kit3_dog", "mask_kit3_raccoon", "mask_kit3_cat", "mask_kit_zhirik", "object", "poop",
                         "mega_text", "fart"})

@@ -52,7 +52,19 @@ public final class WeaponRegistry {
                 EffectLock.CROCODILE, false, false, false, 0, false, false, true));
         put(weapons, new Weapon(WeaponType.VOICE_BOGDAN, "voice", 4, 30000,
                 EffectLock.VOICE, true, false, false, 0, false, false, true));
-        put(weapons, new Weapon(WeaponType.VOICE_PROKURISH, "voice", 4, 30000,
+        put(weapons, new Weapon(WeaponType.VOICE_POTSYK, "voice", 4, 30000,
+                EffectLock.VOICE, true, false, false, 0, false, false, true));
+        put(weapons, new Weapon(WeaponType.VOICE_SHIRIK, "voice", 4, 30000,
+                EffectLock.VOICE, true, false, false, 0, false, false, true));
+        put(weapons, new Weapon(WeaponType.VOICE_VINI, "voice", 4, 30000,
+                EffectLock.VOICE, true, false, false, 0, false, false, true));
+        put(weapons, new Weapon(WeaponType.VOICE_VITYA, "voice", 4, 30000,
+                EffectLock.VOICE, true, true, false, 0, false, false, true));
+        put(weapons, new Weapon(WeaponType.VOICE_TORETTO, "voice", 4, 30000,
+                EffectLock.VOICE, true, false, false, 0, false, false, true));
+        put(weapons, new Weapon(WeaponType.VOICE_DASHA, "voice", 4, 30000,
+                EffectLock.VOICE, true, false, false, 0, false, false, true));
+        put(weapons, new Weapon(WeaponType.VOICE_GHOST, "voice", 4, 30000,
                 EffectLock.VOICE, true, false, false, 0, false, false, true));
         // Апож — свой ключ боезапаса: он выдаётся редкой наградой, а не за очки.
         put(weapons, new Weapon(WeaponType.VOICE_APOZH, "apozh", 1, 15000,

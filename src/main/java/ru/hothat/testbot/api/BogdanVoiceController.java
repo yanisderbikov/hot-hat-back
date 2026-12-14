@@ -68,7 +68,7 @@ public class BogdanVoiceController {
         // Legacy test bot events are deliberately remapped by the client
         // to Bogdan/Prokurish; only a genuine bot event in a test room may qualify.
         if(state.isTestRoom() && state.isTestBot(e.attackerUid()))
-            return Set.of("voice_bogdan","voice_prokurish","mask_gaddafi").contains(e.type());
+            return Set.of("voice_bogdan","mask_gaddafi","mask_kit_penot").contains(e.type());
         return state.isSabotageMode() && "voice_bogdan".equals(e.type()) &&
                 state.getLocks().voiceUntil()>now;
     }

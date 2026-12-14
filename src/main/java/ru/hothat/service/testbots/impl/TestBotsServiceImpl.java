@@ -40,7 +40,7 @@ public class TestBotsServiceImpl implements TestBotsService {
     private static final int BOT_BURST_CHANCE = 21;
     private static final long TEST_SPECIAL_EFFECT_MS = 30000;
     private static final List<String> TEST_SPECIAL_EFFECT_TYPES =
-            List.of("mask_gaddafi", "voice_bogdan", "voice_prokurish");
+            List.of("mask_gaddafi", "voice_bogdan", "voice_bogdan");
     private static final int BOT_CHAT_MIN_MS = 18000;
     private static final int BOT_CHAT_MAX_MS = 42000;
 

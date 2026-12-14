@@ -1,0 +1,86 @@
+{
+  "potsyk": {
+    "label": "Поцык",
+    "file": "DangerousDude_E560.zip",
+    "bytes": 52285122,
+    "sha256": "8a9f112b4cb3b69ee77b14725030890a84fe2f9007c91d9d13371f55b0207a0a",
+    "model": "opasniy_e560_s1120.pth",
+    "modelBytes": 55228328,
+    "index": "added_IVF16_Flat_nprobe_1_opasniy_v2.index",
+    "indexBytes": 2029859,
+    "version": "v2",
+    "ownerOnly": false
+  },
+  "shirik": {
+    "label": "Жирик",
+    "file": "Shirinovski_v2_60e.zip",
+    "bytes": 290309643,
+    "sha256": "e47c05eab002da92e0ee83adfc4f66499bc804a6f87df91193f719f54ff45038",
+    "model": "Shirik2333333.pth",
+    "modelBytes": 55019812,
+    "index": "added_IVF10025_Flat_nprobe_1.index",
+    "indexBytes": 415514299,
+    "version": "v1",
+    "ownerOnly": false
+  },
+  "vini": {
+    "label": "Вини",
+    "file": "ВинниПух.zip",
+    "bytes": 60038011,
+    "sha256": "c2d70b4dc37282a0f1487f13ea4c33667515adb91e66154185cdcbe31e3e4d44",
+    "model": "Winnie-the-Pooh_e300_s1500.pth",
+    "modelBytes": 55232064,
+    "index": "added_IVF123_Flat_nprobe_1_Winnie-the-Pooh_v2.index",
+    "indexBytes": 15227659,
+    "version": "v2",
+    "ownerOnly": false
+  },
+  "vitya": {
+    "label": "Витя",
+    "file": "Виктор Цой.zip",
+    "bytes": 65837263,
+    "sha256": "c089a20ac738ff18d761dc1e74e49b839dda71765f88204cb39f56cffbbdbacc",
+    "model": "model.pth",
+    "modelBytes": 55027589,
+    "index": "model.index",
+    "indexBytes": 25681459,
+    "version": "v1",
+    "ownerOnly": true
+  },
+  "toretto": {
+    "label": "Торетто",
+    "file": "DomunikToretto.rar",
+    "bytes": 144121776,
+    "sha256": "563c8c05e4aad90d6ae4e7d036f70d3d2ef9958df0ed2dc6830557df522ebe80",
+    "model": "Dominic Torreto_e550_s19800.pth",
+    "modelBytes": 55232523,
+    "index": "added_IVF1421_Flat_nprobe_1_Dominic Torreto_v2.index",
+    "indexBytes": 175175139,
+    "version": "v2",
+    "ownerOnly": false
+  },
+  "dasha": {
+    "label": "Даша",
+    "file": "ребенок.rar",
+    "bytes": 74749888,
+    "sha256": "5073a9b5160f40fb996ef2fb224391d41ede16c47e029800876b64a069d2c0fb",
+    "model": "Devochka-rebenok-model-golosa.pth",
+    "modelBytes": 55233441,
+    "index": "added_IVF359_Flat_nprobe_1_Devochka_rebenok_model_golosa_v2.index",
+    "indexBytes": 44324419,
+    "version": "v2",
+    "ownerOnly": false
+  },
+  "ghost": {
+    "label": "Гост",
+    "file": "GhostCallofDuty.zip",
+    "bytes": 142645703,
+    "sha256": "65f2cd6881eae0d60cde107841120eacf2b13643c844376e5ca41d77d21bd3ec",
+    "model": "ghost.pth",
+    "modelBytes": 55193670,
+    "index": "ghost_v2.index",
+    "indexBytes": 153393379,
+    "version": "v2",
+    "ownerOnly": false
+  }
+}
