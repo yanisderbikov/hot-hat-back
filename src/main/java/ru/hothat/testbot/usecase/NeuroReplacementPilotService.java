@@ -1723,6 +1723,70 @@ public class NeuroReplacementPilotService {
         return KEYBOARD_GPU_ROOM_PREFIX+testId.replace("-","");
     }
 
+    // SCRUM-74: separate owner-only experiment. Never shares the server GPU queue.
+    private static final String KEYBOARD_NATIVE_ROOM_PREFIX="hat-fac7edkeyboardnative";
+    private static boolean keyboardNativeMode(Job job) {
+        return job!=null && job.roomId.startsWith(KEYBOARD_NATIVE_ROOM_PREFIX)
+                && KEYBOARD_RAP_ASSIGNMENT.equals(job.sceneAssignment);
+    }
+    private static String keyboardNativeRoom(String testId) {
+        // Reuse the UUID validation, not the RTX4090 room namespace.
+        return KEYBOARD_NATIVE_ROOM_PREFIX+keyboardGpuRoom(testId)
+                .substring(KEYBOARD_GPU_ROOM_PREFIX.length());
+    }
+    public Map<String,Object> keyboardNativeConfig() {
+        Map<String,Object> quote=new LinkedHashMap<>(keyboardRapConfig());
+        quote.put("pipeline","wan3-tts-chatterbox-native-audio-browser-webgpu");
+        quote.put("lipSyncEnabled",false);
+        quote.put("nativeAudioReference",true);
+        quote.put("mattingBackend","browser WebGPU");
+        int videoRoubles=keyboardRapScene().durationSeconds()*25;
+        quote.put("priceWanRoubles",videoRoubles);
+        quote.put("priceEstimateRoubles",videoRoubles);
+        quote.put("priceVoiceEstimateRoubles",1);
+        quote.put("priceTotalEstimateRoubles",videoRoubles+1);
+        quote.put("sourceRecordingSeconds",10);
+        quote.put("wanReferenceSeconds",9.75);
+        quote.put("priceExplanation","Estimate only: 720p output 25 RUB/s; actual audio-reference billing unverified");
+        return quote;
+    }
+    public Map<String,Object> keyboardNativeByTest(String ownerUid,String testId) {
+        Job saved=existingRoomJob(keyboardNativeRoom(testId));
+        if(saved==null || !ownerUid.equals(saved.ownerUid) || !keyboardNativeMode(saved))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"NEURO_NATIVE_JOB_NOT_FOUND");
+        return snapshot(saved);
+    }
+
+    public Map<String,Object> startKeyboardNative(String ownerUid,String testId,
+            boolean consented,MultipartFile video,MultipartFile voice) {
+        if(!consented)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "NEURO_NATIVE_KEYBOARD_EXPLICIT_PAYMENT_CONSENT_REQUIRED");
+        if(!WAN_VIDEO_MODEL_ID.equals(newVideoModelId()))
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "NEURO_NATIVE_KEYBOARD_WAN_NOT_SELECTED_NO_CHARGE");
+        keyboardRapScene();
+        // The new route accepts exactly one fresh ~10-second camera/voice
+        // recording, not the legacy 23/25-second video sample.
+        if(video==null||voice==null||video.isEmpty()||voice.isEmpty())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "NEURO_NATIVE_TEN_SECOND_REFERENCE_REQUIRED_NO_CHARGE");
+        try {
+            MediaProbe source=probeMp4(video.getBytes());
+            MediaProbe mic=probeMp4(voice.getBytes());
+            if(!source.video||!source.audio||!mic.audio||
+                    (source.seconds>0 && (source.seconds<9.2 || source.seconds>12.0))||
+                    (mic.seconds>0 && (mic.seconds<9.2 || mic.seconds>12.0)))
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "NEURO_NATIVE_REFERENCE_MUST_BE_ABOUT_10_SECONDS_NO_CHARGE");
+        }catch(ResponseStatusException bad){throw bad;}
+        catch(Exception invalid){
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "NEURO_NATIVE_CAMERA_OR_MIC_INVALID_NO_CHARGE");
+        }
+        return start(keyboardNativeRoom(testId),ownerUid,true,video,voice,0,
+                KEYBOARD_RAP_ASSIGNMENT,10);
+    }
+
     private boolean gpuWorkerRecentlySeen() {
         if(jdbc==null)return false;
         try {
@@ -3278,7 +3342,9 @@ public class NeuroReplacementPilotService {
         result.put("effectiveAssignment", job.sceneAssignment);
         result.put("kling422RetryCount", job.kling422Retries);
         result.put("videoModel",videoModelFor(job));
-        result.put("noLipSync",keyboardGpuMode(job));
+        result.put("noLipSync",keyboardGpuMode(job)||keyboardNativeMode(job));
+        result.put("nativeAudioReference",keyboardNativeMode(job));
+        result.put("clientMatte",keyboardNativeMode(job));
         if(songMode(job)){result.put("songLocalMatte",true);result.put("wanReferenceSeconds",5);}
         result.put("serverMatte",keyboardGpuMode(job)
                 ? job.providerRequests.getOrDefault("__diag.serverMatte","waiting-for-wan")
@@ -3363,7 +3429,7 @@ public class NeuroReplacementPilotService {
         String keyPath="neuro-replacements/"+ownerUid+"/"+jobId+"-kling-reference.mp4";
         try {
             byte[] bytes=objectStore.get(keyPath);
-            verifyKlingElementReference(bytes,keyboardGpuMode(job),songMode(job));
+            verifyKlingElementReference(bytes,keyboardGpuMode(job)||keyboardNativeMode(job),songMode(job));
             return bytes;
         } catch(Exception exception) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_REFERENCE_CLIP_NOT_YET_READY");
@@ -3676,7 +3742,7 @@ public class NeuroReplacementPilotService {
             // small-cost speech, including its actual duration and tempo.
             // If TTS/voice is 42s as in c1aec325, reject without Kling POST.
             // Validate server-only Wan video reference BEFORE any billable TTS.
-            NeuroVoiceReady preparedVoice=simpleUpload && !keyboardGpuMode(job) && !songMode(job)
+            NeuroVoiceReady preparedVoice=simpleUpload && !keyboardGpuMode(job) && !keyboardNativeMode(job) && !songMode(job)
                     ? prepareVerifiedNeuroVoice(job,scene,voice,voiceMime)
                     : null;
             String referenceKey="neuro-replacements/"+job.ownerUid+"/"+job.id+
@@ -3688,7 +3754,7 @@ public class NeuroReplacementPilotService {
                 checkpoint(job);
                 byte[] sample=songMode(job)
                         ? prepareVideoCharacterPreviewBytes(camera,cameraMime,voice,voiceMime,job.startSeconds,5.0)
-                        : keyboardGpuMode(job)
+                        : (keyboardGpuMode(job)||keyboardNativeMode(job))
                         ? prepareVideoCharacterPreviewBytes(camera,cameraMime,
                                   voice,voiceMime,job.startSeconds,9.75)
                         : prepareVideoCharacterPreviewBytes(camera,cameraMime,
@@ -3718,8 +3784,8 @@ public class NeuroReplacementPilotService {
             // Validate the actual transcoded element sample, not merely the
             // player's original WebM. Kling O3 video-character references
             // require a compatible 3-8s MP4 with stable 24fps/1080p.
-            verifyKlingElementReference(objectStore.get(referenceKey),keyboardGpuMode(job),songMode(job));
-            if(preparedVoice==null && keyboardGpuMode(job))
+            verifyKlingElementReference(objectStore.get(referenceKey),keyboardGpuMode(job)||keyboardNativeMode(job),songMode(job));
+            if(preparedVoice==null && (keyboardGpuMode(job)||keyboardNativeMode(job)))
                 preparedVoice=prepareVerifiedNeuroVoice(job,scene,voice,voiceMime);
             String cleanVideo=cleanGenApiInputUrl(job,referenceKey,"mp4");
             String cleanImage=cleanGenApiInputUrl(job,stillKey,"jpg");
@@ -3729,9 +3795,21 @@ public class NeuroReplacementPilotService {
             // Build and validate the COMPLETE provider body BEFORE paidStage
             // marks submittingModel. A free local validation failure must
             // never be mistaken for an ambiguous paid POST.
-            Map<String,Object> klingFields=usingWan
+            Map<String,Object> klingFields;
+            if(keyboardNativeMode(job)) {
+                if(!usingWan || preparedVoice==null)
+                    throw new IOException("NEURO_NATIVE_WAN_AND_VOICE_REQUIRED");
+                // Use the complete aligned WAV BEFORE the expensive video POST.
+                String speech=alignSpeechToActingTimeline(job,preparedVoice.audioUrl(),
+                        scene,preparedVoice.tempo());
+                checkGenApiMediaDownload(speech,"audio/wav");
+                klingFields=wanNativeReferenceFields(scene,cleanVideo,cleanImage,speech);
+                job.stage="GenAPI Wan 3: видео и артикуляция по готовой аудиодорожке";
+            } else {
+                klingFields=usingWan
                     ? wanReferenceFields(scene,cleanVideo,cleanImage)
                     : genApiVisualReferenceFields(scene,cleanVideo,cleanImage);
+            }
             job.providerRequests.put("__diag.providerPrompt",
                     (String)klingFields.get("prompt"));
             job.providerRequests.put("__diag.requestedDurationSeconds",
@@ -3766,6 +3844,22 @@ public class NeuroReplacementPilotService {
                     checkpoint(job);
                     return;
                 }
+            }
+            if(keyboardNativeMode(job)) {
+                // Preserve Wan's actual audio; never mask a mismatch with a later mux.
+                // Audio-reference support does not guarantee verbatim speech.
+                verifyPlayableMp4(acting,scene.durationSeconds());
+                if(!probeMp4(acting).audio)
+                    throw new IOException("NEURO_NATIVE_WAN_AUDIO_MISSING");
+                String finalKey="neuro-replacements/"+job.ownerUid+"/"+job.id+".mp4";
+                objectStore.put(finalKey,acting,"video/mp4");
+                job.finalVideo=videoUrl;
+                job.finalVideoKey=finalKey;
+                job.stage="Wan MP4 с нативным звуком сохранён; WebGPU маттинг на устройстве";
+                job.state="ready";
+                job.error=null;
+                checkpoint(job);
+                return;
             }
             job.state="processing";
             if(preparedVoice==null)
@@ -3991,6 +4085,22 @@ public class NeuroReplacementPilotService {
                 "audio",false,
                 "enable_prompt_expansion",false
         );
+    }
+
+    private Map<String,Object> wanNativeReferenceFields(NeuroScenePlan scene,
+            String videoUrl,String startImageUrl,String audioUrl) {
+        if(audioUrl==null || !audioUrl.startsWith("https://") || !audioUrl.contains(".wav"))
+            throw new IllegalArgumentException("NEURO_NATIVE_AUDIO_REFERENCE_INVALID");
+        Map<String,Object> fields=new LinkedHashMap<>(wanReferenceFields(scene,videoUrl,startImageUrl));
+        String prompt=((String)fields.get("prompt")).replace(
+                "Animate plausible mouth opening and closing during the Russian spoken line. The actual synthesized voice will be overlaid later without Lip Sync.",
+                "Follow the supplied Russian speech audio exactly, including timing, pauses, voice and phonemes. Generate synchronized lips, cheeks and jaw together with the video. Do not add words, music or a second voice.");
+        if(prompt.length()>MAX_GENAPI_VISUAL_PROMPT_CHARS+300)
+            throw new IllegalArgumentException("NEURO_NATIVE_WAN_PROMPT_TOO_LONG_NO_CHARGE");
+        fields.put("prompt",prompt);
+        fields.put("audio_urls",List.of(audioUrl));
+        fields.put("audio",true);
+        return fields;
     }
 
     private void processVideoCharacter(Job job,byte[] camera,String cameraMime,
