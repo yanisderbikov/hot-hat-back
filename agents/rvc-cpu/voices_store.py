@@ -21,13 +21,20 @@ def exists(profile):
 def verified(profile):
     if not exists(profile): return False
     try:
-        return s3().head_object(Bucket=bucket(),Key=key(profile)+".verified").get("Metadata",{}).get("sha256")==spec(profile)["sha256"]
+        # S3-compatible storage does not necessarily preserve custom metadata
+        # in HEAD responses. The private marker key already includes the exact
+        # pinned SHA-256, and is written only after a successful engine warmup.
+        response=s3().get_object(Bucket=bucket(),Key=key(profile)+".verified")
+        with response["Body"] as body:
+            payload=body.read(129)
+        expected=spec(profile)["sha256"]
+        return payload in (b"rvc-verified-v1", ("rvc-verified-v2:"+expected).encode("ascii"))
     except Exception as exc:
         if getattr(exc,"response",{}).get("Error",{}).get("Code") in ("404","NoSuchKey","NotFound"):
             return False
         raise
 def mark_verified(profile):
-    s3().put_object(Bucket=bucket(),Key=key(profile)+".verified",Body=b"rvc-verified-v1",Metadata={"sha256":spec(profile)["sha256"]})
+    s3().put_object(Bucket=bucket(),Key=key(profile)+".verified",Body=("rvc-verified-v2:"+spec(profile)["sha256"]).encode("ascii"),Metadata={"sha256":spec(profile)["sha256"]})
 def validate(profile,path):
     m=spec(profile)
     if path.stat().st_size!=m["bytes"] or file_digest(path)!=m["sha256"]:

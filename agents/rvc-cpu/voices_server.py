@@ -35,11 +35,25 @@ def load(profile):
 @app.get("/health")
 async def health(): return {"status":"ok","profiles":len(store.PROFILES)}
 
+async def read_availability():
+    results=await asyncio.gather(*(asyncio.to_thread(store.verified,p) for p in store.PROFILES),return_exceptions=True)
+    ready=[p for p,r in zip(store.PROFILES,results) if r is True]
+    errors=[p+":"+type(r).__name__ for p,r in zip(store.PROFILES,results) if isinstance(r,Exception)]
+    log.warning("VOICE_CATALOG ready=%s missing=%s errors=%s",",".join(ready),",".join(p for p,r in zip(store.PROFILES,results) if r is False),",".join(errors))
+    if errors:raise HTTPException(503,"Voice storage status unavailable")
+    return {"profiles":ready}
+
+@app.on_event("startup")
+async def check_catalog_on_start():
+    async def probe():
+        try:await read_availability()
+        except Exception:log.warning("VOICE_CATALOG_STARTUP_UNAVAILABLE")
+    asyncio.create_task(probe())
+
 @app.get("/available")
 async def available(request:Request):
     auth(request)
-    results=await asyncio.gather(*(asyncio.to_thread(store.verified,p) for p in store.PROFILES),return_exceptions=True)
-    return {"profiles":[p for p,r in zip(store.PROFILES,results) if r is True]}
+    return await read_availability()
 
 @app.post("/{profile}/archive/status")
 async def status(profile:str,request:Request):

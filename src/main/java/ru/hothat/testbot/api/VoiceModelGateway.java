@@ -25,6 +25,7 @@ public class VoiceModelGateway {
     private final ObjectMapper json;
     @Value("${HOT_HAT_VOICES_ENABLED:false}") private boolean enabled;
     @Value("${HOT_HAT_VOICES_TOKEN:}") private String token;
+    private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(VoiceModelGateway.class);
     private volatile Set<String> cached=Set.of();
     private volatile long checkedAt=0;
     public VoiceModelGateway(ObjectMapper json){this.json=json;}
@@ -41,10 +42,18 @@ public class VoiceModelGateway {
             try{
                 var data=exchange("/available","GET",new byte[0],8192,30,null,0,0).getBody();
                 Set<String> profiles=new HashSet<>();
-                for(var item:json.readTree(data).path("profiles"))if(PROFILES.contains(item.asText()))profiles.add(item.asText());
+                var list=json.readTree(data).path("profiles");
+                if(!list.isArray())throw new IllegalStateException("Invalid voice catalog");
+                for(var item:list)if(PROFILES.contains(item.asText()))profiles.add(item.asText());
                 cached=Set.copyOf(profiles);
-            }catch(Exception e){cached=Set.of();}
-            checkedAt=System.currentTimeMillis();return cached;
+                checkedAt=System.currentTimeMillis();
+                LOG.info("VOICE_CATALOG_READY {}",new TreeSet<>(cached));
+                return cached;
+            }catch(Exception e){
+                // Never turn a transport/storage outage into a successful empty catalog.
+                LOG.warn("VOICE_CATALOG_UNAVAILABLE {}",e.getClass().getSimpleName());
+                throw ApiException.of("RVC_UNAVAILABLE",503);
+            }
         }
     }
     public void requireAvailable(String p){if(!available().contains(p))throw ApiException.of("RVC_MODEL_NOT_READY",409);}
