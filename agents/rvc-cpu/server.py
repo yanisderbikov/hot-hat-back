@@ -115,15 +115,43 @@ async def upload_bogdan(request:Request):
                 log.exception("Bogdan storage unavailable")
                 raise HTTPException(503,"Storage unavailable")
 
+def warmup_result(ready):
+    result={"ready":bool(ready),"device":"cpu"}
+    if PROFILE=="bogdan":
+        result.update(profile="bogdan",sha256=bogdan_store.DIGEST if ready else None)
+    return result
+
+@app.on_event("startup")
+async def check_bogdan_archive():
+    # Inspect only the dedicated private object. Never log storage credentials.
+    if PROFILE!="bogdan":
+        return
+    async def verify():
+        try:
+            metadata=await asyncio.to_thread(
+                bogdan_store.s3().head_object,
+                Bucket=os.environ["HOT_HAT_S3_BUCKET"],Key=bogdan_store.KEY)
+            if metadata.get("ContentLength")!=bogdan_store.ARCHIVE_BYTES:
+                log.warning("BOGDAN_MODEL_WRONG_SIZE")
+                return
+            async with lock:
+                await asyncio.to_thread(get_engine)
+            log.warning("BOGDAN_MODEL_READY sha256=%s",bogdan_store.DIGEST)
+        except Exception as error:
+            code=getattr(error,"response",{}).get("Error",{}).get("Code","")
+            log.warning("BOGDAN_MODEL_STATUS %s",
+                        "ARCHIVE_MISSING" if code in ("404","NoSuchKey","NotFound") else "NOT_READY")
+    asyncio.create_task(verify())
+
 @app.post("/warmup")
 async def warmup(request:Request):
     authenticate(request)
     if engine is not None:
-        return {"ready":True,"device":"cpu"}
+        return warmup_result(True)
     async with lock:
         try:
             proc=await asyncio.to_thread(get_engine)
-            return {"ready":proc is not None,"device":"cpu"}
+            return warmup_result(proc is not None)
         except Exception:
             log.exception("Model initialization failed")
             raise HTTPException(503,"Model unavailable")
