@@ -30,6 +30,8 @@ import ru.hothat.game.api.dto.StartedMatchResponseDTO;
 import ru.hothat.game.usecase.PauseMatchUseCase;
 import ru.hothat.game.usecase.ResumeMatchUseCase;
 import ru.hothat.game.usecase.StartMatchUseCase;
+import ru.hothat.game.port.RoomLifecyclePort;
+import ru.hothat.testbot.api.VoiceModelGateway;
 
 /**
  * Течение партии от имени хозяина комнаты.
@@ -56,6 +58,8 @@ public class MatchLifecycleController {
     private final StartMatchUseCase startMatch;
     private final PauseMatchUseCase pauseMatch;
     private final ResumeMatchUseCase resumeMatch;
+    private final RoomLifecyclePort rooms;
+    private final VoiceModelGateway voiceModels;
 
     @Operation(summary = "Начать партию",
             description = "Собирает шляпу из сданных слов, замораживает составы и имена, выдаёт всем "
@@ -70,6 +74,9 @@ public class MatchLifecycleController {
             @AuthenticationPrincipal HotHatUser user,
             @Parameter(description = "Комната партии") @PathVariable @RoomId String roomId,
             @Valid @RequestBody StartMatchRequestDTO request) {
+        // Readiness check before any match transaction / countdown / word distribution.
+        boolean usesVoices=rooms.find(roomId).map(room->room.testRoom()||"sabotage".equals(room.gameMode())).orElse(false);
+        voiceModels.requireMatchReady(usesVoices);
         return ResponseEntity.status(HttpStatus.CREATED).body(startMatch.run(user, roomId, request));
     }
 

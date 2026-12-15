@@ -19,6 +19,8 @@ import java.util.concurrent.Semaphore;
 public class VoiceModelGateway {
     public static final Set<String> PROFILES=Set.of("potsyk","shirik","vini","vitya","toretto","dasha","ghost");
     public static final Map<String,Long> SIZES=Map.of("potsyk",52285122L,"shirik",290309643L,"vini",60038011L,"vitya",65837263L,"toretto",144121776L,"dasha",74749888L,"ghost",142645703L);
+    static final long CATALOG_RETRY_MS=25000;
+    static final long CATALOG_CACHE_MS=10000;
     private static final String INTERNAL="http://hot-hat-voices-rvc.railway.internal:8080";
     private final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(12)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final Semaphore admission=new Semaphore(4);
@@ -36,25 +38,46 @@ public class VoiceModelGateway {
     public static void requireProfile(String p){if(!PROFILES.contains(p))throw ApiException.of("WEAPON_INVALID",400);}
     public Set<String> available(){
         if(!enabled)return Set.of();
-        if(System.currentTimeMillis()-checkedAt<10000)return cached;
+        if(System.currentTimeMillis()-checkedAt<CATALOG_CACHE_MS)return cached;
         synchronized(this){
-            if(System.currentTimeMillis()-checkedAt<10000)return cached;
-            try{
-                var data=exchange("/available","GET",new byte[0],8192,30,null,0,0).getBody();
-                Set<String> profiles=new HashSet<>();
-                var list=json.readTree(data).path("profiles");
-                if(!list.isArray())throw new IllegalStateException("Invalid voice catalog");
-                for(var item:list)if(PROFILES.contains(item.asText()))profiles.add(item.asText());
-                cached=Set.copyOf(profiles);
-                checkedAt=System.currentTimeMillis();
-                LOG.info("VOICE_CATALOG_READY {}",new TreeSet<>(cached));
-                return cached;
-            }catch(Exception e){
-                // Never turn a transport/storage outage into a successful empty catalog.
-                LOG.warn("VOICE_CATALOG_UNAVAILABLE {}",e.getClass().getSimpleName());
-                throw ApiException.of("RVC_UNAVAILABLE",503);
-            }
+            if(System.currentTimeMillis()-checkedAt<CATALOG_CACHE_MS)return cached;
+            long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(CATALOG_RETRY_MS);
+            do {
+                try {
+                    Set<String> profiles=fetchCatalog();
+                    if(profiles.containsAll(PROFILES)){
+                        cached=Set.copyOf(profiles);
+                        checkedAt=System.currentTimeMillis();
+                        LOG.info("VOICE_CATALOG_READY {}",new TreeSet<>(cached));
+                        return cached;
+                    }
+                    // A waking worker may respond with a partial catalog before scanning storage.
+                    // Never cache that transient result as ready for starting a match.
+                    LOG.debug("VOICE_CATALOG_WARMING {}",profiles);
+                } catch(Exception e){
+                    if(Thread.currentThread().isInterrupted())break;
+                    LOG.debug("VOICE_CATALOG_RETRY {}",e.getClass().getSimpleName());
+                }
+                if(System.nanoTime()>=deadline)break;
+                try{Thread.sleep(1000);}catch(InterruptedException e){Thread.currentThread().interrupt();break;}
+            } while(System.nanoTime()<deadline);
+            LOG.warn("VOICE_CATALOG_UNAVAILABLE after bounded warmup");
+            throw ApiException.of("RVC_UNAVAILABLE",503);
         }
+    }
+    Set<String> fetchCatalog() throws Exception {
+        var data=exchange("/available","GET",new byte[0],8192,5,null,0,0).getBody();
+        Set<String> profiles=new HashSet<>();
+        var list=json.readTree(data).path("profiles");
+        if(!list.isArray())throw new IllegalStateException("Invalid voice catalog");
+        for(var item:list)if(PROFILES.contains(item.asText()))profiles.add(item.asText());
+        return profiles;
+    }
+    // Host's start request is checked outside the transactional StartMatchUseCase.
+    // Classic matches and explicitly disabled voice service are not gated.
+    public void requireMatchReady(boolean usesVoices){
+        if(usesVoices&&enabled&&!available().containsAll(PROFILES))
+            throw ApiException.of("RVC_UNAVAILABLE",503);
     }
     public void requireAvailable(String p){if(!available().contains(p))throw ApiException.of("RVC_MODEL_NOT_READY",409);}
     public void invalidate(){checkedAt=0;}
