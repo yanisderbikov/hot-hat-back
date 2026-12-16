@@ -1608,7 +1608,7 @@ public class NeuroReplacementPilotService {
     }
 
     private static NeuroScenePlan plannedSceneForJob(Job job) {
-        if(gamePhotoMode(job)) return NeuroGamePreset.of(job.sceneAssignment).scene();
+        if(gamePhotoMode(job)) return NeuroGamePreset.of(job.sceneAssignment).scene(job.providerRequests.get("__diag.gameCustomScenario"));
         if(songMode(job)||songNativeMode(job)||photoNativeMode(job))return songScene();
         if(job.sceneAssignment==null || job.sceneAssignment.isBlank())return null;
         if(isCharacterWorkflow(job))
@@ -1853,11 +1853,11 @@ public class NeuroReplacementPilotService {
         return enabled && key!=null && !key.isBlank() && jdbc!=null && objectStore!=null
                 && objectStore.configured() && WAN_VIDEO_MODEL_ID.equals(newVideoModelId());
     }
-    public synchronized Map<String,Object> startGamePhotoNative(String ownerUid,String orderId,String preset,
+    public synchronized Map<String,Object> startGamePhotoNative(String ownerUid,String orderId,String preset,String scenario,
                                                                 byte[] camera,String mime) {
-        NeuroGamePreset.of(preset);
+        NeuroGamePreset.of(preset).scene(scenario);
         String roomId=GAME_PHOTO_PREFIX+songRoom(orderId).substring(SONG_ROOM_PREFIX.length());
-        return startPhotoNativeBytes(ownerUid,roomId,true,camera,mime,preset,orderId);
+        return startPhotoNativeBytes(ownerUid,roomId,true,camera,mime,preset,orderId,scenario);
     }
     public byte[] gamePhotoVideo(String ownerUid,String orderId) {
         String roomId=GAME_PHOTO_PREFIX+songRoom(orderId).substring(SONG_ROOM_PREFIX.length());
@@ -1893,14 +1893,14 @@ public class NeuroReplacementPilotService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_FILE_LIMIT_16MB");
         try {
             return startPhotoNativeBytes(ownerUid,photoNativeRoom(testId),consented,video.getBytes(),
-                    video.getContentType(),SONG_ASSIGNMENT,null);
+                    video.getContentType(),SONG_ASSIGNMENT,null,null);
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_READ_FAILED",e);
         }
     }
 
     private Map<String,Object> startPhotoNativeBytes(String ownerUid,String roomId,boolean consented,
-            byte[] camera,String rawMime,String assignment,String fixedId) {
+            byte[] camera,String rawMime,String assignment,String fixedId,String scenario) {
         if(!consented)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_CONSENT_REQUIRED");
         if(!WAN_VIDEO_MODEL_ID.equals(newVideoModelId())||!enabled||key==null||key.isBlank()||jdbc==null||
                 objectStore==null||!objectStore.configured())
@@ -1933,6 +1933,7 @@ public class NeuroReplacementPilotService {
         Job job=new Job(fixedId==null?UUID.randomUUID().toString():fixedId,roomId,ownerUid);
         job.sceneAssignment=assignment;
         job.providerRequests.put("__diag.originalAssignment",assignment);
+        if(scenario!=null)job.providerRequests.put("__diag.gameCustomScenario",scenario);
         job.providerRequests.put("character-mode",UPLOAD_MODE);
         job.providerRequests.put(JOB_VIDEO_MODEL_KEY,WAN_VIDEO_MODEL_ID);
         job.cameraMime=mime;job.voiceMime="audio/wav";job.startSeconds=0;

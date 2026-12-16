@@ -18,7 +18,7 @@ import java.io.IOException;
 @RequestMapping("/api/v2/game")
 public class GameNeuroController {
     private final GameNeuroService service;
-    public record OrderRequest(String id,String preset,String targetUid){}
+    public record OrderRequest(String id,String preset,String targetUid,String scenario){}
     @GetMapping("/{roomId}/neuro")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public Map<String,Object> panel(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId){
@@ -33,7 +33,7 @@ public class GameNeuroController {
     @PostMapping("/{roomId}/neuro/orders")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public Map<String,Object> order(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@RequestBody OrderRequest req){
-        return service.order(user,roomId,req.id(),req.preset(),req.targetUid());
+        return service.order(user,roomId,req.id(),req.preset(),req.targetUid(),req.scenario());
     }
     @PostMapping("/{roomId}/neuro/orders/{id}/apply")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
@@ -60,3 +60,4 @@ public class GameNeuroController {
     private ResponseEntity<byte[]> video(byte[] data){return ResponseEntity.ok().cacheControl(CacheControl.noStore())
         .contentType(MediaType.valueOf("video/mp4")).body(data);}
 }
+

@@ -17,6 +17,7 @@ import ru.hothat.game.domain.weapon.SabotageEngine;
 import ru.hothat.game.store.MatchSession;
 import ru.hothat.game.store.MatchStore;
 import ru.hothat.testbot.usecase.NeuroGamePreset;
+import ru.hothat.testbot.usecase.NeuroGameCustomScene;
 import ru.hothat.testbot.usecase.NeuroReplacementPilotService;
 
 import java.time.Clock;
@@ -49,12 +50,12 @@ public class GameNeuroService {
             throw ApiException.of("WEAPON_NOT_ELIGIBLE",403);
     }
     private record Order(String id,String room,int game,String requester,String target,String targetName,
-                         String preset,String reference,String mime,String state,long created,long updated,
+                         String preset,String scenario,String reference,String mime,String state,long created,long updated,
                          Long applied,String appliedEvent,Long played){}
     private List<Order> query(String clause,Object... args){
         return db.query("SELECT * FROM neuro_game_order "+clause,(rs,n)->new Order(
             rs.getString("id"),rs.getString("room_id"),rs.getInt("game_number"),rs.getString("requester_uid"),
-            rs.getString("target_uid"),rs.getString("target_name"),rs.getString("preset"),
+            rs.getString("target_uid"),rs.getString("target_name"),rs.getString("preset"),rs.getString("scenario"),
             rs.getString("reference_key"),rs.getString("reference_mime"),rs.getString("state"),
             rs.getTimestamp("created_at").getTime(),rs.getTimestamp("updated_at").getTime(),
             rs.getTimestamp("applied_at")==null?null:rs.getTimestamp("applied_at").getTime(),
@@ -77,7 +78,7 @@ public class GameNeuroService {
         var out=new LinkedHashMap<String,Object>();
         out.put("id",o.id());out.put("roomId",o.room());out.put("gameNumber",o.game());
         out.put("requesterUid",o.requester());out.put("targetUid",o.target());out.put("targetName",o.targetName());
-        out.put("preset",o.preset());out.put("title",NeuroGamePreset.of(o.preset()).title());
+        out.put("preset",o.preset());out.put("scenario",o.scenario());out.put("title",NeuroGamePreset.of(o.preset()).title());
         out.put("status",o.played()!=null?"applied":o.applied()!=null?"applying":o.state());out.put("createdAtMs",o.created());
         out.put("appliedAtMs",o.played());
         boolean same=s!=null && Objects.equals(s.getRoomId(),o.room()) && s.getGameNumber()==o.game() && s.getPhase().live();
@@ -108,8 +109,8 @@ public class GameNeuroService {
         boolean canOrder=s.getPhase()==MatchPhase.ACTIVE&&!s.isPaused()&&!s.activeRoster().contains(user.uid());
         List<Map<String,Object>> jobs=query("WHERE room_id=? AND game_number=? AND requester_uid=? ORDER BY created_at DESC",
             room,s.getGameNumber(),user.uid()).stream().map(o->view(o,s,user.uid())).toList();
-        List<Map<String,String>> presets=Arrays.stream(NeuroGamePreset.values())
-            .map(p->Map.of("id",p.id(),"title",p.title(),"words",p.words())).toList();
+        List<Map<String,Object>> presets=Arrays.stream(NeuroGamePreset.values())
+            .map(p->Map.<String,Object>of("id",p.id(),"title",p.title(),"words",p.words(),"maxChars",p==NeuroGamePreset.CUSTOM?NeuroGameCustomScene.MAX_CHARS:0)).toList();
         return Map.of("enabled",available(),"ammo",session.player(user.uid()).ammo("replacement"),
             "busy",participantBusy(user.uid()),"canOrder",canOrder,"targets",targets,"jobs",jobs,
             "presets",presets,"hasReference",hasReference(s,user.uid()),
@@ -134,8 +135,11 @@ public class GameNeuroService {
     }
 
     @Transactional
-    public Map<String,Object> order(HotHatUser user,String room,String rawId,String preset,String target){
-        requireAvailable();String id=validId(rawId);NeuroGamePreset.of(preset);
+    public Map<String,Object> order(HotHatUser user,String room,String rawId,String preset,String target,String rawScenario){
+        requireAvailable();String id=validId(rawId);NeuroGamePreset choice=NeuroGamePreset.of(preset);
+        ru.hothat.testbot.usecase.NeuroScenePlan plan;
+        try{plan=choice.scene(rawScenario);}catch(ResponseStatusException e){throw ApiException.of(e.getReason(),400);}
+        String scenario=choice==NeuroGamePreset.CUSTOM?plan.assignment():null;
         if(user.guest())throw ApiException.of("NEURO_GAME_ACCOUNT_REQUIRED",403);
         MatchSession session=matches.open(room);MatchState s=session.state();requirePlayer(s,user.uid());
         // Match lock serializes gameplay; advisory lock serializes the global
@@ -145,7 +149,7 @@ public class GameNeuroService {
         if(!prior.isEmpty()){
             Order o=prior.get(0);
             if(!o.requester().equals(user.uid())||!o.room().equals(room)||o.game()!=s.getGameNumber()
-                ||!o.preset().equals(preset)||!o.target().equals(target))throw ApiException.of("NEURO_GAME_ID_INVALID",409);
+                ||!o.preset().equals(preset)||!Objects.equals(o.scenario(),scenario)||!o.target().equals(target))throw ApiException.of("NEURO_GAME_ID_INVALID",409);
             return view(o,s,user.uid());
         }
         if(s.getPhase()!=MatchPhase.ACTIVE||s.isPaused()||s.activeRoster().contains(user.uid())
@@ -159,8 +163,8 @@ public class GameNeuroService {
         List<Map<String,Object>> refs=db.queryForList("SELECT object_key,content_type FROM neuro_game_reference WHERE room_id=? AND game_number=? AND player_uid=?",
                 room,s.getGameNumber(),target);
         if(refs.isEmpty())throw ApiException.of("NEURO_GAME_TARGET_CONSENT_REQUIRED",409);
-        db.update("INSERT INTO neuro_game_order(id,room_id,game_number,requester_uid,target_uid,target_name,preset,reference_key,reference_mime,state) VALUES (?,?,?,?,?,?,?,?,?,'queued')",
-            id,room,s.getGameNumber(),user.uid(),target,s.nameOf(target),preset,refs.get(0).get("object_key"),refs.get(0).get("content_type"));
+        db.update("INSERT INTO neuro_game_order(id,room_id,game_number,requester_uid,target_uid,target_name,preset,scenario,reference_key,reference_mime,state) VALUES (?,?,?,?,?,?,?,?,?,?,'queued')",
+            id,room,s.getGameNumber(),user.uid(),target,s.nameOf(target),preset,scenario,refs.get(0).get("object_key"),refs.get(0).get("content_type"));
         player.spend("replacement",1);session.commit();
         return view(owned(user.uid(),id),s,user.uid());
     }
@@ -186,7 +190,7 @@ public class GameNeuroService {
             if(db.update("UPDATE neuro_game_order SET state='starting',updated_at=now() WHERE id=? AND state='queued'",o.id())!=1)continue;
             try{
                 byte[] reference=storage.get(o.reference());
-                pilot.startGamePhotoNative(o.requester(),o.id(),o.preset(),reference,o.mime());
+                pilot.startGamePhotoNative(o.requester(),o.id(),o.preset(),o.scenario(),reference,o.mime());
                 db.update("UPDATE neuro_game_order SET state='processing',updated_at=now() WHERE id=? AND state='starting'",o.id());
             }catch(Exception ex){
                 // If a pilot job was persisted, reconcile it rather than
@@ -250,3 +254,4 @@ public class GameNeuroService {
             .map(o->view(o,null,user.uid())).toList();
     }
 }
+

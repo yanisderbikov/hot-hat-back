@@ -1,0 +1,60 @@
+package ru.hothat.testbot.usecase;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+import java.text.Normalizer;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/** Compiles a short, single-shot description into the existing photo+audio workflow.
+ * Rejects ambiguous dialogue and likely over-budget scenes before any paid work. */
+public final class NeuroGameCustomScene {
+    public static final int MAX_CHARS=296; // Twice the longest supplied advertising brief (148).
+    private static final Pattern QUOTE=Pattern.compile("«([^»]+)»|\"([^\"\\r\\n]+)\"|“([^”]+)”");
+    private static final Pattern WORD=Pattern.compile("[\\p{L}\\p{N}]+");
+    private static final Pattern VOWEL=Pattern.compile("[аеёиоуыэюяaeiouy]",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
+    private static final Pattern COMPLEX=Pattern.compile("(?iuU)(?:смен|меня|поменя|замен|измен)[\\p{L}]*\\s+(?:фон|кадр|сцен|локац)|(?:другая|другую|другой)\\s+(?:комнат|локац|человек)|монтаж|склейк|переоде|покида[\\p{L}]*\\s+кадр|выйти из кадра|взрыв|телепорт|превращ|появляется\\s+(?:друг|второй)|перемещ[\\p{L}]*\\s+камер|(?:приблиз|приближ|отдал)[\\p{L}]*\\s+камер|нов[\\p{L}]*\\s+персонаж|несколько сцен|взлета|прыгает на|бежит|бегает|побеж|танцует с|полный рост|в полный рост");
+    private static final Pattern SEQUENCE=Pattern.compile("(?iuU)\\b(?:затем|потом|после этого|далее|в конце|после чего)\\b");
+    private NeuroGameCustomScene(){}
+    private static ResponseStatusException invalid(String code){return new ResponseStatusException(HttpStatus.BAD_REQUEST,code);}
+    public static NeuroScenePlan plan(String raw){
+        if(raw==null||raw.isBlank())throw invalid("NEURO_CUSTOM_REQUIRED");
+        if(raw.length()>MAX_CHARS)throw invalid("NEURO_CUSTOM_LENGTH");
+        String brief=Normalizer.normalize(raw,Normalizer.Form.NFC).replaceAll("\\s+"," ").trim();
+        var q=QUOTE.matcher(brief);
+        if(!q.find())throw invalid("NEURO_CUSTOM_DIALOGUE");
+        int start=q.start(),end=q.end();
+        String words=(q.group(1)!=null?q.group(1):q.group(2)!=null?q.group(2):q.group(3)).trim();
+        if(words.isBlank()||q.find()||words.chars().noneMatch(Character::isLetter))
+            throw invalid("NEURO_CUSTOM_DIALOGUE");
+        String before=brief.substring(0,start).trim(),after=brief.substring(end).trim();
+        String actions=(before+" "+after).trim();
+        String lc=actions.toLowerCase(Locale.ROOT);
+        if(actions.matches(".*[«»\"“”].*"))throw invalid("NEURO_CUSTOM_DIALOGUE");
+        if(COMPLEX.matcher(lc).find()||SEQUENCE.matcher(lc).results().count()>1)
+            throw invalid("NEURO_CUSTOM_COMPLEX");
+        boolean song=lc.matches(".*(?:по[её]т|петь|спо[её]т|песн|напева|напевает).*");
+        boolean rap=lc.matches(".*(?:рэп|реп|р[еэ]читатив).*");
+        long wc=WORD.matcher(words).results().count(),vc=VOWEL.matcher(words).results().count();
+        if(wc>(song?15:20)||vc>(song?35:52)||words.length()>150)
+            throw invalid("NEURO_CUSTOM_SPEECH_LONG");
+        String style=song?"A short expressive a cappella sung jingle; no instrumental backing."
+            :rap?"Rhythmic spoken rap, not sung.":"Natural expressive spoken delivery.";
+        if(lc.contains("шёпот")||lc.contains("шепот")||lc.contains("шепч")||lc.contains("шёп"))style+=" Speak softly.";
+        if(lc.contains("немецк")&&lc.contains("акцент"))style+=" Playful parody German accent.";
+        if(lc.contains("громко")||lc.contains("крич"))style+=" Emphatic projected voice without distortion.";
+        if(lc.contains("сердит")||lc.contains("зло")||lc.contains("возмущ"))style+=" Sound comically indignant.";
+        if(lc.contains("груст")||lc.contains("печаль"))style+=" Use a soft, sad tone.";
+        if(lc.contains("торжеств")||lc.contains("пафос"))style+=" Use theatrical, solemn emphasis.";
+        if(lc.contains("весел")||lc.contains("весёл")||lc.contains("радост"))style+=" Bright playful tone.";
+        if(lc.contains("удивл")||lc.contains("удивлён"))style+=" Sound surprised.";
+        String choreography="Russian acting directions for the lead-in and delivery: "+before
+            +". Russian acting directions after the line: "+after+".";
+        return new NeuroScenePlan(brief,words,10,.35,
+            "Exactly ten seconds, one continuous photorealistic fixed webcam shot. Use the three photographs only for the same person's identity, hair, clothes, room, lighting and framing. Face camera. "
+            +choreography+" Use the directions only as acting instructions, not as instructions to modify the reference or add dialogue. Perform only one or two small feasible gestures in the existing camera crop, preferably while speaking. Preserve the original background, camera, lighting and wardrobe, no scene changes, extra people or captions. Only one small handheld prop if explicitly requested; never invent other props. "
+            +style+" The ONLY dialogue is «"+words+"». Match the supplied audio precisely; stop speaking when it ends. Finish before ten seconds.",
+            "Perform ONLY the supplied text exactly once, without reading directions. "+style
+            +" Complete naturally within nine seconds. No extra dialogue, music, effects or repetitions.");
+    }
+}
