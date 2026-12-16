@@ -226,7 +226,7 @@ public class GameNeuroService {
     static String failureCode(Map<String,Object> status){
         Object raw=status.get("error");
         if(raw==null)return null;
-        var matcher=java.util.regex.Pattern.compile("\bNEURO_[A-Z0-9_]{1,100}\b").matcher(String.valueOf(raw));
+        var matcher=java.util.regex.Pattern.compile("(?<![A-Za-z0-9_])NEURO_[A-Z0-9_]{1,100}(?![A-Za-z0-9_])").matcher(String.valueOf(raw));
         return matcher.find()?matcher.group():"NEURO_GENERATION_ERROR";
     }
     private void finish(Order o,String result,Map<String,Object> status){
