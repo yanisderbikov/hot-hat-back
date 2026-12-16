@@ -283,8 +283,11 @@ public class GameNeuroService {
     }
     private void finish(Order o,String result,Map<String,Object> status){
         Timestamp finished=terminalTime(status,result,clock.millis(),o.created());
-        int updated=db.update("UPDATE neuro_game_order SET state=?,generation_finished_at=?,failure_code=?,updated_at=now() WHERE id=? AND state=?",
-            result,finished,failureCode(status),o.id(),o.state());
+        // A capture timeout may never overwrite a successfully queued order.
+        // The worker may still hold the pre-claim queued snapshot after advancing it to starting.
+        String finishable="capturing".equals(o.state())?"state='capturing'":"state IN ('starting','processing')";
+        int updated=db.update("UPDATE neuro_game_order SET state=?,generation_finished_at=?,failure_code=?,updated_at=now() WHERE id=? AND "+finishable,
+            result,finished,failureCode(status),o.id());
         if(updated==1&&o.testOrder()){
             Order saved=owned(o.requester(),o.id());
             log.info("NEURO_GAME_TEST_REPORT room={} game={} order={} preset={} status={} createdAtMs={} startedAtMs={} finishedAtMs={} generationMs={} captureWaitMs={} captureMs={} queueMs={} processingMs={} failureCode={} timeline={}",
