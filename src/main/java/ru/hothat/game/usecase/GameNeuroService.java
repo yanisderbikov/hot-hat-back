@@ -61,7 +61,7 @@ public class GameNeuroService {
     private record Order(String id,String room,int game,String requester,String target,String targetName,
                          String preset,String scenario,String reference,String mime,String state,long created,long updated,
                          boolean testOrder,Long started,Long finished,Long observedElapsed,
-                         Long applied,String appliedEvent,Long played){}
+                         Long applied,String appliedEvent,Long played,String captureTurn,Long captureDeadline,Long captureStarted,Long captureFinished,String failure){}
     private static Long millis(Timestamp time){return time==null?null:time.getTime();}
     private List<Order> query(String clause,Object... args){
         return db.query("SELECT * FROM neuro_game_order "+clause,(rs,n)->new Order(
@@ -71,20 +71,75 @@ public class GameNeuroService {
             rs.getTimestamp("created_at").getTime(),rs.getTimestamp("updated_at").getTime(),
             rs.getBoolean("test_order"),millis(rs.getTimestamp("generation_started_at")),millis(rs.getTimestamp("generation_finished_at")),rs.getObject("client_generation_elapsed_ms",Long.class),
             rs.getTimestamp("applied_at")==null?null:rs.getTimestamp("applied_at").getTime(),
-            rs.getString("applied_event_id"),rs.getTimestamp("played_at")==null?null:rs.getTimestamp("played_at").getTime()),args);
+            rs.getString("applied_event_id"),rs.getTimestamp("played_at")==null?null:rs.getTimestamp("played_at").getTime(),
+            rs.getString("capture_turn_id"),millis(rs.getTimestamp("capture_deadline_at")),
+            millis(rs.getTimestamp("capture_started_at")),millis(rs.getTimestamp("capture_finished_at")),rs.getString("failure_code")),args);
     }
     private Order owned(String uid,String id){
         return query("WHERE id=? AND requester_uid=?",validId(id),uid).stream().findFirst()
             .orElseThrow(()->ApiException.of("NEURO_GAME_NOT_FOUND",404));
     }
-    private boolean hasReference(MatchState s,String uid){
-        return Boolean.TRUE.equals(db.queryForObject(
-            "SELECT EXISTS(SELECT 1 FROM neuro_game_reference WHERE room_id=? AND game_number=? AND player_uid=?)",
+    private boolean busy(Order o){return List.of("capturing","queued","starting","processing").contains(o.state());}
+    private boolean participantBusy(String uid){
+        return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM neuro_game_order WHERE requester_uid=? AND state IN ('capturing','queued','starting','processing'))",Boolean.class,uid));
+    }
+    private boolean hasConsent(MatchState s,String uid){
+        return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM neuro_game_consent WHERE room_id=? AND game_number=? AND player_uid=?)",
             Boolean.class,s.getRoomId(),s.getGameNumber(),uid));
     }
-    private boolean busy(Order o){return List.of("queued","starting","processing").contains(o.state());}
-    private boolean participantBusy(String uid){
-        return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM neuro_game_order WHERE requester_uid=? AND state IN ('queued','starting','processing'))",Boolean.class,uid));
+    static boolean captureTargetAllowed(MatchState s,String requester,String target){
+        return s.neuroAllowed()&&s.getPhase()==MatchPhase.ACTIVE&&!s.isPaused()
+            &&s.isPlayer(requester)&&s.isPlayer(target)&&!s.isTestBot(requester)&&!s.isTestBot(target)
+            &&s.activeRoster().contains(target)&&!s.activeRoster().contains(requester);
+    }
+    private static boolean sameCaptureTurn(MatchState s,Order o,long now){
+        return captureTargetAllowed(s,o.requester(),o.target())&&s.getGameNumber()==o.game()
+            &&Objects.equals(s.getTurnId(),o.captureTurn())&&o.captureDeadline()!=null&&now<o.captureDeadline();
+    }
+    private Order targetCapture(String uid,String room,String id){
+        return query("WHERE id=? AND room_id=? AND target_uid=? AND capture_turn_id IS NOT NULL",
+            validId(id),room,uid).stream().findFirst().orElseThrow(()->ApiException.of("NEURO_GAME_NOT_FOUND",404));
+    }
+    @Transactional
+    public void consent(HotHatUser user,String room){
+        MatchState s=matches.read(room);requirePlayer(s,user.uid());requireAvailable(s);
+        if(user.guest())throw ApiException.of("NEURO_GAME_CONSENT_REQUIRED",403);
+        db.update("INSERT INTO neuro_game_consent(room_id,game_number,player_uid) VALUES (?,?,?) ON CONFLICT DO NOTHING",
+            room,s.getGameNumber(),user.uid());
+    }
+    /** Only the selected target may claim this single capture, never another camera. */
+    @Transactional
+    public boolean captureStart(HotHatUser user,String room,String id){
+        MatchState s=matches.read(room);requirePlayer(s,user.uid());requireAvailable(s);
+        Order o=targetCapture(user.uid(),room,id);
+        if(!"capturing".equals(o.state())||!hasConsent(s,user.uid())||!sameCaptureTurn(s,o,clock.millis())
+            ||TurnRules.remainingMs(s,clock.millis())<13000)return false;
+        int changed=db.update("UPDATE neuro_game_order SET capture_started_at=now(),updated_at=now() WHERE id=? AND state='capturing' AND capture_started_at IS NULL AND capture_deadline_at>now()",o.id());
+        if(changed==1&&o.testOrder())log.info("NEURO_GAME_TEST_CAPTURE_STARTED room={} game={} order={}",room,o.game(),o.id());
+        return changed==1;
+    }
+    public void captureUpload(HotHatUser user,String room,String id,MultipartFile file)throws IOException{
+        MatchState s=matches.read(room);requirePlayer(s,user.uid());requireAvailable(s);
+        Order o=targetCapture(user.uid(),room,id);
+        if(!"capturing".equals(o.state())||o.captureStarted()==null||!hasConsent(s,user.uid())||!sameCaptureTurn(s,o,clock.millis()))
+            throw ApiException.of("NEURO_GAME_CAPTURE_EXPIRED",409);
+        String mime=Objects.toString(file.getContentType(),"").split(";")[0];
+        if(file.isEmpty()||file.getSize()>16*1024*1024||!Set.of("video/mp4","video/webm").contains(mime))
+            throw ApiException.of("NEURO_GAME_REFERENCE_INVALID",400);
+        String key="neuro-game/references/"+UUID.randomUUID()+(mime.equals("video/mp4")?".mp4":".webm");
+        storage.put(key,file.getBytes(),mime);
+        if(!sameCaptureTurn(matches.read(room),o,clock.millis())){
+            storage.delete(key);throw ApiException.of("NEURO_GAME_CAPTURE_EXPIRED",409);
+        }
+        // Conditional transition ensures a late/duplicate upload never starts a job.
+        int changed=db.update("UPDATE neuro_game_order SET reference_key=?,reference_mime=?,capture_finished_at=now(),state='queued',updated_at=now() WHERE id=? AND state='capturing' AND capture_started_at IS NOT NULL AND capture_deadline_at>now()",
+            key,mime,o.id());
+        if(changed!=1){storage.delete(key);throw ApiException.of("NEURO_GAME_CAPTURE_EXPIRED",409);}
+        if(o.testOrder())log.info("NEURO_GAME_TEST_CAPTURE_READY room={} game={} order={} captureElapsedMs={}",room,o.game(),o.id(),Math.max(0,clock.millis()-o.captureStarted()));
+    }
+    public void captureAbort(HotHatUser user,String room,String id){
+        Order o=targetCapture(user.uid(),room,id);
+        if("capturing".equals(o.state()))finish(o,"failed",Map.of("error","NEURO_GAME_CAPTURE_ABORTED"));
     }
     private Map<String,Object> view(Order o,MatchState s,String uid){
         var out=new LinkedHashMap<String,Object>();
@@ -101,23 +156,27 @@ public class GameNeuroService {
         Long finished=o.finished()!=null?o.finished():busy(o)?null:o.updated();
         out.put("generationFinishedAtMs",finished);
         out.put("generationElapsedMs",Math.max(0,(finished==null?clock.millis():finished)-o.created()));
-        out.put("queueElapsedMs",o.started()==null?null:Math.max(0,o.started()-o.created()));
+        out.put("captureStartedAtMs",o.captureStarted());
+        out.put("captureFinishedAtMs",o.captureFinished());
+        out.put("captureWaitingMs",o.captureStarted()==null?null:Math.max(0,o.captureStarted()-o.created()));
+        out.put("captureElapsedMs",o.captureStarted()==null||o.captureFinished()==null?null:Math.max(0,o.captureFinished()-o.captureStarted()));
+        out.put("queueElapsedMs",o.started()==null?null:Math.max(0,o.started()-(o.captureFinished()==null?o.created():o.captureFinished())));
         out.put("processingElapsedMs",o.started()==null?null:Math.max(0,(finished==null?clock.millis():finished)-o.started()));
         // Durable stage times are already recorded by the photo/audio pipeline.
         // Return only its owner-authorized timeline, no provider URLs or raw request bodies.
         Map<String,Object> pilotStatus=Map.of();
-        if(!"queued".equals(o.state())){
+        if(!Set.of("capturing","queued").contains(o.state()) && o.started()!=null){
             try{pilotStatus=pilot.statusByJob(o.requester(),o.id());}
             catch(ResponseStatusException ignored){}
         }
         out.put("timeline",pilotStatus.getOrDefault("timeline",List.of()));
-        out.put("failureCode",failureCode(pilotStatus));
+        out.put("failureCode",o.failure()!=null?o.failure():failureCode(pilotStatus));
         boolean same=s!=null && Objects.equals(s.getRoomId(),o.room()) && s.getGameNumber()==o.game() && s.getPhase().live();
         out.put("expired",!same && o.applied()==null);
         out.put("canApply",same && "ready".equals(o.state()) && o.applied()==null
             && SabotageEngine.canApplyNeuro(s,uid,o.target(),clock.millis()));
         if(busy(o)){
-            String stage="Подготовка в очереди";
+            String stage="capturing".equals(o.state())?(o.captureStarted()==null?"Ожидание выбранного игрока":"Захват лица и голоса выбранного игрока"):"Подготовка в очереди";
             Object x=pilotStatus.get("stage");if(x!=null)stage=String.valueOf(x);
             out.put("stage",stage);
             out.put("etaSeconds",Math.max(0,estimateSeconds-(clock.millis()-o.created())/1000));
@@ -132,7 +191,7 @@ public class GameNeuroService {
         List<Map<String,Object>> targets=new ArrayList<>();
         for(String uid:s.activeRoster()){
             if(s.isTestBot(uid)||uid.equals(user.uid()))continue;
-            targets.add(Map.of("uid",uid,"name",s.nameOf(uid),"available",hasReference(s,uid)));
+            targets.add(Map.of("uid",uid,"name",s.nameOf(uid),"available",hasConsent(s,uid)));
         }
         boolean canOrder=s.getPhase()==MatchPhase.ACTIVE&&!s.isPaused()&&!s.activeRoster().contains(user.uid());
         List<Map<String,Object>> jobs=query("WHERE room_id=? AND game_number=? AND requester_uid=? ORDER BY created_at DESC",
@@ -144,26 +203,20 @@ public class GameNeuroService {
         panel.put("unlimited",s.neuroTestRoom());panel.put("paidTest",s.neuroTestRoom());
         panel.put("busy",participantBusy(user.uid()));panel.put("canOrder",canOrder);
         panel.put("targets",targets);panel.put("jobs",jobs);panel.put("presets",presets);
-        panel.put("hasReference",hasReference(s,user.uid()));
+        panel.put("hasReference",false);
+        panel.put("onDemandCapture",true);
+        panel.put("hasConsent",hasConsent(s,user.uid()));
+        panel.put("captureRequests",query("WHERE room_id=? AND game_number=? AND target_uid=? AND state='capturing' AND capture_started_at IS NULL AND capture_deadline_at>now() ORDER BY created_at",
+            room,s.getGameNumber(),user.uid()).stream().filter(o->sameCaptureTurn(s,o,clock.millis()))
+            .map(o->Map.of("id",o.id(),"turnId",o.captureTurn())).toList());
         panel.put("remainingMs",TurnRules.remainingMs(s,clock.millis()));
         panel.put("active",s.getPhase()==MatchPhase.ACTIVE);panel.put("serverNowMs",clock.millis());
         return panel;
     }
 
-    /** A player grants consent and enrolls ONLY their own camera + microphone. */
+    /** Old clients cannot collect a sample without an opponent order. */
     public void enroll(HotHatUser user,String room,boolean consent,MultipartFile file) throws IOException {
-        if(user.guest())throw ApiException.of("NEURO_GAME_ACCOUNT_REQUIRED",403);
-        MatchState s=matches.read(room);requirePlayer(s,user.uid());requireAvailable(s);
-        if(!consent)throw ApiException.of("NEURO_GAME_CONSENT_REQUIRED",400);
-        String mime=Objects.toString(file.getContentType(),"").split(";")[0];
-        if(file.isEmpty()||file.getSize()>16*1024*1024||!Set.of("video/mp4","video/webm").contains(mime))
-            throw ApiException.of("NEURO_GAME_REFERENCE_INVALID",400);
-        if(hasReference(s,user.uid()))return;
-        String key="neuro-game/references/"+UUID.randomUUID()+(mime.equals("video/mp4")?".mp4":".webm");
-        storage.put(key,file.getBytes(),mime);
-        int inserted=db.update("INSERT INTO neuro_game_reference(room_id,game_number,player_uid,object_key,content_type) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING",
-            room,s.getGameNumber(),user.uid(),key,mime);
-        if(inserted==0)storage.delete(key);
+        throw ApiException.of("NEURO_GAME_CAPTURE_REQUEST_REQUIRED",409);
     }
 
     @Transactional
@@ -185,8 +238,7 @@ public class GameNeuroService {
                 ||!o.preset().equals(preset)||!Objects.equals(o.scenario(),scenario)||!o.target().equals(target))throw ApiException.of("NEURO_GAME_ID_INVALID",409);
             return view(o,s,user.uid());
         }
-        if(s.getPhase()!=MatchPhase.ACTIVE||s.isPaused()||s.activeRoster().contains(user.uid())
-            ||target==null||!s.activeRoster().contains(target)||s.isTestBot(target))
+        if(!captureTargetAllowed(s,user.uid(),target))
             throw ApiException.of("NEURO_GAME_TARGET_INVALID",409);
         MatchPlayer player=session.player(user.uid());
         if(!testOrder && player.ammo("replacement")<=0)throw ApiException.of("NO_AMMO",409);
@@ -195,16 +247,16 @@ public class GameNeuroService {
             Integer count=db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE NOT test_order AND created_at >= now()-interval '24 hours'",Integer.class);
             if(count!=null && count>=maxOrdersPerDay)throw ApiException.of("NEURO_GAME_BUDGET_LIMIT",409);
         }
-        List<Map<String,Object>> refs=db.queryForList("SELECT object_key,content_type FROM neuro_game_reference WHERE room_id=? AND game_number=? AND player_uid=?",
-                room,s.getGameNumber(),target);
-        if(refs.isEmpty())throw ApiException.of("NEURO_GAME_TARGET_CONSENT_REQUIRED",409);
-        db.update("INSERT INTO neuro_game_order(id,room_id,game_number,requester_uid,target_uid,target_name,preset,scenario,reference_key,reference_mime,state,test_order) VALUES (?,?,?,?,?,?,?,?,?,?,'queued',?)",
-            id,room,s.getGameNumber(),user.uid(),target,s.nameOf(target),preset,scenario,refs.get(0).get("object_key"),refs.get(0).get("content_type"),testOrder);
+        if(!hasConsent(s,target))throw ApiException.of("NEURO_GAME_TARGET_CONSENT_REQUIRED",409);
+        long remaining=TurnRules.remainingMs(s,clock.millis());
+        if(remaining<18000||s.getTurnId()==null)throw ApiException.of("NEURO_GAME_CAPTURE_TIME_REQUIRED",409);
+        Timestamp deadline=new Timestamp(clock.millis()+Math.min(remaining,35000L));
+        db.update("INSERT INTO neuro_game_order(id,room_id,game_number,requester_uid,target_uid,target_name,preset,scenario,state,test_order,capture_turn_id,capture_deadline_at) VALUES (?,?,?,?,?,?,?,?,'capturing',?,?,?)",
+            id,room,s.getGameNumber(),user.uid(),target,s.nameOf(target),preset,scenario,testOrder,s.getTurnId(),deadline);
         if(!testOrder)player.spend("replacement",1);
         session.commit();
         Order accepted=owned(user.uid(),id);
-        if(testOrder)log.info("NEURO_GAME_TEST_ORDER room={} game={} order={} preset={} createdAtMs={}",
-            room,accepted.game(),accepted.id(),accepted.preset(),accepted.created());
+        if(testOrder)log.info("NEURO_GAME_TEST_ORDER room={} game={} order={} preset={} createdAtMs={}",room,accepted.game(),accepted.id(),accepted.preset(),accepted.created());
         return view(accepted,s,user.uid());
     }
 
@@ -231,14 +283,16 @@ public class GameNeuroService {
     }
     private void finish(Order o,String result,Map<String,Object> status){
         Timestamp finished=terminalTime(status,result,clock.millis(),o.created());
-        int updated=db.update("UPDATE neuro_game_order SET state=?,generation_finished_at=?,updated_at=now() WHERE id=? AND state IN ('starting','processing')",
-            result,finished,o.id());
+        int updated=db.update("UPDATE neuro_game_order SET state=?,generation_finished_at=?,failure_code=?,updated_at=now() WHERE id=? AND state=?",
+            result,finished,failureCode(status),o.id(),o.state());
         if(updated==1&&o.testOrder()){
             Order saved=owned(o.requester(),o.id());
-            log.info("NEURO_GAME_TEST_REPORT room={} game={} order={} preset={} status={} createdAtMs={} startedAtMs={} finishedAtMs={} generationMs={} queueMs={} processingMs={} failureCode={} timeline={}",
+            log.info("NEURO_GAME_TEST_REPORT room={} game={} order={} preset={} status={} createdAtMs={} startedAtMs={} finishedAtMs={} generationMs={} captureWaitMs={} captureMs={} queueMs={} processingMs={} failureCode={} timeline={}",
                 saved.room(),saved.game(),saved.id(),saved.preset(),result,saved.created(),saved.started(),finished.getTime(),
                 Math.max(0,finished.getTime()-saved.created()),
-                saved.started()==null?null:Math.max(0,saved.started()-saved.created()),
+                saved.captureStarted()==null?null:Math.max(0,saved.captureStarted()-saved.created()),
+                saved.captureStarted()==null||saved.captureFinished()==null?null:Math.max(0,saved.captureFinished()-saved.captureStarted()),
+                saved.started()==null?null:Math.max(0,saved.started()-(saved.captureFinished()==null?saved.created():saved.captureFinished())),
                 saved.started()==null?null:Math.max(0,finished.getTime()-saved.started()),failureCode(status),
                 status.getOrDefault("timeline",List.of()));
         }
@@ -263,6 +317,8 @@ public class GameNeuroService {
     @Scheduled(fixedDelay=5000)
     public void work(){
         db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL WHERE applied_at < now()-interval '17 seconds' AND played_at IS NULL");
+        for(Order o:query("WHERE state='capturing' AND capture_deadline_at<=now() ORDER BY created_at LIMIT 100"))
+            finish(o,"failed",Map.of("error","NEURO_GAME_CAPTURE_TIMEOUT"));
         for(Order o:query("WHERE state IN ('starting','processing') ORDER BY created_at LIMIT 100")){
             try{
                 Map<String,Object> status=pilot.statusByJob(o.requester(),o.id());
@@ -355,7 +411,7 @@ public class GameNeuroService {
             throw ApiException.of("NEURO_TEST_REPORT_UNAVAILABLE",403);
         List<String> keys=List.of("id","gameNumber","requesterUid","targetUid","targetName","preset","status",
             "createdAtMs","generationStartedAtMs","generationFinishedAtMs","generationElapsedMs",
-            "queueElapsedMs","processingElapsedMs","clientGenerationElapsedMs","applicationRequestedAtMs","appliedAtMs","deliveryElapsedMs","failureCode","timeline");
+            "captureStartedAtMs","captureFinishedAtMs","captureWaitingMs","captureElapsedMs","queueElapsedMs","processingElapsedMs","clientGenerationElapsedMs","applicationRequestedAtMs","appliedAtMs","deliveryElapsedMs","failureCode","timeline");
         return query("WHERE room_id=? AND game_number=? AND test_order ORDER BY created_at",room,game)
             .stream().map(o->{
                 Map<String,Object> source=view(o,null,o.requester());
@@ -371,5 +427,6 @@ public class GameNeuroService {
             .map(o->view(o,null,user.uid())).toList();
     }
 }
+
 
 

@@ -30,6 +30,27 @@ public class GameNeuroController {
         @RequestParam boolean consent,@RequestPart MultipartFile video) throws IOException {
         service.enroll(user,roomId,consent,video); return ResponseEntity.noContent().build();
     }
+    @PostMapping("/{roomId}/neuro/consent")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public ResponseEntity<Void> consent(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId){
+        service.consent(user,roomId);return ResponseEntity.noContent().build();
+    }
+    @PostMapping("/{roomId}/neuro/orders/{id}/capture-start")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public Map<String,Boolean> captureStart(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id){
+        return Map.of("accepted",service.captureStart(user,roomId,id));
+    }
+    @PostMapping(value="/{roomId}/neuro/orders/{id}/capture",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public ResponseEntity<Void> captureUpload(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id,
+        @RequestPart MultipartFile video)throws IOException{
+        service.captureUpload(user,roomId,id,video);return ResponseEntity.noContent().build();
+    }
+    @PostMapping("/{roomId}/neuro/orders/{id}/capture-abort")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public ResponseEntity<Void> captureAbort(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id){
+        service.captureAbort(user,roomId,id);return ResponseEntity.noContent().build();
+    }
     @PostMapping("/{roomId}/neuro/orders")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public Map<String,Object> order(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@RequestBody OrderRequest req){
