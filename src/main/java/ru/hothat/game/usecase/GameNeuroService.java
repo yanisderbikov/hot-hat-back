@@ -40,13 +40,15 @@ public class GameNeuroService {
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
-    @Value("${NEURO_GAME_ENABLED:false}") private boolean enabled;
+    @Value("${NEURO_GAME_ENABLED:true}") private boolean enabled;
     @Value("${NEURO_GAME_MAX_ORDERS_PER_DAY:0}") private int maxOrdersPerDay;
     // Explicitly requested, manual-only mixed bot rehearsal; regular matches retain their gate.
     @Value("${NEURO_GAME_MIXED_TEST_ENABLED:true}") private boolean mixedTestEnabled;
     @Value("${NEURO_GAME_ESTIMATED_SECONDS:180}") private int estimateSeconds;
 
-    private boolean normalEnabled(){return enabled && maxOrdersPerDay>0;}
+    // A positive optional site-wide cap is additional to normal arsenal charges.
+    // Zero is no extra daily cap, not an implicit off switch.
+    private boolean normalEnabled(){return enabled;}
     private boolean available(MatchState s){
         return pilot.gamePhotoReady() && (s.neuroTestRoom()?mixedTestEnabled:normalEnabled());
     }
@@ -55,8 +57,10 @@ public class GameNeuroService {
         try {return UUID.fromString(id).toString();} catch(Exception e){throw ApiException.of("NEURO_GAME_ID_INVALID",400);}
     }
     private static void requirePlayer(MatchState s,String uid){
-        if(!s.neuroAllowed()||!s.getPhase().live()||!s.isPlayer(uid)||s.isTestBot(uid))
+        if(!s.getPhase().live()||!s.isPlayer(uid))
             throw ApiException.of("WEAPON_NOT_ELIGIBLE",403);
+        if(!s.isNeuroHuman(uid))throw ApiException.of("NEURO_GAME_HUMAN_REQUIRED",403);
+        if(!s.neuroAllowed())throw ApiException.of("NEURO_GAME_MODE_DISABLED",403);
     }
     private record Order(String id,String room,int game,String requester,String target,String targetName,
                          String preset,String scenario,String reference,String mime,String state,long created,long updated,
@@ -89,7 +93,7 @@ public class GameNeuroService {
     }
     static boolean captureTargetAllowed(MatchState s,String requester,String target){
         return s.neuroAllowed()&&s.getPhase()==MatchPhase.ACTIVE&&!s.isPaused()
-            &&s.isPlayer(requester)&&s.isPlayer(target)&&!s.isTestBot(requester)&&!s.isTestBot(target)
+            &&s.isNeuroHuman(requester)&&s.isNeuroHuman(target)
             &&s.activeRoster().contains(target)&&!s.activeRoster().contains(requester);
     }
     private static boolean sameCaptureTurn(MatchState s,Order o,long now){
@@ -190,7 +194,7 @@ public class GameNeuroService {
         requirePlayer(s,user.uid());
         List<Map<String,Object>> targets=new ArrayList<>();
         for(String uid:s.activeRoster()){
-            if(s.isTestBot(uid)||uid.equals(user.uid()))continue;
+            if(!s.isNeuroHuman(uid)||uid.equals(user.uid()))continue;
             targets.add(Map.of("uid",uid,"name",s.nameOf(uid),"available",hasConsent(s,uid)));
         }
         boolean canOrder=s.getPhase()==MatchPhase.ACTIVE&&!s.isPaused()&&!s.activeRoster().contains(user.uid());
@@ -243,7 +247,7 @@ public class GameNeuroService {
         MatchPlayer player=session.player(user.uid());
         if(!testOrder && player.ammo("replacement")<=0)throw ApiException.of("NO_AMMO",409);
         if(participantBusy(user.uid()))throw ApiException.of("NEURO_GAME_BUSY",409);
-        if(!testOrder){
+        if(!testOrder&&maxOrdersPerDay>0){
             Integer count=db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE NOT test_order AND created_at >= now()-interval '24 hours'",Integer.class);
             if(count!=null && count>=maxOrdersPerDay)throw ApiException.of("NEURO_GAME_BUDGET_LIMIT",409);
         }
@@ -409,7 +413,7 @@ public class GameNeuroService {
     @Transactional(readOnly=true)
     public List<Map<String,Object>> testReport(HotHatUser user,String room,int game){
         MatchState s=matches.read(room);
-        if(!s.neuroTestRoom()||!s.isPlayer(user.uid())||s.isTestBot(user.uid())
+        if(!s.neuroTestRoom()||!s.isNeuroHuman(user.uid())
             ||s.getGameNumber()!=game||s.getPhase()!=MatchPhase.FINISHED)
             throw ApiException.of("NEURO_TEST_REPORT_UNAVAILABLE",403);
         List<String> keys=List.of("id","gameNumber","requesterUid","targetUid","targetName","preset","status",
@@ -430,6 +434,7 @@ public class GameNeuroService {
             .map(o->view(o,null,user.uid())).toList();
     }
 }
+
 
 
 

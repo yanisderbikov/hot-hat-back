@@ -1,6 +1,14 @@
 package ru.hothat.game.usecase;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
+import ru.hothat.config.HotHatUser;
+import ru.hothat.game.store.MatchSession;
+import ru.hothat.game.store.MatchStore;
+import ru.hothat.testbot.usecase.NeuroReplacementPilotService;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 import ru.hothat.game.domain.*;
 import ru.hothat.support.*;
 import java.util.Set;
@@ -35,4 +43,67 @@ class GameNeuroTimingTest {
         assertFalse(GameNeuroService.captureTargetAllowed(state,Matches.DAN,Matches.ANN));
         assertFalse(GameNeuroService.captureTargetAllowed(state,Matches.CAT,Matches.CAT));
     }
+    /** Reproduce the recorded match: each human has a voice AI partner.
+     * Voice AI IDs are NOT in the scripted testBotIds list. Verify the actual
+     * panel endpoint service, not just an artificial state with registered bots. */
+    @Test void mixedVoiceAiMatchPanelIsEnabledForRealOpponentsWithZeroAmmo() {
+        var clock=TestClock.start();
+        var engine=new MatchEngine(clock,new PredictableRandom());
+        String redAi="ai-gpt-live-rublisha", blueAi="ai-gpt-live-zhirik";
+        var state=new MatchState("hat-0123456789abcdef",true,true,false,Set.of(),60);
+        engine.start(state,List.of(Matches.RED,Matches.BLUE),
+            Map.of(Matches.RED,List.of(Matches.ANN,redAi),Matches.BLUE,List.of(Matches.CAT,blueAi)),
+            Map.of(Matches.ANN,"Аня",redAi,"Рублиша",Matches.CAT,"Катя",blueAi,"Жирик"),List.of("лес","небо"));
+        engine.beginTurn(state,redAi);
+        assertTrue(state.neuroTestRoom());
+        assertTrue(GameNeuroService.captureTargetAllowed(state,Matches.CAT,Matches.ANN));
+        assertFalse(GameNeuroService.captureTargetAllowed(state,Matches.CAT,redAi));
+        assertFalse(GameNeuroService.captureTargetAllowed(state,blueAi,Matches.ANN));
+        assertTrue(ru.hothat.game.domain.weapon.SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis()));
+        assertFalse(ru.hothat.game.domain.weapon.SabotageEngine.canApplyNeuro(state,Matches.CAT,redAi,clock.millis()));
+        var panel=panelFor(state,clock,Matches.CAT,0);
+        assertEquals(true,panel.get("enabled"));assertEquals(true,panel.get("canOrder"));
+        assertEquals(true,panel.get("unlimited"));assertEquals(0,panel.get("ammo"));
+        var targets=(List<?>)panel.get("targets");
+        assertEquals(1,targets.size());
+        assertEquals(Matches.ANN,((Map<?,?>)targets.get(0)).get("uid"));
+        assertEquals(true,((Map<?,?>)targets.get(0)).get("available"));
+    }
+    @Test void normalSabotagePanelEnabledWithNormalArsenalAndNoDailyOverride(){
+        var clock=TestClock.start();
+        var engine=new MatchEngine(clock,new PredictableRandom());
+        var state=new MatchState("hat-0123456789abcdef",true,false,false,Set.of(),60);
+        Matches.start(engine,state,List.of("лес","небо"));engine.beginTurn(state,Matches.ANN);
+        var panel=panelFor(state,clock,Matches.CAT,1);
+        assertEquals(true,panel.get("enabled"));assertEquals(true,panel.get("canOrder"));
+        assertEquals(false,panel.get("unlimited"));assertEquals(1,panel.get("ammo"));
+        assertEquals(2,((List<?>)panel.get("targets")).size());
+    }
+    @Test void twoHumansInSameTeamDoNotUnlockPaidTestAgainstBots(){
+        var clock=TestClock.start();
+        var engine=new MatchEngine(clock,new PredictableRandom());
+        var state=new MatchState("hat-0123456789abcdef",true,true,false,Set.of(Matches.CAT,Matches.DAN),60);
+        Matches.start(engine,state,List.of("лес","небо"));
+        assertFalse(state.neuroTestRoom());
+    }
+    private Map<String,Object> panelFor(MatchState state, java.time.Clock clock,String uid,int ammo){
+        var db=mock(JdbcTemplate.class);
+        var matches=mock(MatchStore.class);
+        var session=mock(MatchSession.class);
+        var pilot=mock(NeuroReplacementPilotService.class);
+        when(matches.readSession(state.getRoomId())).thenReturn(session);
+        when(session.state()).thenReturn(state);
+        var player=new MatchPlayer(uid,"Игрок",Matches.BLUE,false);
+        player.setArsenal(WeaponRegistry.baseArsenal());
+        if(ammo==0)player.spend("replacement",1);
+        when(session.player(uid)).thenReturn(player);
+        when(pilot.gamePhotoReady()).thenReturn(true);
+        when(db.queryForObject(contains("neuro_game_consent"),eq(Boolean.class),eq(state.getRoomId()),eq(state.getGameNumber()),anyString())).thenReturn(true);
+        var service=new GameNeuroService(db,matches,null,pilot,null,null,clock);
+        ReflectionTestUtils.setField(service,"enabled",true);
+        ReflectionTestUtils.setField(service,"mixedTestEnabled",true);
+        ReflectionTestUtils.setField(service,"maxOrdersPerDay",0);
+        return service.panel(new HotHatUser(uid,"","Игрок",false,false,false),state.getRoomId());
+    }
 }
+

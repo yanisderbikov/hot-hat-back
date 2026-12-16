@@ -201,11 +201,20 @@ public final class MatchState {
         return sabotageMode && !testRoom;
     }
 
-    /** Only the explicit 2-human / 2-bot rehearsal may run paid game neuro without match ammo.
-     * Never unlock unrelated advanced weapons in test rooms. The roster is frozen server-side. */
+    /** Voice AI seats are marked as bots on their player row, but deliberately
+     * are not members of the legacy scripted testBotIds list. They must never
+     * be treated as real people for capture, payment or application. */
+    public boolean isNeuroHuman(String uid) {
+        return isPlayer(uid) && !isTestBot(uid) && !ru.hothat.ai.AiVoiceSeatPolicy.isAi(uid);
+    }
+
+    /** Real opponents in different teams may exercise paid neuro in a sabotage
+     * test match, independently of whether partners are scripted or voice AI.
+     * A one-human/AI-only rehearsal stays demo; other advanced weapons are unchanged. */
     public boolean neuroTestRoom() {
-        return testRoom && sabotageMode && allPlayers().size()==4
-                && allPlayers().stream().filter(this::isTestBot).count()==2;
+        return testRoom && sabotageMode && rosters.values().stream()
+                .filter(roster -> roster.stream().anyMatch(this::isNeuroHuman))
+                .count() >= 2;
     }
 
     public boolean neuroAllowed() {
@@ -220,3 +229,4 @@ public final class MatchState {
         return bag.isEmpty();
     }
 }
+
