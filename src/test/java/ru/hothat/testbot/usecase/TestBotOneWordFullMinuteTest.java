@@ -21,7 +21,7 @@ import static org.mockito.Mockito.mock;
 class TestBotOneWordFullMinuteTest {
     private final TestBotsServiceImpl bots = new TestBotsServiceImpl(
             mock(GetterRoom.class),mock(SaverRoom.class),mock(MemeLibraryPort.class),
-            mock(LiveKitService.class),mock(GameService.class));
+            mock(LiveKitService.class),mock(GameService.class),mock(ru.hothat.game.store.MatchRoomRepo.class));
     private final HotHatUser human = new HotHatUser("human", "", "", true, true, false);
 
     @Test

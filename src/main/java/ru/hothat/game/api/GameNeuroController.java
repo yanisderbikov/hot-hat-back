@@ -40,6 +40,11 @@ public class GameNeuroController {
     public Map<String,Object> apply(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id){
         return service.apply(user,roomId,id);
     }
+    @GetMapping("/{roomId}/neuro/test-report")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public List<Map<String,Object>> testReport(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@RequestParam int gameNumber){
+        return service.testReport(user,roomId,gameNumber);
+    }
     @GetMapping("/neuro/history")
     @PreAuthorize("isAuthenticated()")
     public List<Map<String,Object>> history(@AuthenticationPrincipal HotHatUser user){return service.history(user);}

@@ -9,6 +9,7 @@ import ru.hothat.config.ApiException;
 import ru.hothat.config.HotHatUser;
 import ru.hothat.media.spi.MemeLibraryPort;
 import ru.hothat.model.room.Room;
+import ru.hothat.game.store.MatchRoomRepo;
 import ru.hothat.model.room.RoomChatMessage;
 import ru.hothat.model.room.RoomPlayer;
 import ru.hothat.model.room.RoomTeam;
@@ -58,6 +59,7 @@ public class TestBotsServiceImpl implements TestBotsService {
     private final MemeLibraryPort memeLibrary;
     private final LiveKitService liveKitService;
     private final GameService gameService;
+    private final MatchRoomRepo matchRooms;
 
     private static int delay(int min, int max) {
         return Ids.randomInt(min, max + 1);
@@ -80,7 +82,12 @@ public class TestBotsServiceImpl implements TestBotsService {
     }
 
     private Room requireTestRoom(HotHatUser user, String roomId) {
-        Room room = getterRoom.getById(roomId).orElseThrow(() -> ApiException.of("ROOM_NOT_FOUND", 404));
+        return requireTestRoom(user,roomId,false);
+    }
+
+    private Room requireTestRoom(HotHatUser user,String roomId,boolean lock) {
+        Room room=(lock?matchRooms.lock(roomId):getterRoom.getById(roomId))
+                .orElseThrow(()->ApiException.of("ROOM_NOT_FOUND",404));
         String owner = room.getTestOwnerUid() != null ? room.getTestOwnerUid() : Json.str(room.getCreatedBy());
         if (!Boolean.TRUE.equals(room.getIsTestRoom()) || !user.uid().equals(owner)) {
             throw ApiException.of("TEST_ROOM_ONLY", 403);
@@ -322,7 +329,9 @@ public class TestBotsServiceImpl implements TestBotsService {
     @Override
     @Transactional
     public Map<String, Object> tick(HotHatUser user, String roomId) {
-        Room room = requireTestRoom(user, roomId);
+        // Same room-row lock as the v2 gameplay/neuro apply transaction: a bot
+        // shot must not overwrite or race an accepted neuro replacement.
+        Room room = requireTestRoom(user, roomId,true);
         long now = System.currentTimeMillis();
 
         Map<String, Object> outcome;
@@ -622,6 +631,16 @@ public class TestBotsServiceImpl implements TestBotsService {
         return order.stream().filter(type -> arsenal.getOrDefault(type, 0) > 0).findFirst().orElse(null);
     }
 
+    private static boolean neuroRunning(Room room,long now){
+        for(Object item:Json.list(room.getSabotageEventsRecent())){
+            Map<String,Object> e=Json.map(item);
+            if("neuro_replacement".equals(Json.str(e.get("type")))
+                    &&Json.num(e.get("gameNumber"))==Json.num(room.getGameNumber())
+                    &&Json.num(e.get("createdAtMs"))+Json.num(e.get("durationMs"))>now)return true;
+        }
+        return false;
+    }
+
     private Map<String, Object> botSabotage(String roomId, HotHatUser user, boolean force,
                                             String excludeUid, boolean burst) {
         Room room = getterRoom.getById(roomId).orElse(null);
@@ -637,6 +656,7 @@ public class TestBotsServiceImpl implements TestBotsService {
                 || !"sabotage".equals(room.getGameMode()) || Json.str(room.getExplainerUid()).isEmpty()) {
             return null;
         }
+        if(neuroRunning(room,now))return null;
         if (!force && room.getTestBotNextSabotageAt() > now) {
             return null;
         }
@@ -831,7 +851,7 @@ public class TestBotsServiceImpl implements TestBotsService {
     @Override
     @Transactional
     public Map<String, Object> fireOwnerFart(HotHatUser user, String roomId, Map<String, Object> body) {
-        Room room = getterRoom.getById(roomId).orElseThrow(() -> ApiException.of("ROOM_NOT_FOUND", 404));
+        Room room = matchRooms.lock(roomId).orElseThrow(() -> ApiException.of("ROOM_NOT_FOUND", 404));
         String owner = room.getTestOwnerUid() != null ? room.getTestOwnerUid() : Json.str(room.getCreatedBy());
         if (!Boolean.TRUE.equals(room.getIsTestRoom()) || !user.uid().equals(owner)) {
             throw ApiException.of("OWNER_ONLY", 403);
@@ -839,6 +859,7 @@ public class TestBotsServiceImpl implements TestBotsService {
         if (!"active".equals(room.getPhase()) || Boolean.TRUE.equals(room.getGamePaused())) {
             throw ApiException.of("ROUND_NOT_ACTIVE", 409);
         }
+        if(neuroRunning(room,System.currentTimeMillis()))throw ApiException.of("REPLACEMENT_ACTIVE",409);
         RoomPlayer player = getterRoom.getPlayer(roomId, user.uid()).orElse(null);
         String requestedId = Json.str(body.get("event_id")).trim();
         // Клиент может задать свой id, чтобы не проиграть один и тот же звук дважды.

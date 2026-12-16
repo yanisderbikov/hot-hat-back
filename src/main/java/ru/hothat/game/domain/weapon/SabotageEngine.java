@@ -150,9 +150,9 @@ public final class SabotageEngine {
     }
 
     public static boolean canApplyNeuro(MatchState state,String attacker,String target,long now) {
-        return state.sabotageAllowed() && state.getPhase()==MatchPhase.ACTIVE && !state.isPaused()
-                && state.isPlayer(attacker) && !state.activeRoster().contains(attacker)
-                && target!=null && state.activeRoster().contains(target)
+        return state.neuroAllowed() && state.getPhase()==MatchPhase.ACTIVE && !state.isPaused()
+                && state.isPlayer(attacker) && !state.isTestBot(attacker) && !state.activeRoster().contains(attacker)
+                && target!=null && !state.isTestBot(target) && state.activeRoster().contains(target)
                 && TurnRules.fitsInTurn(state,now,20000) && !hasConflictingEffect(state,now);
     }
 

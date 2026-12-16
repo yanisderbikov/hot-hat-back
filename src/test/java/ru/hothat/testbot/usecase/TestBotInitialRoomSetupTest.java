@@ -26,7 +26,7 @@ class TestBotInitialRoomSetupTest {
     private final SaverRoom write=mock(SaverRoom.class);
     private final MemeLibraryPort memes=mock(MemeLibraryPort.class);
     private final TestBotsServiceImpl service = new TestBotsServiceImpl(read,write,memes,
-            mock(LiveKitService.class), mock(GameService.class));
+            mock(LiveKitService.class), mock(GameService.class),mock(ru.hothat.game.store.MatchRoomRepo.class));
     private final HotHatUser host=mock(HotHatUser.class);
 
     private Room room(){

@@ -32,6 +32,34 @@ class NeuroGameRulesTest {
         clock.advance(24000);
         assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isFalse();
     }
+    @Test void mixedTestAllowsOnlyHumansAndDoesNotUnlockOtherAdvancedWeapons() {
+        var clock=TestClock.start();
+        var random=new PredictableRandom();
+        var engine=new MatchEngine(clock,random);
+        var state=new MatchState("hat-0123456789abcdef",true,true,false,Set.of(Matches.BOB,Matches.DAN),60);
+        Matches.start(engine,state,List.of("лес","небо"));engine.beginTurn(state,Matches.ANN);
+        assertThat(state.neuroTestRoom()).isTrue();
+        assertThat(state.sabotageAllowed()).isFalse();
+        assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isTrue();
+        assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.BOB,clock.millis())).isFalse();
+        assertThat(SabotageEngine.canApplyNeuro(state,Matches.DAN,Matches.ANN,clock.millis())).isFalse();
+        assertThat(SabotageEngine.canApplyNeuro(state,Matches.ANN,Matches.ANN,clock.millis())).isFalse();
+        var attacker=new MatchPlayer(Matches.CAT,"Катя",Matches.BLUE,false);
+        attacker.setArsenal(WeaponRegistry.baseArsenal());
+        attacker.spend("replacement",1);
+        assertThat(attacker.ammo("replacement")).isZero();
+        var sabotage=new SabotageEngine(clock,random);
+        sabotage.fireNeuro(state,attacker,"order",Matches.ANN);
+        assertThat(attacker.ammo("replacement")).isZero();
+        assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isFalse();
+        clock.advance(16001);
+        assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isTrue();
+        clock.advance(24000);
+        assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isFalse();
+        var demo=new MatchState("hat-0123456789abcdef",true,true,false,Set.of(Matches.BOB,Matches.CAT,Matches.DAN),60);
+        Matches.start(engine,demo,List.of("лес","небо"));engine.beginTurn(demo,Matches.ANN);
+        assertThat(demo.neuroTestRoom()).isFalse();
+    }
     @Test void anyExistingEffectPreventsNeuro() {
         var clock=TestClock.start();
         var random=new PredictableRandom();

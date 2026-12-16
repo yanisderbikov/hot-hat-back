@@ -201,6 +201,17 @@ public final class MatchState {
         return sabotageMode && !testRoom;
     }
 
+    /** Only the explicit 2-human / 2-bot rehearsal may run paid game neuro without match ammo.
+     * Never unlock unrelated advanced weapons in test rooms. The roster is frozen server-side. */
+    public boolean neuroTestRoom() {
+        return testRoom && sabotageMode && allPlayers().size()==4
+                && allPlayers().stream().filter(this::isTestBot).count()==2;
+    }
+
+    public boolean neuroAllowed() {
+        return sabotageAllowed() || neuroTestRoom();
+    }
+
     public int teamCount() {
         return teamOrder.size();
     }
