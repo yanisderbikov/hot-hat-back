@@ -40,6 +40,14 @@ public class GameNeuroController {
     public Map<String,Object> apply(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id){
         return service.apply(user,roomId,id);
     }
+    public record ObservedTiming(Long elapsedMs){}
+    @PostMapping("/{roomId}/neuro/orders/{id}/observed")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<Void> observed(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,
+            @PathVariable String id,@RequestBody ObservedTiming req){
+        service.generationObserved(user,roomId,id,req.elapsedMs());
+        return ResponseEntity.noContent().build();
+    }
     @GetMapping("/{roomId}/neuro/test-report")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public List<Map<String,Object>> testReport(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@RequestParam int gameNumber){
@@ -65,4 +73,5 @@ public class GameNeuroController {
     private ResponseEntity<byte[]> video(byte[] data){return ResponseEntity.ok().cacheControl(CacheControl.noStore())
         .contentType(MediaType.valueOf("video/mp4")).body(data);}
 }
+
 

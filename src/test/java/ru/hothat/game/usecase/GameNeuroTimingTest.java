@@ -15,4 +15,9 @@ class GameNeuroTimingTest {
         assertEquals(128000,GameNeuroService.terminalTime(status,"ready",start+133000,start).getTime()-start);
         assertEquals(start+133000,GameNeuroService.terminalTime(Map.of(),"failed",start+133000,start).getTime());
     }
+    @Test void reportExposesOnlyStableFailureCode() {
+        assertNull(GameNeuroService.failureCode(Map.of()));
+        assertEquals("NEURO_VIDEO_FAILED",GameNeuroService.failureCode(Map.of("error","NEURO_VIDEO_FAILED: provider response")));
+        assertEquals("NEURO_GENERATION_ERROR",GameNeuroService.failureCode(Map.of("error","provider response")));
+    }
 }

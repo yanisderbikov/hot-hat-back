@@ -1,6 +1,7 @@
 package ru.hothat.game.usecase;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -29,6 +30,7 @@ import java.io.IOException;
 /** Separates paid generation and private review from the atomic match action. */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class GameNeuroService {
     private final JdbcTemplate db;
     private final MatchStore matches;
@@ -58,7 +60,7 @@ public class GameNeuroService {
     }
     private record Order(String id,String room,int game,String requester,String target,String targetName,
                          String preset,String scenario,String reference,String mime,String state,long created,long updated,
-                         boolean testOrder,Long started,Long finished,
+                         boolean testOrder,Long started,Long finished,Long observedElapsed,
                          Long applied,String appliedEvent,Long played){}
     private static Long millis(Timestamp time){return time==null?null:time.getTime();}
     private List<Order> query(String clause,Object... args){
@@ -67,7 +69,7 @@ public class GameNeuroService {
             rs.getString("target_uid"),rs.getString("target_name"),rs.getString("preset"),rs.getString("scenario"),
             rs.getString("reference_key"),rs.getString("reference_mime"),rs.getString("state"),
             rs.getTimestamp("created_at").getTime(),rs.getTimestamp("updated_at").getTime(),
-            rs.getBoolean("test_order"),millis(rs.getTimestamp("generation_started_at")),millis(rs.getTimestamp("generation_finished_at")),
+            rs.getBoolean("test_order"),millis(rs.getTimestamp("generation_started_at")),millis(rs.getTimestamp("generation_finished_at")),rs.getObject("client_generation_elapsed_ms",Long.class),
             rs.getTimestamp("applied_at")==null?null:rs.getTimestamp("applied_at").getTime(),
             rs.getString("applied_event_id"),rs.getTimestamp("played_at")==null?null:rs.getTimestamp("played_at").getTime()),args);
     }
@@ -91,6 +93,9 @@ public class GameNeuroService {
         out.put("preset",o.preset());out.put("scenario",o.scenario());out.put("title",NeuroGamePreset.of(o.preset()).title());
         out.put("status",o.played()!=null?"applied":o.applied()!=null?"applying":o.state());out.put("createdAtMs",o.created());
         out.put("appliedAtMs",o.played());
+        out.put("applicationRequestedAtMs",o.applied());
+        out.put("deliveryElapsedMs",o.applied()==null||o.played()==null?null:Math.max(0,o.played()-o.applied()));
+        out.put("clientGenerationElapsedMs",o.observedElapsed());
         out.put("testOrder",o.testOrder());
         out.put("generationStartedAtMs",o.started());
         Long finished=o.finished()!=null?o.finished():busy(o)?null:o.updated();
@@ -106,6 +111,7 @@ public class GameNeuroService {
             catch(ResponseStatusException ignored){}
         }
         out.put("timeline",pilotStatus.getOrDefault("timeline",List.of()));
+        out.put("failureCode",failureCode(pilotStatus));
         boolean same=s!=null && Objects.equals(s.getRoomId(),o.room()) && s.getGameNumber()==o.game() && s.getPhase().live();
         out.put("expired",!same && o.applied()==null);
         out.put("canApply",same && "ready".equals(o.state()) && o.applied()==null
@@ -196,7 +202,10 @@ public class GameNeuroService {
             id,room,s.getGameNumber(),user.uid(),target,s.nameOf(target),preset,scenario,refs.get(0).get("object_key"),refs.get(0).get("content_type"),testOrder);
         if(!testOrder)player.spend("replacement",1);
         session.commit();
-        return view(owned(user.uid(),id),s,user.uid());
+        Order accepted=owned(user.uid(),id);
+        if(testOrder)log.info("NEURO_GAME_TEST_ORDER room={} game={} order={} preset={} createdAtMs={}",
+            room,accepted.game(),accepted.id(),accepted.preset(),accepted.created());
+        return view(accepted,s,user.uid());
     }
 
     /** Use the pipeline's actual terminal checkpoint, not the later status poll. */
@@ -213,9 +222,41 @@ public class GameNeuroService {
         long ms=latest==null?fallbackMs:latest.toEpochMilli();
         return new Timestamp(Math.max(notBeforeMs,ms));
     }
+    /** Only the stable provider error code, never media paths, text or credentials. */
+    static String failureCode(Map<String,Object> status){
+        Object raw=status.get("error");
+        if(raw==null)return null;
+        var matcher=java.util.regex.Pattern.compile("\bNEURO_[A-Z0-9_]{1,100}\b").matcher(String.valueOf(raw));
+        return matcher.find()?matcher.group():"NEURO_GENERATION_ERROR";
+    }
     private void finish(Order o,String result,Map<String,Object> status){
-        db.update("UPDATE neuro_game_order SET state=?,generation_finished_at=?,updated_at=now() WHERE id=? AND state IN ('starting','processing')",
-            result,terminalTime(status,result,clock.millis(),o.created()),o.id());
+        Timestamp finished=terminalTime(status,result,clock.millis(),o.created());
+        int updated=db.update("UPDATE neuro_game_order SET state=?,generation_finished_at=?,updated_at=now() WHERE id=? AND state IN ('starting','processing')",
+            result,finished,o.id());
+        if(updated==1&&o.testOrder()){
+            Order saved=owned(o.requester(),o.id());
+            log.info("NEURO_GAME_TEST_REPORT room={} game={} order={} preset={} status={} createdAtMs={} startedAtMs={} finishedAtMs={} generationMs={} queueMs={} processingMs={} failureCode={} timeline={}",
+                saved.room(),saved.game(),saved.id(),saved.preset(),result,saved.created(),saved.started(),finished.getTime(),
+                Math.max(0,finished.getTime()-saved.created()),
+                saved.started()==null?null:Math.max(0,saved.started()-saved.created()),
+                saved.started()==null?null:Math.max(0,finished.getTime()-saved.started()),failureCode(status),
+                status.getOrDefault("timeline",List.of()));
+        }
+    }
+
+    /** Browser click-to-observed duration, supplementary to authoritative server timing.
+     * Only the requester may set it once, even if the match has already finished. */
+    @Transactional
+    public void generationObserved(HotHatUser user,String room,String id,Long elapsedMs){
+        Order o=owned(user.uid(),id);
+        if(!o.testOrder()||!o.room().equals(room)||o.finished()==null)
+            throw ApiException.of("NEURO_TEST_REPORT_UNAVAILABLE",403);
+        if(elapsedMs==null||elapsedMs<0||elapsedMs>86400000L)
+            throw ApiException.of("NEURO_GAME_TIMING_INVALID",400);
+        int changed=db.update("UPDATE neuro_game_order SET client_generation_elapsed_ms=? WHERE id=? AND client_generation_elapsed_ms IS NULL",
+            elapsedMs,o.id());
+        if(changed==1)log.info("NEURO_GAME_TEST_OBSERVED room={} game={} order={} clientClickToObservedMs={}",
+            room,o.game(),o.id(),elapsedMs);
     }
 
     /** Atomic, idempotent claim; never automatically repeat an ambiguous paid POST. */
@@ -263,7 +304,10 @@ public class GameNeuroService {
         if(db.update("UPDATE neuro_game_order SET applied_at=now(),applied_event_id=? WHERE id=? AND state='ready' AND applied_at IS NULL",event.id(),o.id())!=1)
             throw ApiException.of("NEURO_GAME_ALREADY_USED",409);
         session.commit();events.publishEvent(new MatchEvents.SabotageApplied(room,event));
-        return view(owned(user.uid(),id),s,user.uid());
+        Order applied=owned(user.uid(),id);
+        if(applied.testOrder())log.info("NEURO_GAME_TEST_APPLY room={} game={} order={} event={} appliedAtMs={}",
+            room,applied.game(),applied.id(),event.id(),applied.applied());
+        return view(applied,s,user.uid());
     }
 
     /** Author only. No public URL or media is included in a preparation event. */
@@ -294,8 +338,11 @@ public class GameNeuroService {
         if(!Objects.equals(o.appliedEvent(),eventId)||o.game()!=s.getGameNumber()||o.applied()==null)
             throw ApiException.of("NEURO_GAME_NOT_APPLICABLE",409);
         if(o.played()!=null)return;
-        if(played) db.update("UPDATE neuro_game_order SET played_at=now() WHERE id=? AND applied_event_id=? AND played_at IS NULL",o.id(),eventId);
-        else db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL WHERE id=? AND applied_event_id=? AND played_at IS NULL",o.id(),eventId);
+        int changed;
+        if(played) changed=db.update("UPDATE neuro_game_order SET played_at=now() WHERE id=? AND applied_event_id=? AND played_at IS NULL",o.id(),eventId);
+        else changed=db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL WHERE id=? AND applied_event_id=? AND played_at IS NULL",o.id(),eventId);
+        if(changed==1&&o.testOrder())log.info("NEURO_GAME_TEST_PLAYBACK room={} game={} order={} event={} played={} deliveryMs={}",
+            room,o.game(),o.id(),eventId,played,Math.max(0,clock.millis()-o.applied()));
     }
 
     /** Post-match timing-only report for both real participants of the explicit mixed test.
@@ -308,7 +355,7 @@ public class GameNeuroService {
             throw ApiException.of("NEURO_TEST_REPORT_UNAVAILABLE",403);
         List<String> keys=List.of("id","gameNumber","requesterUid","targetUid","targetName","preset","status",
             "createdAtMs","generationStartedAtMs","generationFinishedAtMs","generationElapsedMs",
-            "queueElapsedMs","processingElapsedMs","appliedAtMs","timeline");
+            "queueElapsedMs","processingElapsedMs","clientGenerationElapsedMs","applicationRequestedAtMs","appliedAtMs","deliveryElapsedMs","failureCode","timeline");
         return query("WHERE room_id=? AND game_number=? AND test_order ORDER BY created_at",room,game)
             .stream().map(o->{
                 Map<String,Object> source=view(o,null,o.requester());
@@ -324,4 +371,5 @@ public class GameNeuroService {
             .map(o->view(o,null,user.uid())).toList();
     }
 }
+
 
