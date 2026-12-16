@@ -1,0 +1,62 @@
+package ru.hothat.game.api;
+
+import lombok.RequiredArgsConstructor;
+import io.swagger.v3.oas.annotations.Hidden;
+import org.springframework.http.*;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+import ru.hothat.config.HotHatUser;
+import ru.hothat.game.usecase.GameNeuroService;
+import java.util.*;
+import java.io.IOException;
+
+@RestController
+@RequiredArgsConstructor
+@Hidden
+@RequestMapping("/api/v2/game")
+public class GameNeuroController {
+    private final GameNeuroService service;
+    public record OrderRequest(String id,String preset,String targetUid){}
+    @GetMapping("/{roomId}/neuro")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public Map<String,Object> panel(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId){
+        return service.panel(user,roomId);
+    }
+    @PostMapping(value="/{roomId}/neuro/reference",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public ResponseEntity<Void> enroll(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,
+        @RequestParam boolean consent,@RequestPart MultipartFile video) throws IOException {
+        service.enroll(user,roomId,consent,video); return ResponseEntity.noContent().build();
+    }
+    @PostMapping("/{roomId}/neuro/orders")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public Map<String,Object> order(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@RequestBody OrderRequest req){
+        return service.order(user,roomId,req.id(),req.preset(),req.targetUid());
+    }
+    @PostMapping("/{roomId}/neuro/orders/{id}/apply")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public Map<String,Object> apply(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id){
+        return service.apply(user,roomId,id);
+    }
+    @GetMapping("/neuro/history")
+    @PreAuthorize("isAuthenticated()")
+    public List<Map<String,Object>> history(@AuthenticationPrincipal HotHatUser user){return service.history(user);}
+    @GetMapping("/neuro/history/{id}/preview")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<byte[]> preview(@AuthenticationPrincipal HotHatUser user,@PathVariable String id){return video(service.preview(user,id));}
+    @GetMapping("/{roomId}/neuro/orders/{id}/playback")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public ResponseEntity<byte[]> playback(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id){
+        return video(service.playback(user,roomId,id));
+    }
+    public record PlaybackResult(String eventId,boolean played){}
+    @PostMapping("/{roomId}/neuro/orders/{id}/playback-result")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public ResponseEntity<Void> playbackResult(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id,@RequestBody PlaybackResult req){
+        service.playbackResult(user,roomId,id,req.eventId(),req.played());return ResponseEntity.noContent().build();
+    }
+    private ResponseEntity<byte[]> video(byte[] data){return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+        .contentType(MediaType.valueOf("video/mp4")).body(data);}
+}

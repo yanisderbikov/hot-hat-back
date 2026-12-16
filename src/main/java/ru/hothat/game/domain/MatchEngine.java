@@ -408,6 +408,7 @@ public final class MatchEngine {
                 .filter(word -> !word.isEmpty()).toList();
         int finalScore = Math.max(0, lastTurn.score() - invalid.size());
         Map<String, Integer> rewards = RewardRules.forScore(finalScore);
+        if (!state.sabotageAllowed()) rewards.put("replacement", 0);
 
         // Редкие награды идут по сквозному счёту команды за партию, а не за ход.
         int previous = state.getSpecialProgressByTeam().getOrDefault(teamId, 0);

@@ -1608,6 +1608,7 @@ public class NeuroReplacementPilotService {
     }
 
     private static NeuroScenePlan plannedSceneForJob(Job job) {
+        if(gamePhotoMode(job)) return NeuroGamePreset.of(job.sceneAssignment).scene();
         if(songMode(job)||songNativeMode(job)||photoNativeMode(job))return songScene();
         if(job.sceneAssignment==null || job.sceneAssignment.isBlank())return null;
         if(isCharacterWorkflow(job))
@@ -1839,9 +1840,28 @@ public class NeuroReplacementPilotService {
     }
 
     private static final String PHOTO_NATIVE_ROOM_PREFIX="hat-fac7edphotonative";
+    private static final String GAME_PHOTO_PREFIX="hat-fac7edgamephoto";
+    private static boolean gamePhotoMode(Job job) {
+        return job!=null && job.roomId.startsWith(GAME_PHOTO_PREFIX);
+    }
+
     private static boolean photoNativeMode(Job job) {
-        return job!=null && job.roomId.startsWith(PHOTO_NATIVE_ROOM_PREFIX)
-                && SONG_ASSIGNMENT.equals(job.sceneAssignment);
+        return gamePhotoMode(job) || (job!=null && job.roomId.startsWith(PHOTO_NATIVE_ROOM_PREFIX)
+                && SONG_ASSIGNMENT.equals(job.sceneAssignment));
+    }
+    public boolean gamePhotoReady() {
+        return enabled && key!=null && !key.isBlank() && jdbc!=null && objectStore!=null
+                && objectStore.configured() && WAN_VIDEO_MODEL_ID.equals(newVideoModelId());
+    }
+    public synchronized Map<String,Object> startGamePhotoNative(String ownerUid,String orderId,String preset,
+                                                                byte[] camera,String mime) {
+        NeuroGamePreset.of(preset);
+        String roomId=GAME_PHOTO_PREFIX+songRoom(orderId).substring(SONG_ROOM_PREFIX.length());
+        return startPhotoNativeBytes(ownerUid,roomId,true,camera,mime,preset,orderId);
+    }
+    public byte[] gamePhotoVideo(String ownerUid,String orderId) {
+        String roomId=GAME_PHOTO_PREFIX+songRoom(orderId).substring(SONG_ROOM_PREFIX.length());
+        return video(roomId,ownerUid,orderId);
     }
     private static String photoNativeRoom(String testId) {
         return PHOTO_NATIVE_ROOM_PREFIX+songRoom(testId).substring(SONG_ROOM_PREFIX.length());
@@ -1869,7 +1889,18 @@ public class NeuroReplacementPilotService {
         return snapshot(job);
     }
     public synchronized Map<String,Object> startPhotoNative(String ownerUid,String testId,boolean consented,MultipartFile video) {
-        String roomId=photoNativeRoom(testId);
+        if(video==null || video.isEmpty() || video.getSize()>MAX_VIDEO_BYTES)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_FILE_LIMIT_16MB");
+        try {
+            return startPhotoNativeBytes(ownerUid,photoNativeRoom(testId),consented,video.getBytes(),
+                    video.getContentType(),SONG_ASSIGNMENT,null);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_READ_FAILED",e);
+        }
+    }
+
+    private Map<String,Object> startPhotoNativeBytes(String ownerUid,String roomId,boolean consented,
+            byte[] camera,String rawMime,String assignment,String fixedId) {
         if(!consented)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_CONSENT_REQUIRED");
         if(!WAN_VIDEO_MODEL_ID.equals(newVideoModelId())||!enabled||key==null||key.isBlank()||jdbc==null||
                 objectStore==null||!objectStore.configured())
@@ -1880,15 +1911,14 @@ public class NeuroReplacementPilotService {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND,"NEURO_NATIVE_PHOTO_JOB_NOT_FOUND");
             return snapshot(old);
         }
-        if(video==null||video.isEmpty()||video.getSize()>MAX_VIDEO_BYTES)
+        if(camera==null||camera.length==0||camera.length>MAX_VIDEO_BYTES)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_FILE_LIMIT_16MB");
-        String mime=video.getContentType()==null?"":video.getContentType().split(";")[0].trim();
+        String mime=rawMime==null?"":rawMime.split(";")[0].trim();
         if(!("video/mp4".equals(mime)||"video/webm".equals(mime)))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_MP4_OR_WEBM_REQUIRED");
-        byte[] camera,voice;
+        byte[] voice;
         List<byte[]> images=new ArrayList<>();
         try {
-            camera=video.getBytes();
             MediaProbe media=probeMp4(camera);
             if(!media.video||!media.audio||!Double.isFinite(media.seconds)||media.seconds<9.8||media.seconds>30.5)
                 throw new IOException("NEURO_NATIVE_PHOTO_NEEDS_10_TO_30_SECONDS_WITH_AUDIO");
@@ -1900,9 +1930,9 @@ public class NeuroReplacementPilotService {
         }catch(Exception e){
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"NEURO_NATIVE_PHOTO_MEDIA_PREFLIGHT_FAILED_NO_CHARGE",e);
         }
-        Job job=new Job(UUID.randomUUID().toString(),roomId,ownerUid);
-        job.sceneAssignment=SONG_ASSIGNMENT;
-        job.providerRequests.put("__diag.originalAssignment",SONG_ASSIGNMENT);
+        Job job=new Job(fixedId==null?UUID.randomUUID().toString():fixedId,roomId,ownerUid);
+        job.sceneAssignment=assignment;
+        job.providerRequests.put("__diag.originalAssignment",assignment);
         job.providerRequests.put("character-mode",UPLOAD_MODE);
         job.providerRequests.put(JOB_VIDEO_MODEL_KEY,WAN_VIDEO_MODEL_ID);
         job.cameraMime=mime;job.voiceMime="audio/wav";job.startSeconds=0;
@@ -1926,7 +1956,7 @@ public class NeuroReplacementPilotService {
     }
 
     private static boolean nativeSongTempoRecoveryEligible(Job job,String ownerUid) {
-        if(job==null||!ownerUid.equals(job.ownerUid)||!(songNativeMode(job)||photoNativeMode(job))||
+        if(job==null||gamePhotoMode(job)||!ownerUid.equals(job.ownerUid)||!(songNativeMode(job)||photoNativeMode(job))||
                 !"failed".equals(job.state)||job.submittingModel!=null||job.error==null||
                 !job.error.startsWith("NEURO_SPEECH_TOO_FAST_OR_SILENT")||
                 !WAN_VIDEO_MODEL_ID.equals(videoModelFor(job))||job.sourceCameraKey==null||
@@ -4016,7 +4046,7 @@ public class NeuroReplacementPilotService {
                 String speech=alignSpeechToActingTimeline(job,preparedVoice.audioUrl(),
                         scene,preparedVoice.tempo());
                 checkGenApiMediaDownload(speech,"audio/wav");
-                klingFields=photoNativeMode(job)?wanPhotoNativeFields(scene,photoUrls,speech):
+                klingFields=photoNativeMode(job)?wanPhotoNativeFields(job,scene,photoUrls,speech):
                         wanNativeReferenceFields(scene,cleanVideo,cleanImage,speech);
                 job.stage="GenAPI Wan 3: видео и артикуляция по готовой аудиодорожке";
             } else {
@@ -4063,6 +4093,10 @@ public class NeuroReplacementPilotService {
                 // Preserve Wan's actual audio; never mask a mismatch with a later mux.
                 // Audio-reference support does not guarantee verbatim speech.
                 verifyPlayableMp4(acting,scene.durationSeconds());
+                if(gamePhotoMode(job) && probeMp4(acting).seconds>10.0)
+                    acting=capGamePhotoDuration(acting);
+                if(gamePhotoMode(job) && probeMp4(acting).seconds>10.0)
+                    throw new IOException("NEURO_GAME_RESULT_OVER_TEN_SECONDS");
                 if(!probeMp4(acting).audio)
                     throw new IOException("NEURO_NATIVE_WAN_AUDIO_MISSING");
                 String finalKey="neuro-replacements/"+job.ownerUid+"/"+job.id+".mp4";
@@ -4322,10 +4356,13 @@ public class NeuroReplacementPilotService {
     }
 
     private Map<String,Object> wanPhotoNativeFields(NeuroScenePlan scene,List<String> images,String audioUrl) {
+        return wanPhotoNativeFields(null,scene,images,audioUrl);
+    }
+    private Map<String,Object> wanPhotoNativeFields(Job job,NeuroScenePlan scene,List<String> images,String audioUrl) {
         if(images==null||images.size()!=3||images.stream().anyMatch(u->u==null||!u.startsWith("https://")||!u.endsWith(".jpg"))||
                 audioUrl==null||!audioUrl.startsWith("https://")||!audioUrl.endsWith(".wav"))
             throw new IllegalArgumentException("NEURO_NATIVE_PHOTO_REFERENCES_INVALID");
-        String prompt="Photorealistic continuous 10-second fixed webcam clip of the SAME person in all three reference photographs. "+
+        String prompt=gamePhotoMode(job)?scene.videoPrompt():"Photorealistic continuous 10-second fixed webcam clip of the SAME person in all three reference photographs. "+
                 "Use the photographs only for identity, face, hair, clothing, room, lighting and framing. No cuts or other people. "+
                 "Look directly into the camera and sing the Russian line a cappella: «"+SONG_FIRST+"». "+
                 "Stretch the vowel in могууууу. Follow the supplied singing audio exactly: match its timing, voice, breathing, "+
@@ -5524,6 +5561,22 @@ public class NeuroReplacementPilotService {
      * a complete replacement.
      */
     /** Voice-only audio mux. Zero Lip Sync requests, unchanged Wan video frames. */
+    /** Cut only container overhang; the original Wan sound and image remain in sync. */
+    private byte[] capGamePhotoDuration(byte[] source) throws Exception {
+        Path input=Files.createTempFile("neuro-game-cap-in-", ".mp4");
+        Path output=Files.createTempFile("neuro-game-cap-out-", ".mp4");
+        try {
+            Files.write(input,source);
+            Process proc=new ProcessBuilder("ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y",
+                "-i",input.toString(),"-t","9.95","-map","0:v:0","-map","0:a:0",
+                "-c:v","libx264","-preset","veryfast","-crf","20","-c:a","aac","-movflags","+faststart",output.toString())
+                .redirectErrorStream(true).start();
+            if(!proc.waitFor(90,TimeUnit.SECONDS)){proc.destroyForcibly();throw new IOException("NEURO_GAME_CAP_TIMEOUT");}
+            if(proc.exitValue()!=0)throw new IOException("NEURO_GAME_CAP_FAILED");
+            byte[] result=Files.readAllBytes(output);verifyPlayableMp4(result,10);return result;
+        }finally{Files.deleteIfExists(input);Files.deleteIfExists(output);}
+    }
+
     private byte[] muxWanAndVoice(byte[] acting,byte[] speech,int seconds) throws Exception {
         Path video=Files.createTempFile("neuro-wan-original-", ".mp4");
         Path audio=Files.createTempFile("neuro-voice-aligned-", ".wav");

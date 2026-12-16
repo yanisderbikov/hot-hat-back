@@ -59,8 +59,16 @@ class RewardRulesTest {
     @DisplayName("За один ход выдаются все редкие награды, чьи номера ход перешагнул")
     void allSpecialsInRangeAreGranted() {
         assertThat(RewardRules.specialsBetween(0, 13)).containsExactly(
-                "negative", "apozh", "negative", "replacement", "object", "poop",
+                "negative", "apozh", "negative", "object", "poop",
                 "negative", "apozh", "megaText");
+    }
+
+    @Test
+    void neuroRewardOnceForSixOrMoreInOneTurn() {
+        assertThat(RewardRules.forScore(5)).containsEntry("replacement", 0);
+        assertThat(RewardRules.forScore(6)).containsEntry("replacement", 1);
+        assertThat(RewardRules.forScore(12)).containsEntry("replacement", 1);
+        assertThat(RewardRules.specialsBetween(7, 8)).doesNotContain("replacement");
     }
 
     @Test

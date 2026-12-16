@@ -1,0 +1,252 @@
+package ru.hothat.game.usecase;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
+import ru.hothat.common.storage.ObjectStore;
+import ru.hothat.config.ApiException;
+import ru.hothat.config.HotHatUser;
+import ru.hothat.game.domain.*;
+import ru.hothat.game.domain.weapon.SabotageEngine;
+import ru.hothat.game.store.MatchSession;
+import ru.hothat.game.store.MatchStore;
+import ru.hothat.testbot.usecase.NeuroGamePreset;
+import ru.hothat.testbot.usecase.NeuroReplacementPilotService;
+
+import java.time.Clock;
+import java.util.*;
+import java.io.IOException;
+
+/** Separates paid generation and private review from the atomic match action. */
+@Service
+@RequiredArgsConstructor
+public class GameNeuroService {
+    private final JdbcTemplate db;
+    private final MatchStore matches;
+    private final SabotageEngine sabotage;
+    private final NeuroReplacementPilotService pilot;
+    private final ObjectStore storage;
+    private final ApplicationEventPublisher events;
+    private final Clock clock;
+
+    @Value("${NEURO_GAME_ENABLED:false}") private boolean enabled;
+    @Value("${NEURO_GAME_MAX_ORDERS_PER_DAY:0}") private int maxOrdersPerDay;
+    @Value("${NEURO_GAME_ESTIMATED_SECONDS:180}") private int estimateSeconds;
+
+    private boolean available(){return enabled && maxOrdersPerDay>0 && pilot.gamePhotoReady();}
+    private void requireAvailable(){if(!available())throw ApiException.of("NEURO_GAME_DISABLED",503);}
+    private static String validId(String id) {
+        try {return UUID.fromString(id).toString();} catch(Exception e){throw ApiException.of("NEURO_GAME_ID_INVALID",400);}
+    }
+    private static void requirePlayer(MatchState s,String uid){
+        if(!s.sabotageAllowed()||!s.getPhase().live()||!s.isPlayer(uid)||s.isTestBot(uid))
+            throw ApiException.of("WEAPON_NOT_ELIGIBLE",403);
+    }
+    private record Order(String id,String room,int game,String requester,String target,String targetName,
+                         String preset,String reference,String mime,String state,long created,long updated,
+                         Long applied,String appliedEvent,Long played){}
+    private List<Order> query(String clause,Object... args){
+        return db.query("SELECT * FROM neuro_game_order "+clause,(rs,n)->new Order(
+            rs.getString("id"),rs.getString("room_id"),rs.getInt("game_number"),rs.getString("requester_uid"),
+            rs.getString("target_uid"),rs.getString("target_name"),rs.getString("preset"),
+            rs.getString("reference_key"),rs.getString("reference_mime"),rs.getString("state"),
+            rs.getTimestamp("created_at").getTime(),rs.getTimestamp("updated_at").getTime(),
+            rs.getTimestamp("applied_at")==null?null:rs.getTimestamp("applied_at").getTime(),
+            rs.getString("applied_event_id"),rs.getTimestamp("played_at")==null?null:rs.getTimestamp("played_at").getTime()),args);
+    }
+    private Order owned(String uid,String id){
+        return query("WHERE id=? AND requester_uid=?",validId(id),uid).stream().findFirst()
+            .orElseThrow(()->ApiException.of("NEURO_GAME_NOT_FOUND",404));
+    }
+    private boolean hasReference(MatchState s,String uid){
+        return Boolean.TRUE.equals(db.queryForObject(
+            "SELECT EXISTS(SELECT 1 FROM neuro_game_reference WHERE room_id=? AND game_number=? AND player_uid=?)",
+            Boolean.class,s.getRoomId(),s.getGameNumber(),uid));
+    }
+    private boolean busy(Order o){return List.of("queued","starting","processing").contains(o.state());}
+    private boolean participantBusy(String uid){
+        return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM neuro_game_order WHERE requester_uid=? AND state IN ('queued','starting','processing'))",Boolean.class,uid));
+    }
+    private Map<String,Object> view(Order o,MatchState s,String uid){
+        var out=new LinkedHashMap<String,Object>();
+        out.put("id",o.id());out.put("roomId",o.room());out.put("gameNumber",o.game());
+        out.put("requesterUid",o.requester());out.put("targetUid",o.target());out.put("targetName",o.targetName());
+        out.put("preset",o.preset());out.put("title",NeuroGamePreset.of(o.preset()).title());
+        out.put("status",o.played()!=null?"applied":o.applied()!=null?"applying":o.state());out.put("createdAtMs",o.created());
+        out.put("appliedAtMs",o.played());
+        boolean same=s!=null && Objects.equals(s.getRoomId(),o.room()) && s.getGameNumber()==o.game() && s.getPhase().live();
+        out.put("expired",!same && o.applied()==null);
+        out.put("canApply",same && "ready".equals(o.state()) && o.applied()==null
+            && SabotageEngine.canApplyNeuro(s,uid,o.target(),clock.millis()));
+        if(busy(o)){
+            String stage="Подготовка в очереди";
+            if(!"queued".equals(o.state())){
+                try{Object x=pilot.statusByJob(o.requester(),o.id()).get("stage");if(x!=null)stage=String.valueOf(x);}
+                catch(ResponseStatusException ignored){}
+            }
+            out.put("stage",stage);
+            out.put("etaSeconds",Math.max(0,estimateSeconds-(clock.millis()-o.created())/1000));
+        }
+        return out;
+    }
+
+    @Transactional(readOnly=true)
+    public Map<String,Object> panel(HotHatUser user,String room){
+        MatchSession session=matches.readSession(room);MatchState s=session.state();
+        requirePlayer(s,user.uid());
+        List<Map<String,Object>> targets=new ArrayList<>();
+        for(String uid:s.activeRoster()){
+            if(s.isTestBot(uid)||uid.equals(user.uid()))continue;
+            targets.add(Map.of("uid",uid,"name",s.nameOf(uid),"available",hasReference(s,uid)));
+        }
+        boolean canOrder=s.getPhase()==MatchPhase.ACTIVE&&!s.isPaused()&&!s.activeRoster().contains(user.uid());
+        List<Map<String,Object>> jobs=query("WHERE room_id=? AND game_number=? AND requester_uid=? ORDER BY created_at DESC",
+            room,s.getGameNumber(),user.uid()).stream().map(o->view(o,s,user.uid())).toList();
+        List<Map<String,String>> presets=Arrays.stream(NeuroGamePreset.values())
+            .map(p->Map.of("id",p.id(),"title",p.title(),"words",p.words())).toList();
+        return Map.of("enabled",available(),"ammo",session.player(user.uid()).ammo("replacement"),
+            "busy",participantBusy(user.uid()),"canOrder",canOrder,"targets",targets,"jobs",jobs,
+            "presets",presets,"hasReference",hasReference(s,user.uid()),
+            "remainingMs",TurnRules.remainingMs(s,clock.millis()),"active",s.getPhase()==MatchPhase.ACTIVE);
+    }
+
+    /** A player grants consent and enrolls ONLY their own camera + microphone. */
+    public void enroll(HotHatUser user,String room,boolean consent,MultipartFile file) throws IOException {
+        requireAvailable();
+        if(user.guest())throw ApiException.of("NEURO_GAME_ACCOUNT_REQUIRED",403);
+        MatchState s=matches.read(room);requirePlayer(s,user.uid());
+        if(!consent)throw ApiException.of("NEURO_GAME_CONSENT_REQUIRED",400);
+        String mime=Objects.toString(file.getContentType(),"").split(";")[0];
+        if(file.isEmpty()||file.getSize()>16*1024*1024||!Set.of("video/mp4","video/webm").contains(mime))
+            throw ApiException.of("NEURO_GAME_REFERENCE_INVALID",400);
+        if(hasReference(s,user.uid()))return;
+        String key="neuro-game/references/"+UUID.randomUUID()+(mime.equals("video/mp4")?".mp4":".webm");
+        storage.put(key,file.getBytes(),mime);
+        int inserted=db.update("INSERT INTO neuro_game_reference(room_id,game_number,player_uid,object_key,content_type) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING",
+            room,s.getGameNumber(),user.uid(),key,mime);
+        if(inserted==0)storage.delete(key);
+    }
+
+    @Transactional
+    public Map<String,Object> order(HotHatUser user,String room,String rawId,String preset,String target){
+        requireAvailable();String id=validId(rawId);NeuroGamePreset.of(preset);
+        if(user.guest())throw ApiException.of("NEURO_GAME_ACCOUNT_REQUIRED",403);
+        MatchSession session=matches.open(room);MatchState s=session.state();requirePlayer(s,user.uid());
+        // Match lock serializes gameplay; advisory lock serializes the global
+        // configurable paid budget and duplicate account requests across rooms.
+        db.execute("SELECT pg_advisory_xact_lock(72490183)");
+        List<Order> prior=query("WHERE id=?",id);
+        if(!prior.isEmpty()){
+            Order o=prior.get(0);
+            if(!o.requester().equals(user.uid())||!o.room().equals(room)||o.game()!=s.getGameNumber()
+                ||!o.preset().equals(preset)||!o.target().equals(target))throw ApiException.of("NEURO_GAME_ID_INVALID",409);
+            return view(o,s,user.uid());
+        }
+        if(s.getPhase()!=MatchPhase.ACTIVE||s.isPaused()||s.activeRoster().contains(user.uid())
+            ||target==null||!s.activeRoster().contains(target)||s.isTestBot(target))
+            throw ApiException.of("NEURO_GAME_TARGET_INVALID",409);
+        MatchPlayer player=session.player(user.uid());
+        if(player.ammo("replacement")<=0)throw ApiException.of("NO_AMMO",409);
+        if(participantBusy(user.uid()))throw ApiException.of("NEURO_GAME_BUSY",409);
+        Integer count=db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE created_at >= now()-interval '24 hours'",Integer.class);
+        if(count!=null && count>=maxOrdersPerDay)throw ApiException.of("NEURO_GAME_BUDGET_LIMIT",409);
+        List<Map<String,Object>> refs=db.queryForList("SELECT object_key,content_type FROM neuro_game_reference WHERE room_id=? AND game_number=? AND player_uid=?",
+                room,s.getGameNumber(),target);
+        if(refs.isEmpty())throw ApiException.of("NEURO_GAME_TARGET_CONSENT_REQUIRED",409);
+        db.update("INSERT INTO neuro_game_order(id,room_id,game_number,requester_uid,target_uid,target_name,preset,reference_key,reference_mime,state) VALUES (?,?,?,?,?,?,?,?,?,'queued')",
+            id,room,s.getGameNumber(),user.uid(),target,s.nameOf(target),preset,refs.get(0).get("object_key"),refs.get(0).get("content_type"));
+        player.spend("replacement",1);session.commit();
+        return view(owned(user.uid(),id),s,user.uid());
+    }
+
+    /** Atomic, idempotent claim; never automatically repeat an ambiguous paid POST. */
+    @Scheduled(fixedDelay=5000)
+    public void work(){
+        db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL WHERE applied_at < now()-interval '17 seconds' AND played_at IS NULL");
+        for(Order o:query("WHERE state IN ('starting','processing') ORDER BY created_at LIMIT 100")){
+            try{
+                String result=String.valueOf(pilot.statusByJob(o.requester(),o.id()).get("status"));
+                if(Set.of("ready","failed").contains(result))
+                    db.update("UPDATE neuro_game_order SET state=?,updated_at=now() WHERE id=? AND state IN ('starting','processing')",result,o.id());
+                else if("starting".equals(o.state()))
+                    db.update("UPDATE neuro_game_order SET state='processing',updated_at=now() WHERE id=? AND state='starting'",o.id());
+            }catch(ResponseStatusException e){
+                if(e.getStatusCode().value()==404 && clock.millis()-o.updated()>120000)
+                    db.update("UPDATE neuro_game_order SET state='failed',updated_at=now() WHERE id=? AND state='starting'",o.id());
+            }
+        }
+        if(!available())return;
+        for(Order o:query("WHERE state='queued' ORDER BY created_at LIMIT 4")){
+            if(db.update("UPDATE neuro_game_order SET state='starting',updated_at=now() WHERE id=? AND state='queued'",o.id())!=1)continue;
+            try{
+                byte[] reference=storage.get(o.reference());
+                pilot.startGamePhotoNative(o.requester(),o.id(),o.preset(),reference,o.mime());
+                db.update("UPDATE neuro_game_order SET state='processing',updated_at=now() WHERE id=? AND state='starting'",o.id());
+            }catch(Exception ex){
+                // If a pilot job was persisted, reconcile it rather than
+                // sending another request or losing an already paid video.
+                try{pilot.statusByJob(o.requester(),o.id());}
+                catch(ResponseStatusException e){if(e.getStatusCode().value()==404)
+                    db.update("UPDATE neuro_game_order SET state='failed',updated_at=now() WHERE id=? AND state='starting'",o.id());}
+            }
+        }
+    }
+
+    @Transactional
+    public Map<String,Object> apply(HotHatUser user,String room,String id){
+        MatchSession session=matches.open(room);MatchState s=session.state();requirePlayer(s,user.uid());
+        Order o=owned(user.uid(),id);
+        if(!o.room().equals(room)||o.game()!=s.getGameNumber())throw ApiException.of("NEURO_GAME_EXPIRED",409);
+        if(o.applied()!=null)return view(o,s,user.uid());
+        if(!"ready".equals(o.state()))throw ApiException.of("NEURO_GAME_NOT_READY",409);
+        SabotageEvent event=sabotage.fireNeuro(s,session.player(user.uid()),o.id(),o.target());
+        if(db.update("UPDATE neuro_game_order SET applied_at=now(),applied_event_id=? WHERE id=? AND state='ready' AND applied_at IS NULL",event.id(),o.id())!=1)
+            throw ApiException.of("NEURO_GAME_ALREADY_USED",409);
+        session.commit();events.publishEvent(new MatchEvents.SabotageApplied(room,event));
+        return view(owned(user.uid(),id),s,user.uid());
+    }
+
+    /** Author only. No public URL or media is included in a preparation event. */
+    public byte[] preview(HotHatUser user,String id){
+        Order o=owned(user.uid(),id);if(!"ready".equals(o.state()))throw ApiException.of("NEURO_GAME_NOT_READY",409);
+        return pilot.gamePhotoVideo(o.requester(),o.id());
+    }
+
+    /** Only the selected, consenting target publishes the clip via existing LiveKit replacement. */
+    public byte[] playback(HotHatUser user,String room,String id){
+        MatchState s=matches.read(room);requirePlayer(s,user.uid());
+        Order o=query("WHERE id=? AND room_id=? AND target_uid=?",validId(id),room,user.uid()).stream().findFirst()
+            .orElseThrow(()->ApiException.of("NEURO_GAME_NOT_FOUND",404));
+        if(o.applied()==null||o.game()!=s.getGameNumber()||!s.activeRoster().contains(user.uid())
+            ||s.getRecentEvents().stream().noneMatch(e->Objects.equals(e.id(),o.appliedEvent())&&e.createdAtMs()+e.durationMs()>clock.millis()))
+            throw ApiException.of("NEURO_GAME_NOT_APPLICABLE",409);
+        return pilot.gamePhotoVideo(o.requester(),o.id());
+    }
+    /** Confirm playback only from the actual target. Failed deliveries keep
+     * the already generated clip available, never trigger another paid job. */
+    @Transactional
+    public void playbackResult(HotHatUser user,String room,String id,String eventId,boolean played){
+        MatchSession session=matches.open(room);
+        MatchState s=session.state();requirePlayer(s,user.uid());
+        if(eventId==null)throw ApiException.of("NEURO_GAME_ID_INVALID",400);
+        Order o=query("WHERE id=? AND room_id=? AND target_uid=?",validId(id),room,user.uid()).stream().findFirst()
+            .orElseThrow(()->ApiException.of("NEURO_GAME_NOT_FOUND",404));
+        if(!Objects.equals(o.appliedEvent(),eventId)||o.game()!=s.getGameNumber()||o.applied()==null)
+            throw ApiException.of("NEURO_GAME_NOT_APPLICABLE",409);
+        if(o.played()!=null)return;
+        if(played) db.update("UPDATE neuro_game_order SET played_at=now() WHERE id=? AND applied_event_id=? AND played_at IS NULL",o.id(),eventId);
+        else db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL WHERE id=? AND applied_event_id=? AND played_at IS NULL",o.id(),eventId);
+    }
+
+    @Transactional(readOnly=true)
+    public List<Map<String,Object>> history(HotHatUser user){
+        return query("WHERE requester_uid=? ORDER BY created_at DESC LIMIT 200",user.uid()).stream()
+            .map(o->view(o,null,user.uid())).toList();
+    }
+}

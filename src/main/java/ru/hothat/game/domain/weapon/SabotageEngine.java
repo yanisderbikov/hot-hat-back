@@ -134,6 +134,44 @@ public final class SabotageEngine {
         return ReplacementClipRules.order(state, attacker, now, random);
     }
 
+    /** A prepared neuro clip is already paid for; only its owner can request this
+     * transition after the application service verifies the persisted order. */
+    public static boolean neuroRunning(MatchState state,long now) {
+        return state.getRecentEvents().stream().anyMatch(e -> "neuro_replacement".equals(e.type())
+                && e.gameNumber()==state.getGameNumber() && e.createdAtMs()+e.durationMs()>now);
+    }
+
+    public static boolean hasConflictingEffect(MatchState state,long now) {
+        for (EffectLock lock: EffectLock.values()) {
+            if (state.getLocks().busy(lock,now)) return true;
+        }
+        return state.getRecentEvents().stream().anyMatch(e -> !SabotageEvent.RECORD_TYPE.equals(e.type())
+                && e.gameNumber()==state.getGameNumber() && e.createdAtMs()+Math.max(1000,e.durationMs())>now);
+    }
+
+    public static boolean canApplyNeuro(MatchState state,String attacker,String target,long now) {
+        return state.sabotageAllowed() && state.getPhase()==MatchPhase.ACTIVE && !state.isPaused()
+                && state.isPlayer(attacker) && !state.activeRoster().contains(attacker)
+                && target!=null && state.activeRoster().contains(target)
+                && TurnRules.fitsInTurn(state,now,20000) && !hasConflictingEffect(state,now);
+    }
+
+    public SabotageEvent fireNeuro(MatchState state,MatchPlayer attacker,String orderId,String target) {
+        long now=clock.millis();
+        if (!canApplyNeuro(state,attacker.getUid(),target,now))
+            throw ApiException.of("NEURO_GAME_NOT_APPLICABLE",409);
+        if (attacker.getSabotageCooldownUntil()>now) throw ApiException.of("WEAPON_COOLDOWN",429);
+        // 10s content with a 6s transport/startup margin. No other effect can start.
+        long window=16000;
+        SabotageEvent event=new SabotageEvent("sab_"+java.util.UUID.randomUUID().toString().replace("-",""),
+                "neuro_replacement",null,orderId,state.getTurnId(),attacker.getUid(),attacker.displayName(),
+                target,now,window,state.getGameNumber(),null,null,null,null,null,null,null,null,null,null);
+        state.getLocks().occupy(EffectLock.REPLACEMENT,now+window);
+        attacker.setSabotageCooldownUntil(now+WeaponRegistry.COOLDOWN_MS);
+        remember(state,event);
+        return event;
+    }
+
     /** Общие правила стрельбы — те, что не зависят от вида оружия. */
     private void requireShootable(MatchState state, MatchPlayer attacker, Weapon weapon,
                                   boolean owner, long now) {
@@ -162,7 +200,7 @@ public final class SabotageEngine {
         if (!weapon.cooldownExempt() && attacker.getSabotageCooldownUntil() > now) {
             throw ApiException.of("WEAPON_COOLDOWN", 429);
         }
-        if (state.getLocks().replacementRunning(now) && !weapon.allowedDuringReplacement()) {
+        if (neuroRunning(state, now) || (state.getLocks().replacementRunning(now) && !weapon.allowedDuringReplacement())) {
             // Во время Подмены на сцене чужое лицо: другие эффекты сломали бы кадр.
             throw ApiException.of("REPLACEMENT_ACTIVE", 409);
         }

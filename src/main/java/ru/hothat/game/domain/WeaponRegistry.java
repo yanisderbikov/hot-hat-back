@@ -73,7 +73,7 @@ public final class WeaponRegistry {
                 EffectLock.VIDEO, true, false, true, ROOM_FOR_TEN_SECONDS, false, false, true));
         // Подмена бьёт не по объясняющему, а по тому, кого сняли заранее.
         put(weapons, new Weapon(WeaponType.REPLACEMENT, "replacement", 1, 10000,
-                EffectLock.REPLACEMENT, true, false, false, ROOM_FOR_TEN_SECONDS, false, false, false));
+                EffectLock.REPLACEMENT, true, false, false, 20000, false, false, false));
         // Маска Кита Пено — инструмент владельца сервиса: заряда у неё нет.
         put(weapons, new Weapon(WeaponType.MASK_KIT_PENOT, null, 0, 30000,
                 EffectLock.VIDEO, true, true, false, 0, false, false, true));
