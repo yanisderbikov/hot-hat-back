@@ -18,6 +18,16 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GameNeuroTimingTest {
+    @Test void eightRequestsFitOneCaptureAndEightProviderSlots(){
+        List<String> ids=java.util.stream.IntStream.range(0,8).mapToObj(i->java.util.UUID.randomUUID().toString()).toList();
+        assertEquals(ids,GameNeuroService.captureIds(ids.get(0),ids));
+        assertEquals(8,GameNeuroService.availableGameSlots(0));
+        assertEquals(1,GameNeuroService.availableGameSlots(7));
+        assertEquals(0,GameNeuroService.availableGameSlots(8));
+        assertEquals(0,GameNeuroService.availableGameSlots(20));
+        var ninth=new java.util.ArrayList<>(ids);ninth.add(java.util.UUID.randomUUID().toString());
+        assertThrows(ru.hothat.config.ApiException.class,()->GameNeuroService.captureIds(ids.get(0),ninth));
+    }
     @Test void usesActualTerminalCheckpointInsteadOfLaterPoll() {
         long start=Instant.parse("2026-12-16T10:00:00Z").toEpochMilli();
         var status=Map.<String,Object>of("timeline",List.of(

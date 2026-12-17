@@ -96,6 +96,7 @@ public class GameNeuroService {
             &&s.isNeuroHuman(requester)&&s.isNeuroHuman(target)
             &&s.activeRoster().contains(target)&&!s.activeRoster().contains(requester);
     }
+    static int availableGameSlots(int running){return Math.max(0,MAX_ROOM_PREPARATIONS-running);}
     private static boolean sameCaptureTurn(MatchState s,Order o,long now){
         return captureTargetAllowed(s,o.requester(),o.target())&&s.getGameNumber()==o.game()
             &&Objects.equals(s.getTurnId(),o.captureTurn())&&o.captureDeadline()!=null&&now<o.captureDeadline();
@@ -111,35 +112,73 @@ public class GameNeuroService {
         db.update("INSERT INTO neuro_game_consent(room_id,game_number,player_uid) VALUES (?,?,?) ON CONFLICT DO NOTHING",
             room,s.getGameNumber(),user.uid());
     }
-    /** Only the selected target may claim this single capture, never another camera. */
-    @Transactional
-    public boolean captureStart(HotHatUser user,String room,String id){
-        MatchState s=matches.read(room);requirePlayer(s,user.uid());requireAvailable(s);
-        Order o=targetCapture(user.uid(),room,id);
-        if(!"capturing".equals(o.state())||!hasConsent(s,user.uid())||!sameCaptureTurn(s,o,clock.millis())
-            ||TurnRules.remainingMs(s,clock.millis())<13000)return false;
-        int changed=db.update("UPDATE neuro_game_order SET capture_started_at=now(),updated_at=now() WHERE id=? AND state='capturing' AND capture_started_at IS NULL AND capture_deadline_at>now()",o.id());
-        if(changed==1&&o.testOrder())log.info("NEURO_GAME_TEST_CAPTURE_STARTED room={} game={} order={}",room,o.game(),o.id());
-        return changed==1;
+    // Up to eight opposing players can prepare one job each. Application is
+    // still serialized by the authoritative match lock and sabotage engine.
+    static final int MAX_ROOM_PREPARATIONS=8;
+    static List<String> captureIds(String first,List<String> additional){
+        LinkedHashSet<String> ids=new LinkedHashSet<>();
+        ids.add(validId(first));
+        if(additional!=null)for(String id:additional)ids.add(validId(id));
+        if(ids.size()>MAX_ROOM_PREPARATIONS)throw ApiException.of("NEURO_GAME_CAPTURE_BATCH_LIMIT",400);
+        return List.copyOf(ids);
     }
-    public void captureUpload(HotHatUser user,String room,String id,MultipartFile file)throws IOException{
+    /** One physical recording for orders already accepted on this target/turn.
+     * Distinct capture groups can overlap if a later opponent orders mid-recording. */
+    @Transactional
+    public List<String> captureStartGroup(HotHatUser user,String room,String first,List<String> additional){
         MatchState s=matches.read(room);requirePlayer(s,user.uid());requireAvailable(s);
-        Order o=targetCapture(user.uid(),room,id);
-        if(!"capturing".equals(o.state())||o.captureStarted()==null||!hasConsent(s,user.uid())||!sameCaptureTurn(s,o,clock.millis()))
+        if(!hasConsent(s,user.uid())||TurnRules.remainingMs(s,clock.millis())<13000)return List.of();
+        List<String> accepted=new ArrayList<>();
+        for(String id:captureIds(first,additional)){
+            Order o=targetCapture(user.uid(),room,id);
+            if(!"capturing".equals(o.state())||!sameCaptureTurn(s,o,clock.millis()))continue;
+            // PostgreSQL now() is constant throughout this transaction and
+            // identifies the single batch of requests present BEFORE recording.
+            int changed=db.update("UPDATE neuro_game_order SET capture_started_at=now(),updated_at=now() WHERE id=? AND state='capturing' AND capture_started_at IS NULL AND capture_deadline_at>now()",o.id());
+            if(changed==1){
+                accepted.add(o.id());
+                if(o.testOrder())log.info("NEURO_GAME_TEST_CAPTURE_STARTED room={} game={} order={}",room,o.game(),o.id());
+            }
+        }
+        return List.copyOf(accepted);
+    }
+    public void captureUpload(HotHatUser user,String room,String id,List<String> additional,MultipartFile file)throws IOException{
+        MatchState s=matches.read(room);requirePlayer(s,user.uid());requireAvailable(s);
+        Order anchor=targetCapture(user.uid(),room,id);
+        if(anchor.captureStarted()==null||!hasConsent(s,user.uid()))
             throw ApiException.of("NEURO_GAME_CAPTURE_EXPIRED",409);
+        List<Order> eligible=new ArrayList<>();
+        boolean alreadyUploaded=false;
+        for(String orderId:captureIds(id,additional)){
+            Order o=targetCapture(user.uid(),room,orderId);
+            if(!Objects.equals(anchor.captureStarted(),o.captureStarted())||!Objects.equals(anchor.captureTurn(),o.captureTurn())
+                    ||o.game()!=anchor.game())throw ApiException.of("NEURO_GAME_CAPTURE_BATCH_INVALID",409);
+            if(o.reference()!=null&&!"capturing".equals(o.state())){alreadyUploaded=true;continue;}
+            if("capturing".equals(o.state())&&sameCaptureTurn(s,o,clock.millis()))eligible.add(o);
+        }
+        if(eligible.isEmpty()){
+            if(alreadyUploaded)return; // a lost upload ACK never triggers a new generation
+            throw ApiException.of("NEURO_GAME_CAPTURE_EXPIRED",409);
+        }
         String mime=Objects.toString(file.getContentType(),"").split(";")[0];
-        if(file.isEmpty()||file.getSize()>16*1024*1024||!Set.of("video/mp4","video/webm").contains(mime))
+        if(file.isEmpty()||file.getSize()>8*1024*1024||!Set.of("video/mp4","video/webm").contains(mime))
             throw ApiException.of("NEURO_GAME_REFERENCE_INVALID",400);
         String key="neuro-game/references/"+UUID.randomUUID()+(mime.equals("video/mp4")?".mp4":".webm");
         storage.put(key,file.getBytes(),mime);
-        if(!sameCaptureTurn(matches.read(room),o,clock.millis())){
-            storage.delete(key);throw ApiException.of("NEURO_GAME_CAPTURE_EXPIRED",409);
+        int completed=0;
+        MatchState current=matches.read(room);
+        for(Order o:eligible){
+            if(!sameCaptureTurn(current,o,clock.millis()))continue;
+            int changed=db.update("UPDATE neuro_game_order SET reference_key=?,reference_mime=?,capture_finished_at=now(),state='queued',updated_at=now() WHERE id=? AND state='capturing' AND capture_started_at IS NOT NULL AND capture_deadline_at>now()",key,mime,o.id());
+            if(changed==1){
+                completed++;
+                if(o.testOrder())log.info("NEURO_GAME_TEST_CAPTURE_READY room={} game={} order={} captureElapsedMs={}",room,o.game(),o.id(),Math.max(0,clock.millis()-o.captureStarted()));
+            }
         }
-        // Conditional transition ensures a late/duplicate upload never starts a job.
-        int changed=db.update("UPDATE neuro_game_order SET reference_key=?,reference_mime=?,capture_finished_at=now(),state='queued',updated_at=now() WHERE id=? AND state='capturing' AND capture_started_at IS NOT NULL AND capture_deadline_at>now()",
-            key,mime,o.id());
-        if(changed!=1){storage.delete(key);throw ApiException.of("NEURO_GAME_CAPTURE_EXPIRED",409);}
-        if(o.testOrder())log.info("NEURO_GAME_TEST_CAPTURE_READY room={} game={} order={} captureElapsedMs={}",room,o.game(),o.id(),Math.max(0,clock.millis()-o.captureStarted()));
+        if(completed==0){
+            storage.delete(key);
+            if(!alreadyUploaded)throw ApiException.of("NEURO_GAME_CAPTURE_EXPIRED",409);
+        }
     }
     public void captureAbort(HotHatUser user,String room,String id,String code){
         Order o=targetCapture(user.uid(),room,id);
@@ -254,6 +293,8 @@ public class GameNeuroService {
         MatchPlayer player=session.player(user.uid());
         if(!testOrder && player.ammo("replacement")<=0)throw ApiException.of("NO_AMMO",409);
         if(participantBusy(user.uid()))throw ApiException.of("NEURO_GAME_BUSY",409);
+        Integer roomPreparing=db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE room_id=? AND game_number=? AND state IN ('capturing','queued','starting','processing')",Integer.class,room,s.getGameNumber());
+        if(roomPreparing!=null&&roomPreparing>=MAX_ROOM_PREPARATIONS)throw ApiException.of("NEURO_GAME_ROOM_BUSY",409);
         if(!testOrder&&maxOrdersPerDay>0){
             Integer count=db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE NOT test_order AND created_at >= now()-interval '24 hours'",Integer.class);
             if(count!=null && count>=maxOrdersPerDay)throw ApiException.of("NEURO_GAME_BUDGET_LIMIT",409);
@@ -346,7 +387,7 @@ public class GameNeuroService {
     @jakarta.annotation.PreDestroy
     void shutdownNeuroWorker(){neuroWorker.shutdownNow();}
     public void work(){
-        db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL WHERE applied_at < now()-interval '17 seconds' AND played_at IS NULL");
+        db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL WHERE applied_at < now()-interval '19 seconds' AND played_at IS NULL");
         for(Order o:query("WHERE state='capturing' AND capture_deadline_at<=now() ORDER BY created_at LIMIT 100"))
             finish(o,"failed",Map.of("error","NEURO_GAME_CAPTURE_TIMEOUT"));
         for(Order o:query("WHERE state IN ('starting','processing') ORDER BY created_at LIMIT 100")){
@@ -365,7 +406,10 @@ public class GameNeuroService {
             }
         }
         if(!pilot.gamePhotoReady())return;
-        for(Order o:query("WHERE state='queued' AND ((test_order AND ?) OR (NOT test_order AND ?)) ORDER BY created_at LIMIT 1",mixedTestEnabled,normalEnabled())){
+        Integer running=db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE state IN ('starting','processing')",Integer.class);
+        int availableSlots=availableGameSlots(Objects.requireNonNullElse(running,0));
+        if(availableSlots==0)return;
+        for(Order o:query("WHERE state='queued' AND ((test_order AND ?) OR (NOT test_order AND ?)) ORDER BY created_at,id LIMIT ?",mixedTestEnabled,normalEnabled(),availableSlots)){
             if(db.update("UPDATE neuro_game_order SET state='starting',generation_started_at=now(),updated_at=now() WHERE id=? AND state='queued'",o.id())!=1)continue;
             try{
                 byte[] reference=storage.get(o.reference());

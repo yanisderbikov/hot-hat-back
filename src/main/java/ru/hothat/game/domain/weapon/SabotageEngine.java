@@ -161,8 +161,8 @@ public final class SabotageEngine {
         if (!canApplyNeuro(state,attacker.getUid(),target,now))
             throw ApiException.of("NEURO_GAME_NOT_APPLICABLE",409);
         if (attacker.getSabotageCooldownUntil()>now) throw ApiException.of("WEAPON_COOLDOWN",429);
-        // 10s content with a 6s transport/startup margin. No other effect can start.
-        long window=16000;
+        // 10s content with an 8s transport/matte startup margin. No other effect can start.
+        long window=18000;
         SabotageEvent event=new SabotageEvent("sab_"+java.util.UUID.randomUUID().toString().replace("-",""),
                 "neuro_replacement",null,orderId,state.getTurnId(),attacker.getUid(),attacker.displayName(),
                 target,now,window,state.getGameNumber(),null,null,null,null,null,null,null,null,null,null);

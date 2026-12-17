@@ -27,9 +27,9 @@ class NeuroGameRulesTest {
         assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isFalse();
         assertThatThrownBy(()->sabotage.fire(state,attacker,new SabotageCommand(WeaponType.TOMATO,Matches.CAT,null,null,.5,.5,null,false)))
             .isInstanceOf(ApiException.class);
-        clock.advance(16001);
+        clock.advance(18001);
         assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isTrue();
-        clock.advance(24000);
+        clock.advance(22000);
         assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isFalse();
     }
     @Test void mixedTestAllowsOnlyHumansAndDoesNotUnlockOtherAdvancedWeapons() {
@@ -52,9 +52,9 @@ class NeuroGameRulesTest {
         sabotage.fireNeuro(state,attacker,"order",Matches.ANN);
         assertThat(attacker.ammo("replacement")).isZero();
         assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isFalse();
-        clock.advance(16001);
+        clock.advance(18001);
         assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isTrue();
-        clock.advance(24000);
+        clock.advance(22000);
         assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isFalse();
         var demo=new MatchState("hat-0123456789abcdef",true,true,false,Set.of(Matches.BOB,Matches.CAT,Matches.DAN),60);
         Matches.start(engine,demo,List.of("лес","небо"));engine.beginTurn(demo,Matches.ANN);
@@ -70,3 +70,4 @@ class NeuroGameRulesTest {
         assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isFalse();
     }
 }
+

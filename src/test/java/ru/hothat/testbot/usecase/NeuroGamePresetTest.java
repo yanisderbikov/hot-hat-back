@@ -33,6 +33,27 @@ class NeuroGamePresetTest {
         assertThrows(ResponseStatusException.class,()->NeuroGamePreset.CUSTOM.scene("Говорит «"+"слово ".repeat(21)+"»"));
         assertThrows(ResponseStatusException.class,()->NeuroGamePreset.FRUTINI.scene("Новый сценарий"));
     }
+    @Test void allCustomPhrasesAreVoicedAndNoSilentMouthDirections(){
+        var scene=NeuroGamePreset.CUSTOM.scene("Говорит «Привет!», затем поднимает кулак и говорит «Мяу!»");
+        assertEquals("Привет! ... Мяу!",scene.spokenText());
+        assertTrue(scene.videoPrompt().contains("Привет! ... Мяу!"));
+        assertTrue(scene.videoPrompt().contains("After the final audible syllable"));
+        assertThrows(ResponseStatusException.class,()->NeuroGamePreset.CUSTOM.scene("Говорит «Привет», затем говорит ещё что-то"));
+        for(var p:NeuroGamePreset.values())if(p!=NeuroGamePreset.CUSTOM){
+            assertTrue(p.scene().videoPrompt().contains("Every articulated syllable"));
+            assertTrue(p.scene().videoPrompt().contains("closed-mouth reaction"));
+        }
+    }
+    @Test void audioEndpointIgnoresPaddedSilence()throws Exception{
+        byte[] pcm=new byte[24000*10*2];
+        for(int i=0;i<24000*7;i++){short value=(short)(10000*Math.sin(2*Math.PI*i/80));pcm[2*i]=(byte)value;pcm[2*i+1]=(byte)(value>>8);}
+        var wav=new java.io.ByteArrayOutputStream();
+        var format=new javax.sound.sampled.AudioFormat(24000,16,1,true,false);
+        try(var input=new javax.sound.sampled.AudioInputStream(new java.io.ByteArrayInputStream(pcm),format,24000*10)){
+            javax.sound.sampled.AudioSystem.write(input,javax.sound.sampled.AudioFileFormat.Type.WAVE,wav);
+        }
+        assertEquals(7.0,NeuroReplacementPilotService.lastAudibleWavSecond(wav.toByteArray()),0.11);
+    }
     @Test void advertisingDeliveriesAreDifferentAndNoLegacyExtraLine() {
         assertTrue(NeuroGamePreset.FRUTINI.scene().speechStyle().contains("rap"));
         assertTrue(NeuroGamePreset.KETCHUP.scene().speechStyle().contains("a cappella"));
@@ -45,4 +66,5 @@ class NeuroGamePresetTest {
         assertTrue(NeuroGamePreset.BOILING.scene().videoPrompt().contains("point briefly"));
     }
 }
+
 

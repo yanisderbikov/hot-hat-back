@@ -42,7 +42,8 @@ public enum NeuroGamePreset {
         return new NeuroScenePlan(id,words,10,.35,
             "Photorealistic continuous fixed webcam performance, exactly ten seconds. Use the three photographs only for the same person's identity, hair, clothes, room, lighting and framing. Turn the face toward the camera, make direct eye contact, natural blink and expression. "
             +movement+" Keep the gestures compact, synchronized with speech and within the webcam crop; never create props. "
-            +style+" The only Russian dialogue is «"+words+"». Match the supplied audio exactly, including lips, jaw, rhythm and pauses. Finish the phrase before the end. No additional words, voice, music, props, cuts, captions or other people.",
-            "Perform ONLY the supplied Russian text exactly once, without speaking these instructions. "+style+" Complete within nine seconds; no backing music or added words.");
+            +style+" The only Russian dialogue is «"+words+"». Match the supplied audio exactly, including lips, jaw, rhythm and pauses. Every articulated syllable MUST have matching audible speech or singing in the supplied audio. During silent pauses and after the last audible syllable, keep lips naturally closed and jaw relaxed. Use ONLY eyes, eyebrows, shoulders and hands for silent reactions. Never mime, whisper, repeat the line, mouth unrelated words or continue speaking after the audio ends. Finish with a closed-mouth reaction. No additional words, voice, music, props, cuts, captions or other people.",
+            "Perform ONLY the supplied Russian text exactly once, without speaking these instructions. "+style+" Use a natural expressive pace across the available time, finish within nine seconds; no backing music or added words.");
     }
 }
+

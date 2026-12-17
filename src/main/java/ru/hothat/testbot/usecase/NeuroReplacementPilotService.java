@@ -134,6 +134,20 @@ public class NeuroReplacementPilotService {
         worker.setDaemon(true);
         return worker;
     });
+    // Game orders wait on remote providers most of their lifetime. Eight
+    // independent I/O workers, but native media stages share ONE fair permit.
+    // Do not increase the general lab executor or parallel FFmpeg workload.
+    private final ExecutorService gameExecutor = Executors.newFixedThreadPool(8, task -> {
+        Thread worker = new Thread(task,"neuro-game-provider");
+        worker.setDaemon(true);
+        return worker;
+    });
+    private ExecutorService executorFor(Job job){return gamePhotoMode(job)?gameExecutor:executor;}
+    private <T> T gameMedia(Job job,Callable<T> operation) throws Exception {
+        if(!gamePhotoMode(job))return operation.call();
+        gameFinalizationPermit.acquire();
+        try{return operation.call();}finally{gameFinalizationPermit.release();}
+    }
     // A paid MP4 recovery can decode/encode HD video. Never perform that work
     // in an HTTP GET handler or run concurrent heavyweight repair processes.
     private final ExecutorService recoveryExecutor = Executors.newSingleThreadExecutor(task -> {
@@ -142,7 +156,7 @@ public class NeuroReplacementPilotService {
         return worker;
     });
     private final Map<String, Job> byRoom = new ConcurrentHashMap<>();
-    // Railway backend has 1 GB RAM. A concurrent native HD transcode can
+    // Keep the Railway backend media working set bounded. A concurrent native HD transcode can
     // OOM-kill the entire API; only one no-charge character export at a time.
     private final Semaphore gameFinalizationPermit = new Semaphore(1, true);
     private final Semaphore characterTranscodePermit = new Semaphore(1);
@@ -325,7 +339,7 @@ public class NeuroReplacementPilotService {
                 // job that the recovery worker will update. Otherwise a GET
                 // racing ApplicationReadyEvent can cache an orphaned object.
                 byRoom.put(job.roomId, job);
-                executor.execute(() -> {
+                executorFor(job).execute(() -> {
                     try {
                         process(job, objectStore.get(job.sourceCameraKey), job.cameraMime,
                                 objectStore.get(job.sourceVoiceKey),job.voiceMime,job.startSeconds);
@@ -1609,7 +1623,13 @@ public class NeuroReplacementPilotService {
     }
 
     private static NeuroScenePlan plannedSceneForJob(Job job) {
-        if(gamePhotoMode(job)) return NeuroGamePreset.of(job.sceneAssignment).scene(job.providerRequests.get("__diag.gameCustomScenario"));
+        if(gamePhotoMode(job)){
+            NeuroGamePreset preset=NeuroGamePreset.of(job.sceneAssignment);
+            String custom=job.providerRequests.get("__diag.gameCustomScenario");
+            if(preset==NeuroGamePreset.CUSTOM&&!"2".equals(job.providerRequests.get("__diag.gameSceneVersion")))
+                return NeuroGameCustomScene.planHistorical(custom);
+            return preset.scene(custom);
+        }
         if(songMode(job)||songNativeMode(job)||photoNativeMode(job))return songScene();
         if(job.sceneAssignment==null || job.sceneAssignment.isBlank())return null;
         if(isCharacterWorkflow(job))
@@ -1919,7 +1939,9 @@ public class NeuroReplacementPilotService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_MP4_OR_WEBM_REQUIRED");
         byte[] voice;
         List<byte[]> images=new ArrayList<>();
+        boolean gamePermit=false;
         try {
+            if(fixedId!=null){gameFinalizationPermit.acquire();gamePermit=true;}
             MediaProbe media=probeMp4(camera);
             if(!media.video||!media.audio||!Double.isFinite(media.seconds)||media.seconds<9.8||media.seconds>30.5)
                 throw new IOException("NEURO_NATIVE_PHOTO_NEEDS_10_TO_30_SECONDS_WITH_AUDIO");
@@ -1929,12 +1951,13 @@ public class NeuroReplacementPilotService {
             for(double fraction:new double[]{0.15,0.45,0.75})
                 images.add(extractRoomStillFromCamera(camera,mime,media.seconds*fraction));
         }catch(Exception e){
+            if(e instanceof InterruptedException)Thread.currentThread().interrupt();
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"NEURO_NATIVE_PHOTO_MEDIA_PREFLIGHT_FAILED_NO_CHARGE",e);
-        }
+        }finally{if(gamePermit)gameFinalizationPermit.release();}
         Job job=new Job(fixedId==null?UUID.randomUUID().toString():fixedId,roomId,ownerUid);
         job.sceneAssignment=assignment;
         job.providerRequests.put("__diag.originalAssignment",assignment);
-        if(scenario!=null)job.providerRequests.put("__diag.gameCustomScenario",scenario);
+        if(scenario!=null){job.providerRequests.put("__diag.gameCustomScenario",scenario);job.providerRequests.put("__diag.gameSceneVersion","2");}
         job.providerRequests.put("character-mode",UPLOAD_MODE);
         job.providerRequests.put(JOB_VIDEO_MODEL_KEY,WAN_VIDEO_MODEL_ID);
         job.cameraMime=mime;job.voiceMime="audio/wav";job.startSeconds=0;
@@ -1953,7 +1976,17 @@ public class NeuroReplacementPilotService {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"NEURO_NATIVE_PHOTO_ARCHIVE_FAILED_NO_CHARGE",e);
         }
         byRoom.put(roomId,job);
-        executor.execute(()->process(job,camera,mime,voice,"audio/wav",0));
+        if(gamePhotoMode(job)){
+            gameExecutor.execute(()->{
+                try{process(job,objectStore.get(job.sourceCameraKey),mime,
+                        objectStore.get(job.sourceVoiceKey),"audio/wav",0);}
+                catch(Exception error){
+                    if(error instanceof InterruptedException||Thread.currentThread().isInterrupted())return;
+                    job.state="failed";job.stage="Не удалось прочитать архив референсов";
+                    job.error="NEURO_GAME_REFERENCE_READ_FAILED";checkpoint(job);
+                }
+            });
+        }else executor.execute(()->process(job,camera,mime,voice,"audio/wav",0));
         return snapshot(job);
     }
 
@@ -3940,11 +3973,13 @@ public class NeuroReplacementPilotService {
                 : "Проверка длины TTS до Chatterbox и Kling";
         checkpoint(job);
         double maxTempo=(songNativeMode(job)||photoNativeMode(job))?MAX_NATIVE_SONG_SPEECH_TEMPO:MAX_SAFE_SPEECH_TEMPO;
-        verifyExpressiveSpeechDuration(tts,scene,maxTempo);
-        byte[] refVoice=transcodeMedia(referenceVoice,
-                voiceMime.contains("wav")?"wav":
-                        voiceMime.equals("audio/mp4")?"m4a":"webm",
-                "wav",false,0);
+        byte[] refVoice=gameMedia(job,()->{
+            verifyExpressiveSpeechDuration(tts,scene,maxTempo);
+            // The game input is already preflight-validated PCM WAV.
+            if(gamePhotoMode(job)&&voiceMime.equals("audio/wav"))return referenceVoice;
+            return transcodeMedia(referenceVoice,voiceMime.contains("wav")?"wav":
+                    voiceMime.equals("audio/mp4")?"m4a":"webm","wav",false,0);
+        });
         job.stage="GenAPI Chatterbox: переношу индивидуальный голос";checkpoint(job);
         String transferred=paidStage(job,"chatterbox-speech",
                 ()->submitMultipart("chatterbox-speech",
@@ -3954,7 +3989,7 @@ public class NeuroReplacementPilotService {
                 ? "Проверка полного голоса и темпа перед Wan 3"
                 : "Проверка полного голоса и темпа до Kling";
         checkpoint(job);
-        double tempo=verifyExpressiveSpeechDuration(transferred,scene,maxTempo);
+        double tempo=gameMedia(job,()->verifyExpressiveSpeechDuration(transferred,scene,maxTempo));
         return new NeuroVoiceReady(transferred,tempo);
     }
 
@@ -4092,8 +4127,9 @@ public class NeuroReplacementPilotService {
                 if(!usingWan || preparedVoice==null)
                     throw new IOException("NEURO_NATIVE_WAN_AND_VOICE_REQUIRED");
                 // Use the complete aligned WAV BEFORE the expensive video POST.
-                String speech=alignSpeechToActingTimeline(job,preparedVoice.audioUrl(),
-                        scene,preparedVoice.tempo());
+                NeuroVoiceReady audioReady=preparedVoice;
+                String speech=gameMedia(job,()->alignSpeechToActingTimeline(job,audioReady.audioUrl(),
+                        scene,audioReady.tempo()));
                 checkGenApiMediaDownload(speech,"audio/wav");
                 klingFields=photoNativeMode(job)?wanPhotoNativeFields(job,scene,photoUrls,speech):
                         wanNativeReferenceFields(scene,cleanVideo,cleanImage,speech);
@@ -4420,8 +4456,14 @@ public class NeuroReplacementPilotService {
                 "Look directly into the camera and sing the Russian line a cappella: «"+SONG_FIRST+"». "+
                 "Stretch the vowel in могууууу. Follow the supplied singing audio exactly: match its timing, voice, breathing, "+
                 "vowels, lips, jaw and cheeks. After the sung line raise one clenched fist toward the camera in a playful warning, "+
-                "then say «мяу» in sync with the audio before the clip ends. Natural hands, fingers and face occlusion. "+
+                "then say «мяу» in sync with the audio before the clip ends. Keep lips closed and jaw relaxed whenever audio is silent, including after мяу. Never mime further speech. Natural hands, fingers and face occlusion. "+
                 "Do not add words, voices, music, captions or props. Generate all movement together with audio.";
+        if(gamePhotoMode(job)){
+            String end=job.providerRequests.get("__diag.gameSpeechEndSeconds");
+            if(end!=null&&end.matches("[0-9]{1,2}[.][0-9]"))
+                prompt+=" Audio timing: the last audible syllable is approximately at "+end+
+                        " seconds. After that point, lips remain naturally closed and jaw still until the end; silent facial expressions and hand gestures only. The audio is authoritative.";
+        }
         return Map.of("prompt",prompt,"image_urls",List.copyOf(images),"audio_urls",List.of(audioUrl),
                 "duration",scene.durationSeconds(),"resolution","720p","aspect_ratio","16:9",
                 "audio",true,"enable_prompt_expansion",false);
@@ -5892,11 +5934,39 @@ public class NeuroReplacementPilotService {
                 throw new IOException("NEURO_ALIGNED_VOICE_SIZE_INVALID");
             }
             String keyPath="neuro-replacements/"+job.ownerUid+"/"+job.id+"-lipsync-voice.wav";
-            objectStore.put(keyPath,Files.readAllBytes(output),"audio/wav");
+            byte[] aligned=Files.readAllBytes(output);
+            if(gamePhotoMode(job)){
+                double end=lastAudibleWavSecond(aligned);
+                if(end>0)job.providerRequests.put("__diag.gameSpeechEndSeconds",
+                        String.format(java.util.Locale.ROOT,"%.1f",end));
+            }
+            objectStore.put(keyPath,aligned,"audio/wav");
             return cleanGenApiInputUrl(job,keyPath,"wav");
         } finally {
             Files.deleteIfExists(source);
             Files.deleteIfExists(output);
+        }
+    }
+
+    /** PCM speech energy from the exact aligned WAV passed to Wan.
+     * Use an approximate audible endpoint, not the padded file duration. */
+    static double lastAudibleWavSecond(byte[] wav)throws Exception{
+        try(var stream=javax.sound.sampled.AudioSystem.getAudioInputStream(new java.io.ByteArrayInputStream(wav))){
+            var format=stream.getFormat();
+            if(format.getChannels()!=1||format.getSampleSizeInBits()!=16||format.isBigEndian())return 0;
+            int samples=Math.max(1,Math.round(format.getSampleRate()/10));
+            byte[] frame=new byte[2*samples];
+            double last=0;int index=0,n;
+            while((n=stream.readNBytes(frame,0,frame.length))>1){
+                double energy=0;
+                for(int i=0;i+1<n;i+=2){
+                    short sample=(short)((frame[i]&255)|(frame[i+1]<<8));
+                    double value=sample/32768.0;energy+=value*value;
+                }
+                if(Math.sqrt(energy/(n/2))>.012)last=(index+n/2)/format.getSampleRate();
+                index+=n/2;
+            }
+            return last;
         }
     }
 
@@ -6322,6 +6392,7 @@ public class NeuroReplacementPilotService {
     @PreDestroy
     public void close() {
         executor.shutdownNow();
+        gameExecutor.shutdownNow();
         recoveryExecutor.shutdownNow();
     }
 

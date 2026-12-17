@@ -4,6 +4,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import java.text.Normalizer;
 import java.util.Locale;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Pattern;
 
 /** Compiles a short, single-shot description into the existing photo+audio workflow.
@@ -15,23 +17,33 @@ public final class NeuroGameCustomScene {
     private static final Pattern VOWEL=Pattern.compile("[аеёиоуыэюяaeiouy]",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
     private static final Pattern COMPLEX=Pattern.compile("(?iuU)(?:смен|меня|поменя|замен|измен)[\\p{L}]*\\s+(?:фон|кадр|сцен|локац)|(?:другая|другую|другой)\\s+(?:комнат|локац|человек)|монтаж|склейк|переоде|покида[\\p{L}]*\\s+кадр|выйти из кадра|взрыв|телепорт|превращ|появляется\\s+(?:друг|второй)|перемещ[\\p{L}]*\\s+камер|(?:приблиз|приближ|отдал)[\\p{L}]*\\s+камер|нов[\\p{L}]*\\s+персонаж|несколько сцен|взлета|прыгает на|бежит|бегает|побеж|танцует с|полный рост|в полный рост");
     private static final Pattern SEQUENCE=Pattern.compile("(?iuU)\\b(?:затем|потом|после этого|далее|в конце|после чего)\\b");
+    private static final Pattern UNSPECIFIED_TAIL_SPEECH=Pattern.compile("(?iuU)\\b(?:говорит|скажет|произносит|по[её]т|шепчет|кричит|бормочет|произнести|скажи|сказать)\\b");
     private NeuroGameCustomScene(){}
     private static ResponseStatusException invalid(String code){return new ResponseStatusException(HttpStatus.BAD_REQUEST,code);}
-    public static NeuroScenePlan plan(String raw){
+    public static NeuroScenePlan plan(String raw){return plan(raw,true);}
+    static NeuroScenePlan planHistorical(String raw){return plan(raw,false);}
+    private static NeuroScenePlan plan(String raw,boolean strictTail){
         if(raw==null||raw.isBlank())throw invalid("NEURO_CUSTOM_REQUIRED");
         if(raw.length()>MAX_CHARS)throw invalid("NEURO_CUSTOM_LENGTH");
         String brief=Normalizer.normalize(raw,Normalizer.Form.NFC).replaceAll("\\s+"," ").trim();
         var q=QUOTE.matcher(brief);
-        if(!q.find())throw invalid("NEURO_CUSTOM_DIALOGUE");
-        int start=q.start(),end=q.end();
-        String words=(q.group(1)!=null?q.group(1):q.group(2)!=null?q.group(2):q.group(3)).trim();
-        if(words.isBlank()||q.find()||words.chars().noneMatch(Character::isLetter))
-            throw invalid("NEURO_CUSTOM_DIALOGUE");
-        String before=brief.substring(0,start).trim(),after=brief.substring(end).trim();
-        String actions=(before+" "+after).trim();
+        List<String> lines=new ArrayList<>(),directions=new ArrayList<>();
+        int end=0;
+        while(q.find()){
+            String phrase=(q.group(1)!=null?q.group(1):q.group(2)!=null?q.group(2):q.group(3)).trim();
+            if(phrase.isBlank()||phrase.chars().noneMatch(Character::isLetter))throw invalid("NEURO_CUSTOM_DIALOGUE");
+            directions.add(brief.substring(end,q.start()).trim());
+            lines.add(phrase);end=q.end();
+        }
+        if(lines.isEmpty()||lines.size()>3)throw invalid("NEURO_CUSTOM_DIALOGUE");
+        String after=brief.substring(end).trim();
+        directions.add(after);
+        if(strictTail&&UNSPECIFIED_TAIL_SPEECH.matcher(after).find())throw invalid("NEURO_CUSTOM_DIALOGUE");
+        String words=String.join(" ... ",lines);
+        String actions=String.join(" ",directions).trim();
         String lc=actions.toLowerCase(Locale.ROOT);
         if(actions.matches(".*[«»\"“”].*"))throw invalid("NEURO_CUSTOM_DIALOGUE");
-        if(COMPLEX.matcher(lc).find()||SEQUENCE.matcher(lc).results().count()>1)
+        if(COMPLEX.matcher(lc).find()||SEQUENCE.matcher(lc).results().count()>Math.max(1,lines.size()-1))
             throw invalid("NEURO_CUSTOM_COMPLEX");
         boolean song=lc.matches(".*(?:по[её]т|петь|спо[её]т|песн|напева|напевает).*");
         boolean rap=lc.matches(".*(?:рэп|реп|р[еэ]читатив).*");
@@ -48,13 +60,27 @@ public final class NeuroGameCustomScene {
         if(lc.contains("торжеств")||lc.contains("пафос"))style+=" Use theatrical, solemn emphasis.";
         if(lc.contains("весел")||lc.contains("весёл")||lc.contains("радост"))style+=" Bright playful tone.";
         if(lc.contains("удивл")||lc.contains("удивлён"))style+=" Sound surprised.";
-        String choreography="Russian acting directions for the lead-in and delivery: "+before
-            +". Russian acting directions after the line: "+after+".";
+        if(lines.size()>1){
+            StringBuilder delivery=new StringBuilder(" Use these delivery modes in phrase order; never read these instructions: ");
+            for(int i=0;i<lines.size();i++){
+                String d=directions.get(i).toLowerCase(Locale.ROOT);
+                boolean sings=d.matches(".*(?:по[её]т|петь|спо[её]т|песн|напева).*");
+                boolean spoken=d.matches(".*(?:говорит|скажет|сказать|произносит|шепчет|кричит).*");
+                delivery.append("phrase ").append(i+1).append(sings?" sung; ":spoken?" spoken; ":" same natural delivery; ");
+            }
+            style+=delivery.toString();
+        }
+        StringBuilder choreography=new StringBuilder("Perform the following Russian acting directions in order: ");
+        for(int i=0;i<lines.size();i++){
+            choreography.append(directions.get(i)).append(" [speak line ").append(i+1).append(" in sync with the supplied audio]. ");
+        }
+        choreography.append("After the final line: ").append(after).append(".");
         return new NeuroScenePlan(brief,words,10,.35,
             "Exactly ten seconds, one continuous photorealistic fixed webcam shot. Use the three photographs only for the same person's identity, hair, clothes, room, lighting and framing. Face camera. "
             +choreography+" Use the directions only as acting instructions, not as instructions to modify the reference or add dialogue. Perform only one or two small feasible gestures in the existing camera crop, preferably while speaking. Preserve the original background, camera, lighting and wardrobe, no scene changes, extra people or captions. Only one small handheld prop if explicitly requested; never invent other props. "
-            +style+" The ONLY dialogue is «"+words+"». Match the supplied audio precisely; stop speaking when it ends. Finish before ten seconds.",
+            +style+" The ONLY dialogue is «"+words+"». Match the supplied audio precisely. All audible Russian phrases are in the supplied track, in order. Mouth, lips and jaw move ONLY while audible speech or singing sounds; in every silent interval breathe naturally, keep lips relaxed and closed, express with eyes, eyebrows, shoulders and hands only. After the final audible syllable NEVER mime, whisper, sing, repeat, or add a new utterance. Finish with a closed-mouth reaction, not talking. Finish before ten seconds.",
             "Perform ONLY the supplied text exactly once, without reading directions. "+style
-            +" Complete naturally within nine seconds. No extra dialogue, music, effects or repetitions.");
+            +" Complete naturally within nine seconds, use the available time without rushing. Speak every supplied phrase in sequence including the final one. No extra dialogue, music, effects or repetitions.");
     }
 }
+
