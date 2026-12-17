@@ -147,7 +147,8 @@ class SettingsTests(unittest.TestCase):
         end=source.index('elif result.get("reason") == "FORM_NOT_EXACT" and is_duo:',start)
         scored=source[start:end]
         self.assertIn('if active_prompt_key == candidate_card_key:',scored)
-        self.assertIn('await card_prompts.close()',scored)
+        self.assertIn('active_prompt_key = None',scored)
+        self.assertNotIn('await card_prompts.close()',scored)  # watcher owns the new-card handoff
         self.assertIn('else:\n                            logger.info(',scored)
         self.assertNotIn('active_prompt_key = None\n                        await card_prompts.close()',scored)
 
@@ -278,8 +279,8 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("from livekit.plugins import silero",source)
         self.assertIn("server.setup_fnc = _prewarm_vad",source)
         self.assertIn('vad=ctx.proc.userdata["vad"]',source)
-        self.assertIn("min_speech_duration=0.12",source)
-        self.assertIn("min_silence_duration=0.35",source)
+        self.assertIn("min_speech_duration=0.10",source)
+        self.assertIn("min_silence_duration=0.27",source)
         self.assertIn("livekit-agents[silero]",requirements)
         self.assertIn("RUN python agent.py download-files",docker)
 
