@@ -184,13 +184,16 @@ public final class SabotageEngine {
         if (state.getExplainerUid() == null || state.getExplainerUid().isBlank()) {
             throw ApiException.of("EXPLAINER_MISSING", 409);
         }
-        if (weapon.advanced() && !state.sabotageAllowed()) {
-            // Расширенный арсенал живёт только в режиме диверсий и не в тестовой комнате.
+        if (weapon.advanced() && !state.isSabotageMode()) {
+            // Расширенный арсенал одинаков в реальном и тестовом режиме диверсий.
             throw ApiException.of("WEAPON_INVALID", 409);
         }
         if (weapon.ownerOnly() && !owner) {
             throw ApiException.of("OWNER_ONLY", 403);
         }
+        // Kits retain the legacy owner-only classic preview, but are shared in sabotage games.
+        if ((weapon.type().code().startsWith("mask_kit3_") || weapon.type()==WeaponType.MASK_KIT_ZHIRIK)
+                && !state.isSabotageMode() && !owner) throw ApiException.of("WEAPON_INVALID",409);
         if (!state.isPlayer(attacker.getUid())) {
             throw ApiException.of("WEAPON_NOT_ELIGIBLE", 403);
         }

@@ -365,7 +365,7 @@ class SettingsTests(unittest.TestCase):
         from config import DUET_BACKEND_INSTRUCTIONS, DUET_VOICE_INSTRUCTIONS
         ast.parse(source)
         self.assertIn('"allow_interruptions": True',source)
-        self.assertIn('"min_interruption_duration": 0.15',source)
+        self.assertIn('"min_interruption_duration": 0.08',source)
         self.assertIn("async def stop_stale_explanation(*, verified_score: bool = False)",source)
         self.assertIn("await stop_stale_explanation(verified_score=True)",source)
         self.assertIn('if result.get("turnClosed"):',source)
@@ -374,7 +374,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn('if mode == "game" and not scripted_partner:',source)
         self.assertIn('if mode != "game" or scripted_partner or not is_duo:',source)
         self.assertIn("session.generate_reply(instructions=(",source)
-        self.assertIn('await asyncio.sleep(0.22 if role in ("explainer","guesser")',source)
+        self.assertIn('await asyncio.sleep(0.15 if role in ("explainer","guesser")',source)
         self.assertIn("ПЕРЕБИВ",DUET_VOICE_INSTRUCTIONS)
         self.assertIn("INTERRUPTS",DUET_BACKEND_INSTRUCTIONS)
         self.assertIn("Peer voice score: mode=",source)

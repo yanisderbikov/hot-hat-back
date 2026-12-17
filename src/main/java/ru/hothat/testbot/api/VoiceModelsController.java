@@ -28,7 +28,7 @@ public class VoiceModelsController {
     }
     @GetMapping("/voices/available")
     public Map<String,Object> available(@AuthenticationPrincipal HotHatUser user){
-        return Map.of("profiles",gateway.available().stream().filter(p->!"vitya".equals(p)||(user!=null&&user.owner())).sorted().toList());
+        return Map.of("profiles",gateway.available().stream().sorted().toList());
     }
     @PreAuthorize("hasRole('OWNER')")
     @PostMapping("/admin/voices/{profile}/archive/status")
@@ -99,3 +99,4 @@ public class VoiceModelsController {
         return bytes;
     }
 }
+

@@ -90,11 +90,11 @@ public class GameNeuroController {
     public ResponseEntity<byte[]> playback(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id){
         return video(service.playback(user,roomId,id));
     }
-    public record PlaybackResult(String eventId,boolean played){}
+    public record PlaybackResult(String eventId,boolean played,String errorCode){}
     @PostMapping("/{roomId}/neuro/orders/{id}/playback-result")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public ResponseEntity<Void> playbackResult(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id,@RequestBody PlaybackResult req){
-        service.playbackResult(user,roomId,id,req.eventId(),req.played());return ResponseEntity.noContent().build();
+        service.playbackResult(user,roomId,id,req.eventId(),req.played(),req.errorCode());return ResponseEntity.noContent().build();
     }
     private ResponseEntity<byte[]> video(byte[] data){return ResponseEntity.ok().cacheControl(CacheControl.noStore())
         .contentType(MediaType.valueOf("video/mp4")).body(data);}

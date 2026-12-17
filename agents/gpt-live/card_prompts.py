@@ -149,7 +149,7 @@ class CardPromptCoordinator:
         interrupting a delegated turn or creating a second generate_reply.
         """
         try:
-            await self.sleep(0.75 if self.fast_score_handoff else 2.4)
+            await self.sleep(0.45 if self.fast_score_handoff else 2.4)
             while self.is_current(key) and self._key == key:
                 if self.spoke_at() > baseline:
                     return
@@ -252,6 +252,13 @@ class CardPromptCoordinator:
                     continue
                 # Native model already speaking: no second reply is needed.
                 if agent_state == "speaking":
+                    if key == self._superseding_key and self.fast_score_handoff and not busy_peer:
+                        # No new speech onset since the server changed words:
+                        # this is the previous card's lingering playout.
+                        if elapsed >= 0.30:
+                            break
+                        await self.sleep(0.10)
+                        continue
                     self.log("card_prompt_yield_voice", 0, "already_speaking")
                     return
                 # Thinking / initializing can temporarily hold a prior turn.
@@ -266,7 +273,8 @@ class CardPromptCoordinator:
             # State can flip between the last poll and this generation.
             agent_state, peer_state = self.state()
             if (peer_state == "speaking" or
-                    agent_state in ("speaking","initializing") or
+                    agent_state == "initializing" or
+                    (agent_state == "speaking" and key != self._superseding_key) or
                     (agent_state == "thinking" and key != self._superseding_key)):
                 self.log("card_prompt_yield_busy", 0, "state_changed")
                 return

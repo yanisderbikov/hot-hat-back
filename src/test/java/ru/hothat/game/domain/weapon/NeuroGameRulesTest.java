@@ -32,7 +32,7 @@ class NeuroGameRulesTest {
         clock.advance(22000);
         assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isFalse();
     }
-    @Test void mixedTestAllowsOnlyHumansAndDoesNotUnlockOtherAdvancedWeapons() {
+    @Test void mixedTestNeuroCaptureAllowsOnlyHumans() {
         var clock=TestClock.start();
         var random=new PredictableRandom();
         var engine=new MatchEngine(clock,random);

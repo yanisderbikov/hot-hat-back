@@ -65,7 +65,7 @@ public class GameNeuroService {
     private record Order(String id,String room,int game,String requester,String target,String targetName,
                          String preset,String scenario,String reference,String mime,String state,long created,long updated,
                          boolean testOrder,Long started,Long finished,Long observedElapsed,
-                         Long applied,String appliedEvent,Long played,String captureTurn,Long captureDeadline,Long captureStarted,Long captureFinished,String failure){}
+                         Long applied,String appliedEvent,Long played,String captureTurn,Long captureDeadline,Long captureStarted,Long captureFinished,String failure,String playbackFailure,int playbackAttempts){}
     private static Long millis(Timestamp time){return time==null?null:time.getTime();}
     private List<Order> query(String clause,Object... args){
         return db.query("SELECT * FROM neuro_game_order "+clause,(rs,n)->new Order(
@@ -77,7 +77,7 @@ public class GameNeuroService {
             rs.getTimestamp("applied_at")==null?null:rs.getTimestamp("applied_at").getTime(),
             rs.getString("applied_event_id"),rs.getTimestamp("played_at")==null?null:rs.getTimestamp("played_at").getTime(),
             rs.getString("capture_turn_id"),millis(rs.getTimestamp("capture_deadline_at")),
-            millis(rs.getTimestamp("capture_started_at")),millis(rs.getTimestamp("capture_finished_at")),rs.getString("failure_code")),args);
+            millis(rs.getTimestamp("capture_started_at")),millis(rs.getTimestamp("capture_finished_at")),rs.getString("failure_code"),rs.getString("playback_failure_code"),rs.getInt("playback_attempts")),args);
     }
     private Order owned(String uid,String id){
         return query("WHERE id=? AND requester_uid=?",validId(id),uid).stream().findFirst()
@@ -200,6 +200,8 @@ public class GameNeuroService {
         out.put("appliedAtMs",o.played());
         out.put("applicationRequestedAtMs",o.applied());
         out.put("deliveryElapsedMs",o.applied()==null||o.played()==null?null:Math.max(0,o.played()-o.applied()));
+        out.put("playbackFailureCode",o.playbackFailure());
+        out.put("playbackAttempts",o.playbackAttempts());
         out.put("clientGenerationElapsedMs",o.observedElapsed());
         out.put("testOrder",o.testOrder());
         out.put("generationStartedAtMs",o.started());
@@ -387,7 +389,7 @@ public class GameNeuroService {
     @jakarta.annotation.PreDestroy
     void shutdownNeuroWorker(){neuroWorker.shutdownNow();}
     public void work(){
-        db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL WHERE applied_at < now()-interval '19 seconds' AND played_at IS NULL");
+        db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL,playback_failure_code='NEURO_PLAYBACK_NO_ACK' WHERE applied_at < now()-interval '19 seconds' AND played_at IS NULL");
         for(Order o:query("WHERE state='capturing' AND capture_deadline_at<=now() ORDER BY created_at LIMIT 100"))
             finish(o,"failed",Map.of("error","NEURO_GAME_CAPTURE_TIMEOUT"));
         for(Order o:query("WHERE state IN ('starting','processing') ORDER BY created_at LIMIT 100")){
@@ -433,7 +435,7 @@ public class GameNeuroService {
         if(o.applied()!=null)return view(o,s,user.uid());
         if(!"ready".equals(o.state()))throw ApiException.of("NEURO_GAME_NOT_READY",409);
         SabotageEvent event=sabotage.fireNeuro(s,session.player(user.uid()),o.id(),o.target());
-        if(db.update("UPDATE neuro_game_order SET applied_at=now(),applied_event_id=? WHERE id=? AND state='ready' AND applied_at IS NULL",event.id(),o.id())!=1)
+        if(db.update("UPDATE neuro_game_order SET applied_at=now(),applied_event_id=?,playback_attempts=playback_attempts+1,playback_failure_code=NULL WHERE id=? AND state='ready' AND applied_at IS NULL",event.id(),o.id())!=1)
             throw ApiException.of("NEURO_GAME_ALREADY_USED",409);
         session.commit();events.publishEvent(new MatchEvents.SabotageApplied(room,event));
         Order applied=owned(user.uid(),id);
@@ -444,7 +446,9 @@ public class GameNeuroService {
 
     /** Author only. No public URL or media is included in a preparation event. */
     public byte[] preview(HotHatUser user,String id){
-        Order o=owned(user.uid(),id);if(!"ready".equals(o.state()))throw ApiException.of("NEURO_GAME_NOT_READY",409);
+        Order o=query("WHERE id=? AND (requester_uid=? OR (target_uid=? AND state='ready' AND played_at IS NOT NULL))",validId(id),user.uid(),user.uid()).stream().findFirst()
+            .orElseThrow(()->ApiException.of("NEURO_GAME_NOT_FOUND",404));
+        if(!"ready".equals(o.state()))throw ApiException.of("NEURO_GAME_NOT_READY",409);
         return pilot.gamePhotoVideo(o.requester(),o.id());
     }
 
@@ -461,7 +465,7 @@ public class GameNeuroService {
     /** Confirm playback only from the actual target. Failed deliveries keep
      * the already generated clip available, never trigger another paid job. */
     @Transactional
-    public void playbackResult(HotHatUser user,String room,String id,String eventId,boolean played){
+    public void playbackResult(HotHatUser user,String room,String id,String eventId,boolean played,String errorCode){
         MatchSession session=matches.open(room);
         MatchState s=session.state();requirePlayer(s,user.uid());
         if(eventId==null)throw ApiException.of("NEURO_GAME_ID_INVALID",400);
@@ -470,11 +474,12 @@ public class GameNeuroService {
         if(!Objects.equals(o.appliedEvent(),eventId)||o.game()!=s.getGameNumber()||o.applied()==null)
             throw ApiException.of("NEURO_GAME_NOT_APPLICABLE",409);
         if(o.played()!=null)return;
+        String failure=played?null:(errorCode!=null&&errorCode.matches("[A-Z0-9_]{1,96}")?errorCode:"NEURO_PLAYBACK_UNKNOWN");
         int changed;
-        if(played) changed=db.update("UPDATE neuro_game_order SET played_at=now() WHERE id=? AND applied_event_id=? AND played_at IS NULL",o.id(),eventId);
-        else changed=db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL WHERE id=? AND applied_event_id=? AND played_at IS NULL",o.id(),eventId);
-        if(changed==1&&o.testOrder())log.info("NEURO_GAME_TEST_PLAYBACK room={} game={} order={} event={} played={} deliveryMs={}",
-            room,o.game(),o.id(),eventId,played,Math.max(0,clock.millis()-o.applied()));
+        if(played) changed=db.update("UPDATE neuro_game_order SET played_at=now(),playback_failure_code=NULL WHERE id=? AND applied_event_id=? AND played_at IS NULL",o.id(),eventId);
+        else changed=db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL,playback_failure_code=? WHERE id=? AND applied_event_id=? AND played_at IS NULL",failure,o.id(),eventId);
+        if(changed==1)log.info("NEURO_GAME_TEST_PLAYBACK room={} game={} order={} event={} played={} deliveryMs={} failureCode={}",
+            room,o.game(),o.id(),eventId,played,Math.max(0,clock.millis()-o.applied()),failure);
     }
 
     /** Post-match timing-only report for both real participants of the explicit mixed test.
@@ -487,7 +492,7 @@ public class GameNeuroService {
             throw ApiException.of("NEURO_TEST_REPORT_UNAVAILABLE",403);
         List<String> keys=List.of("id","gameNumber","requesterUid","targetUid","targetName","preset","status",
             "createdAtMs","generationStartedAtMs","generationFinishedAtMs","generationElapsedMs",
-            "captureStartedAtMs","captureFinishedAtMs","captureWaitingMs","captureElapsedMs","queueElapsedMs","processingElapsedMs","clientGenerationElapsedMs","applicationRequestedAtMs","appliedAtMs","deliveryElapsedMs","failureCode","timeline");
+            "captureStartedAtMs","captureFinishedAtMs","captureWaitingMs","captureElapsedMs","queueElapsedMs","processingElapsedMs","clientGenerationElapsedMs","applicationRequestedAtMs","appliedAtMs","deliveryElapsedMs","failureCode","playbackFailureCode","playbackAttempts","timeline");
         return query("WHERE room_id=? AND game_number=? AND test_order ORDER BY created_at",room,game)
             .stream().map(o->{
                 Map<String,Object> source=view(o,null,o.requester());
@@ -499,7 +504,7 @@ public class GameNeuroService {
 
     @Transactional(readOnly=true)
     public List<Map<String,Object>> history(HotHatUser user){
-        return query("WHERE requester_uid=? ORDER BY created_at DESC LIMIT 200",user.uid()).stream()
+        return query("WHERE requester_uid=? OR (target_uid=? AND state='ready' AND played_at IS NOT NULL) ORDER BY created_at DESC LIMIT 200",user.uid(),user.uid()).stream()
             .map(o->view(o,null,user.uid())).toList();
     }
 }
