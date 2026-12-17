@@ -149,7 +149,7 @@ class CardPromptCoordinator:
         interrupting a delegated turn or creating a second generate_reply.
         """
         try:
-            await self.sleep(2.4)
+            await self.sleep(0.75 if self.fast_score_handoff else 2.4)
             while self.is_current(key) and self._key == key:
                 if self.spoke_at() > baseline:
                     return

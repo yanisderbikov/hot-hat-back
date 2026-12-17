@@ -356,7 +356,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn('verified_score=changed_active_card or beginning_explanation',source)
         self.assertIn('attempts=2,',source)
         self.assertIn('response_timeout=10.5,',source)
-        self.assertIn('commentary_grace=0.30 if mode=="game" else 1.2',source)
+        self.assertIn('commentary_grace=0.15 if mode=="game" else 1.2',source)
         self.assertIn('fast_score_handoff=mode=="game"',source)
         self.assertIn('async def reset_orphaned_speech():',source)
 

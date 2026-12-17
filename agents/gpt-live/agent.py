@@ -846,7 +846,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             # fresh card. Native commentary still gets first chance,
             # but a full 1.0s grace delayed explicit next-card speech.
             # Keep SOLO/Rublisha timing unchanged.
-            commentary_grace=0.30 if mode=="game" else 1.2,
+            commentary_grace=0.15 if mode=="game" else 1.2,
             fast_score_handoff=mode=="game",
             state=lambda: (str(getattr(session,"agent_state","")),
                            str(getattr(session,"user_state",""))),
@@ -1734,8 +1734,9 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     terminal=any(f"AI_GAME_HTTP_{status}_context" in str(exc)
                         for status in (403,404,409))
                     context_failures+=1
-                    if not terminal and context_failures<4:
-                        await asyncio.sleep(0.30)
+                    if not terminal and context_failures<40:
+                        # A rolling backend restart must not end a live AI turn.
+                        await asyncio.sleep(0.50)
                         continue
                     if not terminal:
                         error_code="GAME_CONTEXT_UNAVAILABLE"
@@ -1855,7 +1856,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                             "Не произноси само слово или его корни. "
                             "Говори только игровую подсказку."
                         )
-                        skip_second_prompt=agent.suppress_next_word_commentary
+                        skip_second_prompt=agent.suppress_next_word_commentary and not changed_active_card
                         agent.suppress_next_word_commentary=False
                         if is_duo and agent.pending_voice_confirmation:
                             pending_duet_ack=agent.pending_voice_confirmation
