@@ -46,10 +46,12 @@ public class GameNeuroController {
         @RequestPart MultipartFile video)throws IOException{
         service.captureUpload(user,roomId,id,video);return ResponseEntity.noContent().build();
     }
+    public record CaptureAbortRequest(String code){}
     @PostMapping("/{roomId}/neuro/orders/{id}/capture-abort")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
-    public ResponseEntity<Void> captureAbort(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id){
-        service.captureAbort(user,roomId,id);return ResponseEntity.noContent().build();
+    public ResponseEntity<Void> captureAbort(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id,
+            @RequestBody(required=false) CaptureAbortRequest req){
+        service.captureAbort(user,roomId,id,req==null?null:req.code());return ResponseEntity.noContent().build();
     }
     @PostMapping("/{roomId}/neuro/orders")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
@@ -94,5 +96,6 @@ public class GameNeuroController {
     private ResponseEntity<byte[]> video(byte[] data){return ResponseEntity.ok().cacheControl(CacheControl.noStore())
         .contentType(MediaType.valueOf("video/mp4")).body(data);}
 }
+
 
 

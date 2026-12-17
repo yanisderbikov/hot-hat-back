@@ -69,6 +69,33 @@ class AiVoiceDispatchSchedulerTest {
     }
 
     @Test
+    void failedSoloSessionCanRecoverOnceDuringTheSameRound() {
+        enable();
+        Room room=activeRoom();
+        room.setPhase("active");
+        room.setTurnStartedAt(java.time.Instant.now());
+        room.setTurnDurationSeconds(60.0);
+        when(rooms.getByPhase("turnIntro",100)).thenReturn(List.of());
+        when(rooms.getByPhase("active",100)).thenReturn(List.of(room));
+        for(String uid:List.of(HUMAN,BOT)){
+            when(rooms.getPlayer(ROOM_ID,uid)).thenReturn(Optional.of(
+                RoomPlayer.builder().uid(uid).roomId(ROOM_ID).teamId(TEAM)
+                    .isTestBot(uid.equals(BOT)).build()));
+        }
+        when(usage.activeSessions()).thenReturn(List.of());
+        String key=TEAM+":first";
+        when(usage.reserve(ROOM_ID,1,TEAM,BOT,key)).thenReturn(
+            AiVoiceSession.builder().sessionId("failed").status("failed")
+                .errorCode("GAME_VOICE_SESSION_CLOSED").build());
+        when(usage.reserve(ROOM_ID,1,TEAM,BOT,key+":recovery1")).thenReturn(
+            AiVoiceSession.builder().sessionId("retry").status("pending").build());
+        when(livekit.createAiDispatch(eq(ROOM_ID),anyString())).thenReturn(Map.of("id","recovered"));
+        scheduler.reconcile();
+        verify(usage).markDispatched("retry","recovered");
+        verify(livekit,times(1)).createAiDispatch(eq(ROOM_ID),anyString());
+    }
+
+    @Test
     void dispatchesVoiceForAiWithOneSilentScriptedTeammateInTestRoom() {
         enable();
         String scripted="testbot-abcdef-3";

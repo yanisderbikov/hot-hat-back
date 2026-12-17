@@ -53,7 +53,7 @@ public class AiVoiceDispatchScheduler {
                 featureEnabled,dispatchEnabled,workerSecret!=null && workerSecret.length()>=32);
     }
 
-    @Scheduled(fixedDelay=3000,initialDelay=10000)
+    @Scheduled(fixedDelay=1500,initialDelay=10000)
     public void reconcile() {
         if(!featureEnabled || !dispatchEnabled || workerSecret==null ||
                 workerSecret.length()<32 || !running.compareAndSet(false,true))return;
@@ -241,6 +241,16 @@ public class AiVoiceDispatchScheduler {
             AiVoiceSession allocated=usage.reserve(
                     room.getId(),room.getGameNumber(),room.getCurrentTeamId(),
                     botUid,roundKey);
+            // A human+AI session that died before the end of this round
+            // formerly kept its terminal unique key forever. One separately
+            // budgeted retry is allowed, and never during the last 16 seconds.
+            if("failed".equals(allocated.getStatus()) && enoughTime){
+                allocated=usage.reserve(room.getId(),room.getGameNumber(),
+                    room.getCurrentTeamId(),botUid,roundKey+":recovery1");
+                if("pending".equals(allocated.getStatus()))
+                    log.warn("GPT-Live bounded solo recovery room={} team={} bot={}",
+                        room.getId(),room.getCurrentTeamId(),botUid);
+            }
             if(!"pending".equals(allocated.getStatus()))continue;
             try {
                 String metadata=mapper.writeValueAsString(Map.of(
@@ -285,7 +295,8 @@ public class AiVoiceDispatchScheduler {
                         // A turn suppresses off-turn chat for ALL AI seats in
                         // the room, regardless of whose team is playing.
                         && !List.of("turnIntro","active","appeal").contains(room.getPhase())
-                    : eligible(room) && aiUidsForActiveTeam(room).contains(session.getBotUid())
+                    : eligible(room) && List.of("turnIntro","active").contains(room.getPhase())
+                        && aiUidsForActiveTeam(room).contains(session.getBotUid())
                         && Objects.equals(session.getTeamId(),room.getCurrentTeamId())
                         && Objects.equals(session.getGameNumber(),room.getGameNumber());
             boolean expired=session.getStartedAt()!=null
@@ -311,3 +322,4 @@ public class AiVoiceDispatchScheduler {
         }
     }
 }
+

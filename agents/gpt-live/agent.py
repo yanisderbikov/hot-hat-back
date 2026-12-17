@@ -56,9 +56,9 @@ def _prewarm_vad(proc):
     Reusing a prewarmed model avoids startup latency on each new turn.
     """
     proc.userdata["vad"] = silero.VAD.load(
-        min_speech_duration=0.12,
-        min_silence_duration=0.35,
-        activation_threshold=0.55,
+        min_speech_duration=0.10,
+        min_silence_duration=0.27,
+        activation_threshold=0.50,
     )
     try:
         proc.userdata["zhirik_reference"]=load_configured_reference()
@@ -382,17 +382,23 @@ class HotHatPlayer(Agent):
             async for frame in Agent.default.realtime_audio_output_node(self, audio, model_settings):
                 yield frame
             return
-        # Never substitute a different timbre merely because warmup is
-        # still running. The first block waits for the learned model.
-        # Subsequent replies retry independently; failed blocks are not
-        # published as the stock voice.
-        if self.rvc_client is not None:
+        # Smalltalk uses the learned timbre strictly. During a live round,
+        # no speech waits for warmup: use the existing local parody filter
+        # while the learned converter is not yet ready.
+        if self.rvc_client is not None and (self.smalltalk or self.rvc_ready):
             frames = Agent.default.realtime_audio_output_node(self, audio, model_settings)
             def make_frame(pcm, rate):
                 return rtc.AudioFrame(data=pcm, sample_rate=rate, num_channels=1,
                                       samples_per_channel=len(pcm)//2)
-            async for frame in convert_audio(frames, self.rvc_client.convert, make_frame, logger,
-                    close_stream=self.rvc_client.close_stream, strict=True):
+            # Smalltalk/preparation keeps the strict learned voice. In a
+            # timed match a slow or offline RVC must never turn a reply into
+            # silence: a local processed parody preserves immediate speech.
+            game_voice=not self.smalltalk
+            async for frame in convert_audio(frames,
+                    self.rvc_client.convert_game if game_voice else self.rvc_client.convert,
+                    make_frame, logger, close_stream=self.rvc_client.close_stream,
+                    fallback_factory=ParodyPCM if game_voice else None,
+                    strict=not game_voice,fast_playout=game_voice):
                 yield frame
             return
         processor = None
@@ -708,21 +714,19 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 await game.report(0,finished=True,error_code="RVC_PREP_WARMUP_FAILED")
                 return
             await game.preparation(40,"connecting")
-        # SCRUM-52: return human+Rublisha to the original natural duplex
-        # end-of-turn detection.  The 150/180ms thresholds were meant for
-        # bot+bot speed rounds; applying them to a human fragmented speech
-        # and caused false "unrecognized" / forced-answer loops.
-        # Preserve low latency only for the explicitly two-AI duet.
+        # Timed gameplay needs natural barge-in for every character.
+        # Keep a slightly longer endpoint for human speech than bot speech;
+        # finalized recognition and server-side exact matching still decide scores.
         duet_turn_settings = ({
             "allow_interruptions": True,
             # Wait long enough to distinguish an actual spoken word from
             # mic/noise/VAD fragments, but still allow genuine barge-in.
-            "min_interruption_duration": 0.20,
+            "min_interruption_duration": 0.15,
             # Short one-word guesses must be transcribed as complete units;
             # overly aggressive 0.35s endpointing split Russian guesses.
-            "min_endpointing_delay": 0.48,
-            "max_endpointing_delay": 1.25,
-        } if is_duo else {})
+            "min_endpointing_delay": 0.35 if is_duo else 0.42,
+            "max_endpointing_delay": 0.85,
+        } if mode == "game" and not scripted_partner else {})
         session = AgentSession(
             **duet_turn_settings,
             # GPT-Live controls its own model output, but framework VAD
@@ -740,7 +744,13 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             }},
         ))
         stop = asyncio.Event()
-        session.on("close", lambda *_: stop.set())
+        unexpected_close=False
+        def session_closed(*_):
+            nonlocal unexpected_close
+            if not stop.is_set():
+                unexpected_close=True
+                stop.set()
+        session.on("close", session_closed)
         latest = str(initial.get("role") or "")
         started = 0.0
         last_final_human_input = 0.0
@@ -854,8 +864,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             # fresh card. Native commentary still gets first chance,
             # but a full 1.0s grace delayed explicit next-card speech.
             # Keep SOLO/Rublisha timing unchanged.
-            commentary_grace=0.35 if is_duo else 1.2,
-            fast_score_handoff=is_duo,
+            commentary_grace=0.30 if mode=="game" else 1.2,
+            fast_score_handoff=mode=="game",
             state=lambda: (str(getattr(session,"agent_state","")),
                            str(getattr(session,"user_state",""))),
             is_current=lambda key: (not stop.is_set()
@@ -1120,15 +1130,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         # after the first counted word in the Nov 16 recording.
                         if active_prompt_key == candidate_card_key:
                             active_prompt_key = None
-                            await card_prompts.close()
-                            # Interrupting SOLO GPT-Live at an exact MATCH
-                            # stops only local audio, NOT its internal voice
-                            # generation. The Nov 18 trace proves this caused
-                            # a seven-second next-card stall. Let native VAD
-                            # and the new-card commentary take over instead.
-                            # DUET still uses explicit verified-score cutoff.
-                            if is_duo:
-                                await stop_stale_explanation(verified_score=True)
+                            # The context watcher alone owns the next card;
+                            # it cuts off old playout and immediately queues the new hint.
                             logger.info(
                                 "Scored old card invalidated bot=%s",bot_uid[-6:])
                         else:
@@ -1737,20 +1740,30 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             nonlocal duet_guesser_last_key, duet_guesser_repeat_count
             nonlocal duet_guesser_feedback_key
             nonlocal pending_human_guess, pending_duet_guess, test_owner_input_suppressed, crocodile_audio_route
+            nonlocal error_code
             previous = None
             pending_duet_ack = None
+            context_failures = 0
             while not stop.is_set():
                 try:
                     state = await game.context()
-                except Exception:
-                    # A 409 immediately after a final counted word means the
-                    # active turn has ended. Do not leave a stale hint audible
-                    # while the paid LiveKit worker is shutting down.
+                except Exception as exc:
+                    # A transient HTTP/network failure must not kill the
+                    # entire timed round. 403/404/409 are authoritative.
+                    terminal=any(f"AI_GAME_HTTP_{status}_context" in str(exc)
+                        for status in (403,404,409))
+                    context_failures+=1
+                    if not terminal and context_failures<4:
+                        await asyncio.sleep(0.30)
+                        continue
+                    if not terminal:
+                        error_code="GAME_CONTEXT_UNAVAILABLE"
                     active_prompt_key = None
                     await card_prompts.close()
                     await stop_stale_explanation(verified_score=True)
                     stop.set()
                     break
+                context_failures=0
                 caption_snapshot.clear()
                 caption_snapshot.update(state)
                 role = state.get("role", "unselected")
@@ -1850,9 +1863,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         if changed_active_card or beginning_explanation:
                             # Any unfinished greeting or old-card generation
                             # must yield to the server's first playable word.
-                            if is_duo:
-                                await stop_stale_explanation(
-                                    verified_score=changed_active_card or beginning_explanation)
+                            await stop_stale_explanation(
+                                verified_score=changed_active_card or beginning_explanation)
                         # A word is ephemeral private thinking, NOT a
                         # permanent instruction: older standing secrets were
                         # pulling Rublisha back to Museum after Penguin.
@@ -1947,7 +1959,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             # Only uses trusted turn state and LiveKit speech events.
             # Never sends private card text to guesser or logs transcripts.
             while not stop.is_set():
-                await asyncio.sleep(0.75 if is_duo else 1.35)
+                await asyncio.sleep(0.45 if mode=="game" else 1.35)
                 if not duet_snapshot:
                     continue
                 # In ordinary human+AI games, the model only needs to be
@@ -1958,9 +1970,9 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     # human teammate waiting forever after a real final ASR.
                     # Only recover a confirmed, NEW human utterance; never
                     # fabricate a guess from silence or disclose a card.
-                    if agent.parody_voice:
+                    if solo_explainer:
                         now=time.monotonic()
-                        if now-last_mic_probe>=4:
+                        if now-last_mic_probe>=2:
                             last_mic_probe=now
                             peer=ctx.room.remote_participants.get(human_uid)
                             publications=list(peer.track_publications.values()) if peer else []
@@ -1976,7 +1988,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                             int(duet_snapshot.get("deadlineMs") or 0)>int(time.time()*1000)+2500 and
                             agent.human_input_version>recovered_input_version and
                             last_final_human_input>last_agent_spoke and
-                            now-last_final_human_input>=2.8 and
+                            now-last_final_human_input>=0.95 and
                             str(getattr(session,"user_state",""))!="speaking" and
                             str(getattr(session,"agent_state",""))=="listening"):
                             recovered_input_version=agent.human_input_version
@@ -1987,7 +1999,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                     "Ответь на последнюю услышанную подсказку напарника. "
                                     "Назови один конкретный вариант либо задай один уточняющий вопрос. "
                                     "Не меняй роль и не засчитывай ответ сам."))
-                                await asyncio.wait_for(asyncio.shield(handle),timeout=8)
+                                await asyncio.wait_for(asyncio.shield(handle),timeout=3)
                             except Exception as exc:
                                 logger.warning("SCRUM-73 recovery deferred: %s",type(exc).__name__)
                     continue
@@ -2405,12 +2417,16 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         "второго ИИ, затем отвечай одной догадкой за раз. "
                         "Не объявляй очки, пока сервер их не подтвердил."
                     )
-            elif agent.parody_voice and initial.get("role")=="guesser":
+            elif initial.get("role")=="guesser":
                 # Do not block an already-started human explanation with an
                 # unnecessary RVC greeting and a second role negotiation.
                 agent.duplex_session.append_instructions(
                     "Ты уже угадываешь. Слушай напарника и сразу называй короткую догадку. "
                     "Не задавай вопрос о ролях и не жди дополнительной команды.")
+            elif initial.get("role")=="explainer":
+                # Watcher primes the authoritative card, not another greeting.
+                agent.duplex_session.append_instructions(
+                    "Ты уже объясняешь. Сразу дай короткую подсказку к текущему слову.")
             else:
                 session.generate_reply(instructions=(
                     ("Поздоровайся с напарником в двух словах. " if should_greet else
@@ -2426,6 +2442,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                                 if auto_reference else min(180,max_seconds)))
             except asyncio.TimeoutError:
                 logger.info("GPT-Live reached max %ss", max_seconds)
+            if unexpected_close and mode=="game" and not error_code:
+                error_code="GAME_VOICE_SESSION_CLOSED"
         except Exception as exc:
             error_code = type(exc).__name__
             logger.warning("GPT-Live voice session failed: %s", exc)

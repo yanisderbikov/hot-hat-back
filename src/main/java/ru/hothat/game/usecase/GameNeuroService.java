@@ -141,9 +141,16 @@ public class GameNeuroService {
         if(changed!=1){storage.delete(key);throw ApiException.of("NEURO_GAME_CAPTURE_EXPIRED",409);}
         if(o.testOrder())log.info("NEURO_GAME_TEST_CAPTURE_READY room={} game={} order={} captureElapsedMs={}",room,o.game(),o.id(),Math.max(0,clock.millis()-o.captureStarted()));
     }
-    public void captureAbort(HotHatUser user,String room,String id){
+    public void captureAbort(HotHatUser user,String room,String id,String code){
         Order o=targetCapture(user.uid(),room,id);
-        if("capturing".equals(o.state()))finish(o,"failed",Map.of("error","NEURO_GAME_CAPTURE_ABORTED"));
+        if("capturing".equals(o.state())){
+            String failure=Set.of("NEURO_GAME_CAPTURE_MEDIA_DISABLED","NEURO_GAME_CAPTURE_DEVICE_UNAVAILABLE",
+                "NEURO_GAME_CAPTURE_PERMISSION","NEURO_GAME_CAPTURE_CAMERA_MISSING","NEURO_GAME_CAPTURE_MIC_MISSING",
+                "NEURO_GAME_CAPTURE_RECORDER","NEURO_GAME_CAPTURE_EMPTY","NEURO_GAME_CAPTURE_UPLOAD_FAILED",
+                "NEURO_GAME_CAPTURE_EXPIRED").contains(Objects.toString(code,""))
+                ?code:"NEURO_GAME_CAPTURE_ABORTED";
+            finish(o,"failed",Map.of("error",failure));
+        }
     }
     private Map<String,Object> view(Order o,MatchState s,String uid){
         var out=new LinkedHashMap<String,Object>();
@@ -434,6 +441,7 @@ public class GameNeuroService {
             .map(o->view(o,null,user.uid())).toList();
     }
 }
+
 
 
 

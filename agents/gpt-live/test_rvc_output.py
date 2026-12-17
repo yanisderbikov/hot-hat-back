@@ -116,3 +116,19 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1+len([f async for f in out]),78)
         finally:
             await out.aclose()
+
+
+    async def test_timed_game_never_waits_for_cold_rvc_and_uses_one_short_request(self):
+        client=RVCClient("http://hot-hat-rvc-cpu.railway.internal:8080","test")
+        calls=[]
+        def post(path,body,headers,timeout,limit):
+            calls.append((path,timeout))
+            return body
+        client._post=post
+        pcm=b"\x01\x02"*19200
+        with self.assertRaisesRegex(RuntimeError,"RVC_GAME_NOT_WARM"):
+            await client.convert_game("a"*32,0,24000,pcm)
+        self.assertFalse(calls)
+        client._warm=True
+        self.assertEqual(await client.convert_game("a"*32,0,24000,pcm),pcm)
+        self.assertEqual(calls,[("/convert",1.45)])

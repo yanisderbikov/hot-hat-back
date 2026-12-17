@@ -58,6 +58,17 @@ class RVCClient:
         except Exception:
             pass
 
+    async def convert_game(self,stream,seq,rate,pcm):
+        # The clock never waits for a model cold start or repeated HTTP retries.
+        # Keep the warmed learned timbre whenever it fits real-time, otherwise
+        # let the local parody processor preserve intelligible gameplay.
+        if not self._warm:
+            raise RuntimeError("RVC_GAME_NOT_WARM")
+        headers={"Content-Type":"application/octet-stream","X-Stream-Id":stream,
+            "X-Sequence":str(seq),"X-Sample-Rate":str(rate)}
+        return await asyncio.wait_for(asyncio.to_thread(self._post,"/convert",pcm,
+            headers,1.45,len(pcm)),timeout=1.55)
+
     async def convert(self,stream,seq,rate,pcm):
         # First block must never escape as the stock voice during cold startup.
         if seq==0 and not self._warm:
@@ -88,14 +99,14 @@ def frame_chunks(data,rate,make_frame):
     for i in range(0,len(data),size):
         yield make_frame(data[i:i+size],rate)
 
-async def convert_audio(frames,request,make_frame,logger,*,close_stream=None,fallback_factory=None,strict=False):
+async def convert_audio(frames,request,make_frame,logger,*,close_stream=None,fallback_factory=None,strict=False,fast_playout=False):
     stream=uuid.uuid4().hex
     try:
         output=_convert_audio(frames,request,make_frame,logger,stream,fallback_factory,strict)
         # Strict learned-voice playback uses an independent conversion task.
         # SDK playout no longer stalls the next HTTP request.
-        if strict:
-            output=_prefetch_playout(output)
+        if strict or fast_playout:
+            output=_prefetch_playout(output, **({"target_seconds":0.35,"startup_wait":0.25} if fast_playout else {}))
         try:
             async for frame in output:
                 yield frame
@@ -270,3 +281,4 @@ async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factor
         logger.warning("SCRUM-71 RVC tail %s: %s","muted (retry next)" if strict else "fallback",str(exc))
         for output in frame_chunks(fallback(bytes(pending),rate),rate,make_frame):
             yield output
+

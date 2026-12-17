@@ -355,8 +355,8 @@ class SettingsTests(unittest.TestCase):
         self.assertIn('verified_score=changed_active_card or beginning_explanation',source)
         self.assertIn('attempts=2,',source)
         self.assertIn('response_timeout=10.5,',source)
-        self.assertIn('commentary_grace=0.35 if is_duo else 1.2',source)
-        self.assertIn('fast_score_handoff=is_duo',source)
+        self.assertIn('commentary_grace=0.30 if mode=="game" else 1.2',source)
+        self.assertIn('fast_score_handoff=mode=="game"',source)
         self.assertIn('async def reset_orphaned_speech():',source)
 
     def test_fast_voice_duet_and_human_ai_guesser_regressions(self):
@@ -364,7 +364,7 @@ class SettingsTests(unittest.TestCase):
         from config import DUET_BACKEND_INSTRUCTIONS, DUET_VOICE_INSTRUCTIONS
         ast.parse(source)
         self.assertIn('"allow_interruptions": True',source)
-        self.assertIn('"min_interruption_duration": 0.20',source)
+        self.assertIn('"min_interruption_duration": 0.15',source)
         self.assertIn("async def stop_stale_explanation(*, verified_score: bool = False)",source)
         self.assertIn("await stop_stale_explanation(verified_score=True)",source)
         self.assertIn('if result.get("turnClosed"):',source)
@@ -383,7 +383,7 @@ class SettingsTests(unittest.TestCase):
         from config import VOICE_INSTRUCTIONS, BACKEND_INSTRUCTIONS
         ast.parse(source)
         self.assertIn("duet_turn_settings = ({",source)
-        self.assertIn('} if is_duo else {})',source)
+        self.assertIn('} if mode == "game" and not scripted_partner else {})',source)
         self.assertIn("**duet_turn_settings,",source)
         self.assertIn('and is_duo:',source)
         self.assertNotIn('now-duet_live.last_activity<11.0:',source)
@@ -522,3 +522,4 @@ class NaturalClueContractRegressions(unittest.TestCase):
         self.assertNotIn('"НОВАЯ КАРТОЧКА:',block)
         self.assertNotIn('"Сервер засчитал голосовой ответ.',block)
         self.assertIn('Немедленно произнеси короткую конкретную',block)
+
