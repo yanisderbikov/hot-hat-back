@@ -755,6 +755,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         started = 0.0
         last_final_human_input = 0.0
         recovered_input_version = 0
+        recovered_peer_onset = 0.0
         last_mic_probe = 0.0
         duet_bootstrap_word = None
         duet_bootstrap_turn = None
@@ -1776,8 +1777,10 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 should_mute=(role=="guesser" and not self_crocodile
                     and bool(state.get("testOwnerCrocodileMute")) and not scripted_partner)
                 if not agent.reference_in_progress:
-                    if not scripted_partner and (should_mute!=test_owner_input_suppressed or
-                            (self_crocodile and not session.input.audio_enabled)):
+                    if not scripted_partner and (
+                            should_mute!=test_owner_input_suppressed or
+                            (state.get("phase")=="active" and not state.get("isPaused") and
+                             bool(session.input.audio_enabled)==should_mute)):
                         session.input.set_audio_enabled(not should_mute)
                         test_owner_input_suppressed=should_mute
                     route=(self_crocodile,should_mute)
@@ -1955,7 +1958,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                     else 0.7)
 
         async def duet_liveness_watchdog():
-            nonlocal error_code, recovered_input_version, last_mic_probe
+            nonlocal error_code, recovered_input_version, recovered_peer_onset, last_mic_probe
             # Only uses trusted turn state and LiveKit speech events.
             # Never sends private card text to guesser or logs transcripts.
             while not stop.is_set():
@@ -1982,22 +1985,29 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                     mic.set_subscribed(True)
                             logger.info("SCRUM-73 human microphone: bot=%s peer=%s mic=%d subscribed=%d",
                                         bot_uid[-6:],bool(peer),len(mics),sum(bool(p.subscribed) for p in mics))
+                        finalized_clue=(agent.human_input_version>recovered_input_version and
+                            last_final_human_input>last_agent_spoke and
+                            now-last_final_human_input>=0.95)
+                        heard_but_untranscribed=(
+                            last_peer_speech_started_at>max(last_agent_spoke,recovered_peer_onset,last_final_human_input)
+                            and now-last_peer_speech_started_at>=1.4)
                         if (duet_snapshot.get("phase")=="active" and
                             duet_snapshot.get("role")=="guesser" and
                             not duet_snapshot.get("isPaused") and
                             int(duet_snapshot.get("deadlineMs") or 0)>int(time.time()*1000)+2500 and
-                            agent.human_input_version>recovered_input_version and
-                            last_final_human_input>last_agent_spoke and
-                            now-last_final_human_input>=0.95 and
+                            (finalized_clue or heard_but_untranscribed) and
+                            session.input.audio_enabled and
                             str(getattr(session,"user_state",""))!="speaking" and
                             str(getattr(session,"agent_state",""))=="listening"):
                             recovered_input_version=agent.human_input_version
+                            recovered_peer_onset=last_peer_speech_started_at
                             logger.info("SCRUM-73 recovering unanswered human clue: bot=%s input=%d",
                                         bot_uid[-6:],recovered_input_version)
                             try:
                                 handle=session.generate_reply(instructions=(
                                     "Ответь на последнюю услышанную подсказку напарника. "
                                     "Назови один конкретный вариант либо задай один уточняющий вопрос. "
+                                    "Если не расслышал, сразу попроси повторить. "
                                     "Не меняй роль и не засчитывай ответ сам."))
                                 await asyncio.wait_for(asyncio.shield(handle),timeout=3)
                             except Exception as exc:
@@ -2146,7 +2156,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     audio_input=True,
                     audio_output=True,
                     text_input=False,
-                    close_on_disconnect=True,
+                    close_on_disconnect=mode!="game",
                     delete_room_on_close=False,
                 )),
             )
