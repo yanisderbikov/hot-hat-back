@@ -328,7 +328,23 @@ public class GameNeuroService {
     }
 
     /** Atomic, idempotent claim; never automatically repeat an ambiguous paid POST. */
+    private final java.util.concurrent.ExecutorService neuroWorker =
+        java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+            Thread t=new Thread(task,"neuro-game-queue");t.setDaemon(true);return t;
+        });
+    private final java.util.concurrent.atomic.AtomicBoolean neuroWorkRunning =
+        new java.util.concurrent.atomic.AtomicBoolean();
     @Scheduled(fixedDelay=5000)
+    public void scheduleWork(){
+        if(!neuroWorkRunning.compareAndSet(false,true))return;
+        neuroWorker.execute(()->{
+            try{work();}
+            catch(Exception e){log.warn("Neuro game queue iteration failed",e);}
+            finally{neuroWorkRunning.set(false);}
+        });
+    }
+    @jakarta.annotation.PreDestroy
+    void shutdownNeuroWorker(){neuroWorker.shutdownNow();}
     public void work(){
         db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL WHERE applied_at < now()-interval '17 seconds' AND played_at IS NULL");
         for(Order o:query("WHERE state='capturing' AND capture_deadline_at<=now() ORDER BY created_at LIMIT 100"))
@@ -339,6 +355,8 @@ public class GameNeuroService {
                 String result=String.valueOf(status.get("status"));
                 if(Set.of("ready","failed").contains(result))
                     finish(o,result,status);
+                else if(Set.of("interrupted","review").contains(result))
+                    finish(o,"failed",Map.of("error","NEURO_GAME_PROVIDER_STATUS_UNCERTAIN"));
                 else if("starting".equals(o.state()))
                     db.update("UPDATE neuro_game_order SET state='processing',updated_at=now() WHERE id=? AND state='starting'",o.id());
             }catch(ResponseStatusException e){
@@ -347,7 +365,7 @@ public class GameNeuroService {
             }
         }
         if(!pilot.gamePhotoReady())return;
-        for(Order o:query("WHERE state='queued' AND ((test_order AND ?) OR (NOT test_order AND ?)) ORDER BY created_at LIMIT 4",mixedTestEnabled,normalEnabled())){
+        for(Order o:query("WHERE state='queued' AND ((test_order AND ?) OR (NOT test_order AND ?)) ORDER BY created_at LIMIT 1",mixedTestEnabled,normalEnabled())){
             if(db.update("UPDATE neuro_game_order SET state='starting',generation_started_at=now(),updated_at=now() WHERE id=? AND state='queued'",o.id())!=1)continue;
             try{
                 byte[] reference=storage.get(o.reference());

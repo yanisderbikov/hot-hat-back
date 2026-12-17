@@ -26,4 +26,4 @@ ENV PATH="/opt/yt-dlp/bin:$PATH"
 WORKDIR /app
 COPY --from=build /app/target/*.jar app.jar
 EXPOSE 8092
-ENTRYPOINT ["java", "-Xms256m", "-Xmx512m", "-XX:MaxMetaspaceSize=256m", "-XX:+ExitOnOutOfMemoryError", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-Xms128m", "-Xmx384m", "-XX:ActiveProcessorCount=2", "-XX:MaxMetaspaceSize=256m", "-XX:+ExitOnOutOfMemoryError", "-jar", "app.jar"]

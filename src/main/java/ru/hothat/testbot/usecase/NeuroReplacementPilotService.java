@@ -129,7 +129,7 @@ public class NeuroReplacementPilotService {
     // Package-private HTTP injection seam enables a complete no-charge provider
     // simulation in JUnit. Production still uses the real pinned endpoint.
     private final HttpClient http;
-    private final ExecutorService executor = Executors.newCachedThreadPool(task -> {
+    private final ExecutorService executor = Executors.newFixedThreadPool(2, task -> {
         Thread worker = new Thread(task, "neuro-replacement-pilot");
         worker.setDaemon(true);
         return worker;
@@ -144,6 +144,7 @@ public class NeuroReplacementPilotService {
     private final Map<String, Job> byRoom = new ConcurrentHashMap<>();
     // Railway backend has 1 GB RAM. A concurrent native HD transcode can
     // OOM-kill the entire API; only one no-charge character export at a time.
+    private final Semaphore gameFinalizationPermit = new Semaphore(1, true);
     private final Semaphore characterTranscodePermit = new Semaphore(1);
     private JdbcTemplate jdbc;
     private ObjectStore objectStore;
@@ -3957,6 +3958,44 @@ public class NeuroReplacementPilotService {
         return new NeuroVoiceReady(transferred,tempo);
     }
 
+    /** Serialize native game finalization and preserve the original billable ID. */
+    private void finishGamePhotoWan(Job job, NeuroScenePlan scene, byte[] camera,
+                                    String cameraMime, String videoUrl) throws Exception {
+        gameFinalizationPermit.acquire();
+        try {
+            String prefix="neuro-replacements/"+job.ownerUid+"/"+job.id;
+            byte[] acting;
+            try{acting=objectStore.get(prefix+"-paid-kling.mp4");}
+            catch(Exception missing){acting=null;}
+            if(acting==null||acting.length<256){
+                acting=download(videoUrl,MAX_RESULT_BYTES);
+                MediaProbe media=probeMp4(acting);
+                if(!media.video||media.seconds<scene.durationSeconds()-0.8||
+                        media.seconds>scene.durationSeconds()+0.8||media.seconds>10.05)
+                    throw new IOException("NEURO_GENAPI_REFERENCE_VIDEO_DURATION_INVALID "+media.seconds);
+                objectStore.put(prefix+"-paid-kling.mp4",acting,"video/mp4");
+            }
+            job.stage="Проверяю и сохраняю уже оплаченное видео";
+            checkpoint(job);
+            double copy=measureSourceCopySsim(camera,cameraMime,acting,job.startSeconds);
+            if(copy>=MAX_ACCEPTED_SOURCE_COPY_SSIM)
+                throw new IOException("NEURO_GENAPI_REFERENCE_COPIED_SOURCE "+copy);
+            verifyPlayableMp4(acting,scene.durationSeconds());
+            if(probeMp4(acting).seconds>10.0)acting=capGamePhotoDuration(acting);
+            MediaProbe finalMedia=probeMp4(acting);
+            if(finalMedia.seconds>10.0)throw new IOException("NEURO_GAME_RESULT_OVER_TEN_SECONDS");
+            if(!finalMedia.audio)throw new IOException("NEURO_NATIVE_WAN_AUDIO_MISSING");
+            String finalKey=prefix+".mp4";
+            objectStore.put(finalKey,acting,"video/mp4");
+            job.finalVideo=videoUrl;
+            job.finalVideoKey=finalKey;
+            job.stage="Wan MP4 с нативным звуком сохранён; WebGPU маттинг на устройстве";
+            job.state="ready";
+            job.error=null;
+            checkpoint(job);
+        } finally {gameFinalizationPermit.release();}
+    }
+
     private void processGenApiVisualReference(Job job,byte[] camera,
                                                String cameraMime,byte[] voice,
                                                String voiceMime) {
@@ -3970,6 +4009,15 @@ public class NeuroReplacementPilotService {
             NeuroScenePlan scene=plannedSceneForJob(job);
             if(key==null||key.isBlank())
                 throw new IOException("NEURO_GENAPI_KEY_MISSING");
+            // A saved game Wan ID is authoritative. On process restart do not
+            // re-download speech or rebuild/validate already submitted inputs.
+            if(gamePhotoMode(job) && job.providerRequests.containsKey(videoModel)){
+                String recovered=paidStage(job,videoModel,()->{
+                    throw new IOException("NEURO_GAME_EXISTING_WAN_ID_REQUIRED");
+                });
+                finishGamePhotoWan(job,scene,camera,cameraMime,recovered);
+                return;
+            }
             // Bot-room and simple upload have no separate visual-review gate.
             // Before spending ~448 RUB on 8s Kling, first generate/verify
             // small-cost speech, including its actual duration and tempo.
@@ -4062,6 +4110,10 @@ public class NeuroReplacementPilotService {
             checkpoint(job);
             String videoUrl=paidStage(job,videoModel,
                     ()->submitJson(videoModel,klingFields));
+            if(gamePhotoMode(job)){
+                finishGamePhotoWan(job,scene,camera,cameraMime,videoUrl);
+                return;
+            }
             String paidKey="neuro-replacements/"+job.ownerUid+"/"+job.id+
                     "-paid-kling.mp4";
             byte[] acting;
@@ -5369,7 +5421,9 @@ public class NeuroReplacementPilotService {
                     "fps=2,scale=320:180,format=yuv420p[b];[a][b]ssim";
             Process ffmpeg=new ProcessBuilder("ffmpeg","-hide_banner","-nostdin",
                     "-nostats","-loglevel","info",
-                    "-i",original.toString(),"-i",changed.toString(),
+                    "-filter_threads","1","-filter_complex_threads","1",
+                    "-threads","1","-i",original.toString(),
+                    "-threads","1","-i",changed.toString(),
                     "-filter_complex",filter,"-an","-f","null","-")
                     .redirectErrorStream(true).start();
             if(!ffmpeg.waitFor(50,TimeUnit.SECONDS)) {
@@ -5569,8 +5623,8 @@ public class NeuroReplacementPilotService {
         try {
             Files.write(input,source);
             Process proc=new ProcessBuilder("ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y",
-                "-i",input.toString(),"-t","9.95","-map","0:v:0","-map","0:a:0",
-                "-c:v","libx264","-preset","veryfast","-crf","20","-c:a","aac","-movflags","+faststart",output.toString())
+                "-filter_threads","1","-threads","1","-i",input.toString(),"-t","9.95","-map","0:v:0","-map","0:a:0",
+                "-c:v","libx264","-threads:v","1","-preset","veryfast","-crf","20","-c:a","aac","-movflags","+faststart",output.toString())
                 .redirectErrorStream(true).start();
             if(!proc.waitFor(90,TimeUnit.SECONDS)){proc.destroyForcibly();throw new IOException("NEURO_GAME_CAP_TIMEOUT");}
             if(proc.exitValue()!=0)throw new IOException("NEURO_GAME_CAP_FAILED");
