@@ -32,7 +32,6 @@ from config import (
 from game_client import GameClient
 from duet_liveness import DuetLiveness
 from card_prompts import CardPromptCoordinator
-from parody_pcm import ParodyPCM
 from rvc_output import RVCClient, convert_audio
 from zhirik_style import ZHRIK_STYLE, ZHRIK_BACKEND_STYLE
 from voice_reference import (ReferenceAssembler, feed_reference, TOPIC as REFERENCE_TOPIC,
@@ -213,7 +212,6 @@ class HotHatPlayer(Agent):
                  parody_voice: bool = False, prepared_style: str = ""):
         self.game = game
         self.parody_voice = parody_voice
-        self.parody_output_logged = False
         self.rvc_client = RVCClient.from_env() if parody_voice else None
         self.rvc_ready = False
         self.rvc_warmup_task = None
@@ -382,49 +380,32 @@ class HotHatPlayer(Agent):
             async for frame in Agent.default.realtime_audio_output_node(self, audio, model_settings):
                 yield frame
             return
-        # Smalltalk uses the learned timbre strictly. During a live round,
-        # no speech waits for warmup: use the existing local parody filter
-        # while the learned converter is not yet ready.
-        if self.rvc_client is not None and (self.smalltalk or self.rvc_ready):
-            frames = Agent.default.realtime_audio_output_node(self, audio, model_settings)
-            def make_frame(pcm, rate):
-                return rtc.AudioFrame(data=pcm, sample_rate=rate, num_channels=1,
-                                      samples_per_channel=len(pcm)//2)
-            # Smalltalk/preparation keeps the strict learned voice. In a
-            # timed match a slow or offline RVC must never turn a reply into
-            # silence: a local processed parody preserves immediate speech.
-            game_voice=not self.smalltalk
-            async for frame in convert_audio(frames,
-                    self.rvc_client.convert_game if game_voice else self.rvc_client.convert,
-                    make_frame, logger, close_stream=self.rvc_client.close_stream,
-                    fallback_factory=ParodyPCM if game_voice else None,
-                    strict=not game_voice,fast_playout=game_voice):
-                yield frame
+        # Zhirik must always use the same learned RVC voice. The source
+        # audio is never published, including when the converter is cold or
+        # unavailable. Gameplay VAD, score handoff and input recovery remain
+        # independent from conversion and run at the faster cadence.
+        frames = Agent.default.realtime_audio_output_node(self, audio, model_settings)
+        if self.rvc_client is None:
+            logger.error("SCRUM-52 Zhirik RVC configuration unavailable; refusing a different voice")
+            async for _ in frames:
+                pass
             return
-        processor = None
-        bypass = False
-        async for frame in Agent.default.realtime_audio_output_node(self, audio, model_settings):
-            if bypass:
-                yield frame
-                continue
+        game_voice=not self.smalltalk
+        if game_voice and not self.rvc_ready and self.rvc_warmup_task is not None:
             try:
-                if processor is None or (processor.sample_rate, processor.channels) != (frame.sample_rate, frame.num_channels):
-                    processor = ParodyPCM(frame.sample_rate, frame.num_channels)
-                raw = bytes(frame.data)
-                pcm = processor.process(raw)
-                if len(pcm) != len(raw):
-                    raise ValueError("PCM size changed")
-                result = rtc.AudioFrame(data=pcm, sample_rate=frame.sample_rate,
-                    num_channels=frame.num_channels, samples_per_channel=frame.samples_per_channel)
-                if not self.parody_output_logged:
-                    logger.info("SCRUM-71 parody PCM published: rate=%s channels=%s", frame.sample_rate, frame.num_channels)
-                    self.parody_output_logged = True
-            except Exception:
-                # Never make a speaking bot inaudible if DSP fails.
-                logger.exception("SCRUM-71 parody PCM failed; restoring raw GPT-Live voice")
-                bypass = True
-                result = frame
-            yield result
+                # Warmup starts on connection; wait for the same task, never
+                # launch competing warmups or switch the character timbre.
+                await asyncio.wait_for(asyncio.shield(self.rvc_warmup_task),timeout=6)
+            except asyncio.TimeoutError:
+                logger.warning("SCRUM-52 Zhirik RVC still warming; retry on next utterance")
+        def make_frame(pcm, rate):
+            return rtc.AudioFrame(data=pcm, sample_rate=rate, num_channels=1,
+                                  samples_per_channel=len(pcm)//2)
+        async for frame in convert_audio(frames,
+                self.rvc_client.convert_game if game_voice else self.rvc_client.convert,
+                make_frame, logger, close_stream=self.rvc_client.close_stream,
+                strict=True,fast_playout=game_voice):
+            yield frame
 
     def prime_first_explainer_hint(self, state: dict) -> bool:
         """Feed the first card to an already answering GPT-Live model.
@@ -1733,14 +1714,13 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         if mode=="game":
             session.on("conversation_item_added",caption_final)
 
-        test_owner_input_suppressed=False
         crocodile_audio_route=None
         async def follow_game_state():
             nonlocal latest, duet_wrong_guesses, active_prompt_key
             nonlocal last_card_switched_at, duet_partial_key, duet_partial_repeats
             nonlocal duet_guesser_last_key, duet_guesser_repeat_count
             nonlocal duet_guesser_feedback_key
-            nonlocal pending_human_guess, pending_duet_guess, test_owner_input_suppressed, crocodile_audio_route
+            nonlocal pending_human_guess, pending_duet_guess, crocodile_audio_route
             nonlocal error_code
             previous = None
             pending_duet_ack = None
@@ -1774,16 +1754,13 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 # published for speech captions; browsers mute only that UID.
                 self_crocodile=(role=="explainer" and
                     int(state.get("crocodileUntilMs") or 0)>int(time.time()*1000))
-                should_mute=(role=="guesser" and not self_crocodile
-                    and bool(state.get("testOwnerCrocodileMute")) and not scripted_partner)
                 if not agent.reference_in_progress:
-                    if not scripted_partner and (
-                            should_mute!=test_owner_input_suppressed or
-                            (state.get("phase")=="active" and not state.get("isPaused") and
-                             bool(session.input.audio_enabled)==should_mute)):
-                        session.input.set_audio_enabled(not should_mute)
-                        test_owner_input_suppressed=should_mute
-                    route=(self_crocodile,should_mute)
+                    # No timer-based owner test mute, even when talking to an
+                    # older backend. Recover a dropped microphone subscription.
+                    if (not scripted_partner and state.get("phase")=="active"
+                            and not state.get("isPaused") and not session.input.audio_enabled):
+                        session.input.set_audio_enabled(True)
+                    route=(self_crocodile,False)
                     if route!=crocodile_audio_route:
                         crocodile_audio_route=route
                         if any(route):

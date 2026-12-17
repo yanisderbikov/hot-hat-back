@@ -118,7 +118,7 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
             await out.aclose()
 
 
-    async def test_timed_game_never_waits_for_cold_rvc_and_uses_one_short_request(self):
+    async def test_timed_game_uses_warmed_learned_rvc_with_single_bounded_request(self):
         client=RVCClient("http://hot-hat-rvc-cpu.railway.internal:8080","test")
         calls=[]
         def post(path,body,headers,timeout,limit):
@@ -131,4 +131,29 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(calls)
         client._warm=True
         self.assertEqual(await client.convert_game("a"*32,0,24000,pcm),pcm)
-        self.assertEqual(calls,[("/convert",1.45)])
+        self.assertEqual(calls,[("/convert",3.2)])
+
+
+    async def test_fast_game_playout_never_falls_back_to_another_voice(self):
+        raw=b"\x01\x02"*50000
+        async def convert(stream,seq,rate,pcm):
+            if seq>0: raise TimeoutError("busy")
+            return b"\x03\x04"*(len(pcm)//2)
+        output=b"".join([f.data async for f in convert_audio(
+            source([Frame(raw[i:i+960]) for i in range(0,len(raw),960)]),
+            convert,Frame,logging.getLogger("test"),strict=True,fast_playout=True)])
+        self.assertEqual(len(output),len(raw))
+        self.assertEqual(output[:2],b"\x03\x04")
+        self.assertNotIn(b"\x01\x02",output)
+        self.assertEqual(output[-960:],bytes(960))
+
+
+    def test_game_agent_requires_learned_voice_and_has_no_forced_owner_mute(self):
+        from pathlib import Path
+        agent=(Path(__file__).resolve().parent/"agent.py").read_text()
+        output=agent.split("async def realtime_audio_output_node",1)[1].split("def prime_first_explainer_hint",1)[0]
+        self.assertIn("self.rvc_client.convert_game if game_voice else self.rvc_client.convert",output)
+        self.assertIn("strict=True,fast_playout=game_voice",output)
+        self.assertNotIn("fallback_factory",output)
+        self.assertNotIn("ParodyPCM",output)
+        self.assertNotIn("testOwnerCrocodileMute",agent)

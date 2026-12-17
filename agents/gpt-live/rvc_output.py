@@ -59,15 +59,15 @@ class RVCClient:
             pass
 
     async def convert_game(self,stream,seq,rate,pcm):
-        # The clock never waits for a model cold start or repeated HTTP retries.
-        # Keep the warmed learned timbre whenever it fits real-time, otherwise
-        # let the local parody processor preserve intelligible gameplay.
+        # The shared background warmup is owned by the agent. Use the same
+        # learned model and allow a full normal conversion request rather
+        # than switching timbre after an overly aggressive 1.55s cutoff.
         if not self._warm:
             raise RuntimeError("RVC_GAME_NOT_WARM")
         headers={"Content-Type":"application/octet-stream","X-Stream-Id":stream,
             "X-Sequence":str(seq),"X-Sample-Rate":str(rate)}
         return await asyncio.wait_for(asyncio.to_thread(self._post,"/convert",pcm,
-            headers,1.45,len(pcm)),timeout=1.55)
+            headers,3.2,len(pcm)),timeout=3.4)
 
     async def convert(self,stream,seq,rate,pcm):
         # First block must never escape as the stock voice during cold startup.
