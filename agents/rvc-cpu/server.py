@@ -255,6 +255,7 @@ async def convert_block(request:Request):
             started=time.monotonic()
             pcm=await asyncio.to_thread(proc.process,stream,seq,rate,bytes(raw))
             elapsed=round((time.monotonic()-started)*1000)
+            if elapsed>800:log.warning("BOGDAN_BLOCK_SLOW compute_ms=%d",elapsed)
             return Response(pcm,media_type="application/octet-stream",headers={"X-RVC-Compute-Ms":str(elapsed)})
         except ValueError:
             raise HTTPException(400,"Invalid stream")

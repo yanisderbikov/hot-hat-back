@@ -1,4 +1,4 @@
-"""Shared private CPU worker for the seven new voices. One loaded engine at a time."""
+"""Private CPU voice pool: resident profile engines with shared HuBERT and isolated streams."""
 import asyncio,gc,hmac,logging,os,re,time,threading
 from pathlib import Path
 from fastapi import FastAPI,HTTPException,Request,Response
@@ -9,13 +9,18 @@ import voices_store as store
 log=logging.getLogger("voices")
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
 root=Path(os.getenv("RVC_CACHE_DIR","/tmp/private-rvc-voices"))
-lock=asyncio.Lock()
+locks={p:asyncio.Lock() for p in store.PROFILES}
+# Independent profiles can infer concurrently; preserve stream order per model.
+compute_slots=asyncio.Semaphore(3)
+model_init_lock=asyncio.Lock()
 uploads={p:ArchiveUpload(root/"uploads"/(p+".part"),m["bytes"]) for p,m in store.PROFILES.items()}
 upload_locks={p:asyncio.Lock() for p in uploads}
-engine=None
-loaded=None
+engines={}
+last_used={}
+# Only the verified weights and retrieval index are profile-specific.
+# The shared HuBERT is immutable during inference.
 # Immutable verified files are independent of the heavyweight inference engine.
-# Cache on disk only: no extra loaded models or extra audio memory.
+# Cache archive files and retain actual initialized engines until the worker sleeps.
 file_locks={p:threading.Lock() for p in store.PROFILES}
 prepared_files={}
 verified_profiles=set()
@@ -23,6 +28,7 @@ conference_preparation=None
 feature_lock=threading.Lock()
 shared_features=None
 CALL_PROFILES=("vini","toretto","dasha","ghost")
+PREPARE_PROFILES=CALL_PROFILES+tuple(p for p in store.PROFILES if p not in CALL_PROFILES)
 
 def prepare_files(profile):
     with file_locks[profile]:
@@ -42,32 +48,53 @@ def prepare_features():
             started=time.monotonic()
             import torch
             from infer.hubert import load_hubert_model
-            torch.set_num_threads(max(1,min(4,int(os.getenv("RVC_CPU_THREADS","2")))))
+            torch.set_num_threads(max(4,min(8,int(os.getenv("RVC_CPU_THREADS","4")))))
             shared_features=load_hubert_model(torch.device("cpu"),False)
             log.warning("VOICE_SHARED_FEATURES_READY elapsed_ms=%d",round((time.monotonic()-started)*1000))
         return shared_features
 
-async def prepare_conference_assets():
-    # Reuse the exact model already packaged in the container. Parallelize
-    # local feature-model loading and private archive I/O without inference.
-    if active_streams():return
-    results=await asyncio.gather(asyncio.to_thread(prepare_features),prepare_conference_files(),return_exceptions=True)
-    for result in results:
-        if isinstance(result,Exception):log.warning("VOICE_PREFETCH_FAILED %s",type(result).__name__)
+def active_streams(profile=None):
+    candidates=[engines.get(profile)] if profile else list(engines.values())
+    return any(current is not None and any(time.monotonic()-s["time"]<15 for s in list(current.streams.values())) for current in candidates)
 
-def active_streams():
-    current=engine
-    return current is not None and any(time.monotonic()-s["time"]<15 for s in list(current.streams.values()))
+def resident_budget(profile):
+    """Avoid OOM at a real cgroup limit. File cache is reclaimable; anonymous RAM is not."""
+    try:
+        limit=Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        if limit=="max":return True
+        stats=dict(line.split() for line in Path("/sys/fs/cgroup/memory.stat").read_text().splitlines())
+        anon=int(stats["anon"])
+        spec=store.spec(profile)
+        estimate=2*spec["indexBytes"]+3*spec["modelBytes"]+160*1024**2
+        return anon+estimate<int(limit)-128*1024**2
+    except (OSError,ValueError,KeyError):return True
+
+async def prepare_conference_assets():
+    # Wake the actual engines, not just archive files. Give active conversion
+    # priority and resume remaining work once speech stops.
+    try:
+        await asyncio.gather(asyncio.to_thread(prepare_features),asyncio.to_thread(prepare_files,PREPARE_PROFILES[0]))
+    except Exception:
+        log.exception("VOICE_SHARED_FEATURES_FAILED");return
+    for profile in PREPARE_PROFILES:
+        try:
+            # Let a selected/active voice initialize immediately rather than
+            # competing with background loading on the CPU.
+            while active_streams() and profile not in engines:
+                await asyncio.sleep(1)
+            if not await ensure_engine(profile,background=True):
+                log.warning("VOICE_POOL_MEMORY_GUARD profile=%s",profile)
+        except Exception:
+            log.exception("VOICE_PREPARE_FAILED profile=%s",profile)
+    log.warning("VOICE_POOL_READY profiles=%s",",".join(sorted(engines)))
 
 async def prepare_conference_files():
+    # Retained for file-only preparation tools: the actual room prewarmer
+    # runs ensure_engine, which includes inference warmup.
     for profile in CALL_PROFILES:
-        # Never evict a live engine or perform extra model inference.
-        # Stop background preparation if audio processing has begun.
         if active_streams():break
-        try:
-            await asyncio.to_thread(prepare_files,profile)
-        except Exception:
-            log.exception("Voice file prefetch failed profile=%s",profile)
+        try:await asyncio.to_thread(prepare_files,profile)
+        except Exception:log.exception("Voice file prefetch failed profile=%s",profile)
 
 def auth(request,profile=None):
     token=os.getenv("HOT_HAT_RVC_TOKEN","")
@@ -76,17 +103,31 @@ def auth(request,profile=None):
     if profile is not None and profile not in store.PROFILES: raise HTTPException(404,"Unknown voice")
 
 def load(profile):
-    global engine,loaded
-    if engine is not None and loaded==profile: return engine
-    if active_streams():
-        raise HTTPException(503,"Another voice is processing")
-    engine=None;loaded=None;gc.collect()
     started=time.monotonic()
     model,index=store.prepare(profile,root/"models",prepared=prepare_files(profile))
     candidate=Engine(model,index,feature_model=prepare_features());candidate.warmup()
     log.warning("VOICE_ENGINE_READY profile=%s elapsed_ms=%d",profile,round((time.monotonic()-started)*1000))
-    engine=candidate;loaded=profile
-    return engine
+    return candidate
+
+async def ensure_engine(profile,background=False):
+    if profile in engines:return engines[profile]
+    # Verified file I/O is off the inference path and cannot hold model locks.
+    await asyncio.to_thread(prepare_files,profile)
+    async with model_init_lock:
+        if profile in engines:return engines[profile]
+        if not resident_budget(profile):
+            if background:return None
+            # Never evict a live stream. Only low-memory fallback evicts a
+            # genuinely idle model; the normal pool keeps every voice ready.
+            for victim in sorted(engines,key=lambda p:last_used.get(p,0)):
+                if locks[victim].locked() or active_streams(victim) or time.monotonic()-last_used.get(victim,0)<10:continue
+                engines.pop(victim,None);last_used.pop(victim,None);gc.collect()
+                if resident_budget(profile):break
+            if not resident_budget(profile):raise HTTPException(503,"Voice pool memory busy")
+        async with compute_slots:
+            candidate=await asyncio.to_thread(load,profile)
+        engines[profile]=candidate;last_used[profile]=time.monotonic()
+        return candidate
 
 @app.get("/health")
 async def health(): return {"status":"ok","profiles":len(store.PROFILES)}
@@ -105,6 +146,8 @@ async def check_catalog_on_start():
         try:await read_availability()
         except Exception:log.warning("VOICE_CATALOG_STARTUP_UNAVAILABLE")
     asyncio.create_task(probe())
+    global conference_preparation
+    if conference_preparation is None:conference_preparation=asyncio.create_task(prepare_conference_assets())
 
 @app.post("/prepare-conference")
 async def prepare_conference(request:Request):
@@ -112,7 +155,7 @@ async def prepare_conference(request:Request):
     auth(request)
     if conference_preparation is None or conference_preparation.done():
         conference_preparation=asyncio.create_task(prepare_conference_assets())
-    return {"accepted":True}
+    return {"accepted":True,"ready":sorted(engines)}
 
 @app.get("/available")
 async def available(request:Request):
@@ -163,25 +206,26 @@ async def finish(profile:str,request:Request):
 @app.post("/{profile}/warmup")
 async def warmup(profile:str,request:Request):
     auth(request,profile)
-    async with lock:
-        try:
-            await asyncio.to_thread(load,profile)
-            if profile not in verified_profiles:
-                if not await asyncio.to_thread(store.verified,profile):
-                    await asyncio.to_thread(store.mark_verified,profile)
-                verified_profiles.add(profile)
-            log.warning("VOICE_READY profile=%s sha256=%s",profile,store.spec(profile)["sha256"])
-            return {"ready":True,"profile":profile,"sha256":store.spec(profile)["sha256"]}
-        except HTTPException: raise
-        except Exception:
-            log.exception("Voice initialization failed profile=%s",profile);raise HTTPException(503,"Model unavailable")
+    try:
+        await ensure_engine(profile)
+        last_used[profile]=time.monotonic()
+        if profile not in verified_profiles:
+            if not await asyncio.to_thread(store.verified,profile):
+                await asyncio.to_thread(store.mark_verified,profile)
+            verified_profiles.add(profile)
+        log.warning("VOICE_READY profile=%s sha256=%s",profile,store.spec(profile)["sha256"])
+        return {"ready":True,"profile":profile,"sha256":store.spec(profile)["sha256"]}
+    except HTTPException: raise
+    except Exception:
+        log.exception("Voice initialization failed profile=%s",profile);raise HTTPException(503,"Model unavailable")
 
 @app.post("/{profile}/close")
 async def close(profile:str,request:Request):
     auth(request,profile);sid=request.headers.get("x-stream-id","")
     if not re.fullmatch("[0-9a-f]{32}",sid):raise HTTPException(400,"Invalid stream")
-    async with lock:
-        if loaded==profile and engine is not None:engine.streams.pop(sid,None)
+    async with locks[profile]:
+        engine=engines.get(profile)
+        if engine is not None:engine.streams.pop(sid,None)
     return {"closed":True}
 
 @app.post("/{profile}/convert")
@@ -197,15 +241,33 @@ async def convert(profile:str,request:Request):
         raw.extend(part)
         if len(raw)>expected:raise HTTPException(413,"PCM too large")
     if len(raw)!=expected:raise HTTPException(400,"Wrong PCM size")
-    # Browser sends sequential blocks for new voices; reject unordered requests.
-    async with lock:
-        if engine is None or loaded!=profile:raise HTTPException(503,"Warm up requested voice first")
-        try:
+    # Keep two HTTP blocks in flight per client without changing PCM order.
+    # The model lock is not held while an earlier sequence is still in transit.
+    deadline=time.monotonic()+6
+    lock=locks[profile]
+    while True:
+        try:await asyncio.wait_for(lock.acquire(),timeout=max(.01,deadline-time.monotonic()))
+        except asyncio.TimeoutError:raise HTTPException(503,"Voice busy")
+        engine=engines.get(profile)
+        if engine is None:
+            lock.release();raise HTTPException(503,"Warm up requested voice first")
+        expected_seq=engine.streams.get(sid,{}).get("seq",0)
+        if seq<=expected_seq:break
+        lock.release()
+        if time.monotonic()>=deadline:raise HTTPException(503,"Waiting for previous block")
+        await asyncio.sleep(.015)
+    try:
+        async with compute_slots:
+            started=time.monotonic()
             pcm=await asyncio.to_thread(engine.process,sid,seq,rate,bytes(raw))
-            return Response(pcm,media_type="application/octet-stream")
-        except ValueError:raise HTTPException(400,"Invalid stream sequence")
-        except Exception:
-            log.exception("Voice conversion failed profile=%s",profile);raise HTTPException(503,"Conversion failed")
+            elapsed=round((time.monotonic()-started)*1000)
+        last_used[profile]=time.monotonic()
+        if elapsed>800:log.warning("VOICE_BLOCK_SLOW profile=%s compute_ms=%d",profile,elapsed)
+        return Response(pcm,media_type="application/octet-stream",headers={"X-RVC-Compute-Ms":str(elapsed)})
+    except ValueError:raise HTTPException(400,"Invalid stream sequence")
+    except Exception:
+        log.exception("Voice conversion failed profile=%s",profile);raise HTTPException(503,"Conversion failed")
+    finally:lock.release()
 
 if __name__=="__main__":
     import socket,uvicorn

@@ -48,6 +48,27 @@ class ConferencePreparationTest(unittest.TestCase):
                 self.assertEqual(list(pool.map(lambda _:worker.prepare_features(),range(4))),[model]*4)
             fake_hubert.load_hubert_model.assert_called_once_with("cpu",False)
 
+    def test_room_prepares_actual_engines_for_every_profile(self):
+        loaded=[]
+        async def ensure(profile,background=False):
+            self.assertTrue(background)
+            loaded.append(profile)
+            return object()
+        with patch.object(worker,"active_streams",return_value=False),patch.object(worker,"prepare_features"),patch.object(worker,"prepare_files"),patch.object(worker,"ensure_engine",side_effect=ensure),patch.object(worker,"engines",{}):
+            asyncio.run(worker.prepare_conference_assets())
+        self.assertEqual(loaded,list(worker.PREPARE_PROFILES))
+
+    def test_resident_models_are_reused_across_selections(self):
+        async def run():
+            first=await worker.ensure_engine("vini")
+            second=await worker.ensure_engine("toretto")
+            self.assertIsNot(first,second)
+            self.assertIs(first,await worker.ensure_engine("vini"))
+            self.assertEqual(set(worker.engines),{"vini","toretto"})
+        with patch.object(worker,"engines",{}),patch.object(worker,"last_used",{}),patch.object(worker,"resident_budget",return_value=True),patch.object(worker,"prepare_files"),patch.object(worker,"load",side_effect=lambda _:object()) as load:
+            asyncio.run(run())
+            self.assertEqual(load.call_count,2)
+
     def test_bogdan_single_pass_preserves_all_hash_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); folder=root/"bogdan";folder.mkdir()

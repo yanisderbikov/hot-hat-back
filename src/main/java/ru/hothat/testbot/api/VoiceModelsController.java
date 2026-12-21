@@ -28,6 +28,7 @@ public class VoiceModelsController {
     }
     @GetMapping("/voices/available")
     public Map<String,Object> available(@AuthenticationPrincipal HotHatUser user){
+        gateway.prepareConferenceInBackground();
         return Map.of("profiles",gateway.available().stream().sorted().toList());
     }
     @PreAuthorize("hasRole('OWNER')")

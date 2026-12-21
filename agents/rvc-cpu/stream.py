@@ -29,7 +29,7 @@ class Engine:
         from infer.cli import create_config
         from infer.rtrvc import RVC
         self.np,self.torch=np,torch
-        torch.set_num_threads(max(1,min(4,int(os.getenv('RVC_CPU_THREADS','2')))))
+        torch.set_num_threads(max(4,min(8,int(os.getenv('RVC_CPU_THREADS','4')))))
         try:
             torch.set_num_interop_threads(1)
         except RuntimeError:
@@ -43,6 +43,11 @@ class Engine:
         # new synthesizer and retrieval index for each exact voice.
         prior=None if feature_model is None else SimpleNamespace(model=feature_model,pth_path=None)
         self.rvc=RVC(0,0,str(model),str(index),0.75,cfg) if prior is None else RVC(0,0,str(model),str(index),0.75,cfg,last_rvc=prior)
+        # Some IVF lists contain fewer than the requested eight neighbours
+        # (upstream silently skipped retrieval altogether). Probe more lists.
+        retrieval=getattr(self.rvc,"index",None)
+        if retrieval is not None and hasattr(retrieval,"nprobe") and hasattr(retrieval,"nlist"):
+            retrieval.nprobe=min(retrieval.nlist,max(8,retrieval.nprobe))
         if self.rvc.net_g is None or self.rvc.tgt_sr!=40000:
             raise RuntimeError("RVC model failed to load")
         self.streams=OrderedDict()
@@ -76,18 +81,18 @@ class Engine:
                 del self.streams[key]
         state=self.streams.get(stream)
         digest=hashlib.sha256(data).digest()
-        if (state is not None and state["seq"]==seq+1 and state["rate"]==rate
-                and state.get("last_digest")==digest and state.get("last_pcm") is not None):
+        if (state is not None and state["rate"]==rate and seq in state.get("recent",{})
+                and state["recent"][seq][0]==digest):
             state["time"]=now
             self.streams.move_to_end(stream)
-            return state["last_pcm"]
+            return state["recent"][seq][1]
         if seq==0:
             if stream not in self.streams and len(self.streams)>=MAX_STREAMS:
                 # Lost/disconnected clients must not block all new utterances.
                 self.streams.popitem(last=False)
             state=dict(buf=torch.zeros(self.block+self.context+self.overlap+self.search),
                 pitch=torch.zeros_like(self.rvc.cache_pitch),pitchf=torch.zeros_like(self.rvc.cache_pitchf),
-                tail=torch.zeros(self.fade),cleanup=SpeechCleanup(),seq=0,rate=rate,time=now)
+                tail=torch.zeros(self.fade),cleanup=SpeechCleanup(),seq=0,rate=rate,time=now,recent=OrderedDict())
             self.streams[stream]=state
         else:
             state=self.streams.get(stream)
@@ -133,6 +138,8 @@ class Engine:
         state.update(buf=buf,pitch=self.rvc.cache_pitch.clone(),pitchf=self.rvc.cache_pitchf.clone(),
             tail=audio[self.nout:self.nout+self.fade].clone(),seq=seq+1,time=time.monotonic(),
             last_digest=digest,last_pcm=pcm)
+        state["recent"][seq]=(digest,pcm)
+        while len(state["recent"])>3:state["recent"].popitem(last=False)
         self.streams.move_to_end(stream)
         return pcm
 

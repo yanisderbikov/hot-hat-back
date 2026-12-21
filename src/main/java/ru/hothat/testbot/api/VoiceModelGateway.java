@@ -23,7 +23,7 @@ public class VoiceModelGateway {
     static final long CATALOG_CACHE_MS=10000;
     private static final String INTERNAL="http://hot-hat-voices-rvc.railway.internal:8080";
     private final HttpClient client=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(12)).followRedirects(HttpClient.Redirect.NEVER).build();
-    private final Semaphore admission=new Semaphore(4);
+    private final Semaphore admission=new Semaphore(12);
     private final ObjectMapper json;
     @Value("${HOT_HAT_VOICES_ENABLED:false}") private boolean enabled;
     @Value("${HOT_HAT_VOICES_TOKEN:}") private String token;
@@ -121,8 +121,9 @@ public class VoiceModelGateway {
                 if(r.statusCode()!=200)throw ApiException.of("RVC_UNAVAILABLE",r.statusCode()==400||r.statusCode()==409?r.statusCode():503);
                 byte[] data=in.readNBytes(limit+1);
                 if(data.length>limit||(rate>0&&data.length!=limit))throw ApiException.of("RVC_INVALID_RESPONSE",503);
-                return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store")
-                    .contentType(rate>0?MediaType.APPLICATION_OCTET_STREAM:MediaType.APPLICATION_JSON).body(data);
+                var response=ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"private, no-store");
+                r.headers().firstValue("X-RVC-Compute-Ms").ifPresent(v->response.header("X-RVC-Compute-Ms",v));
+                return response.contentType(rate>0?MediaType.APPLICATION_OCTET_STREAM:MediaType.APPLICATION_JSON).body(data);
             }
         }catch(InterruptedException e){Thread.currentThread().interrupt();throw ApiException.of("RVC_UNAVAILABLE",503);}
         catch(java.io.IOException e){throw ApiException.of("RVC_UNAVAILABLE",503);}
