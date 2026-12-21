@@ -1,5 +1,5 @@
 """Shared private CPU worker for the seven new voices. One loaded engine at a time."""
-import asyncio,gc,hmac,logging,os,re,time
+import asyncio,gc,hmac,logging,os,re,time,threading
 from pathlib import Path
 from fastapi import FastAPI,HTTPException,Request,Response
 from bogdan_upload import ArchiveUpload,CHUNK_BYTES
@@ -14,6 +14,38 @@ uploads={p:ArchiveUpload(root/"uploads"/(p+".part"),m["bytes"]) for p,m in store
 upload_locks={p:asyncio.Lock() for p in uploads}
 engine=None
 loaded=None
+# Immutable verified files are independent of the heavyweight inference engine.
+# Cache on disk only: no extra loaded models or extra audio memory.
+file_locks={p:threading.Lock() for p in store.PROFILES}
+prepared_files={}
+verified_profiles=set()
+conference_preparation=None
+CALL_PROFILES=("vini","toretto","dasha","ghost")
+
+def prepare_files(profile):
+    with file_locks[profile]:
+        cached=prepared_files.get(profile)
+        if cached is not None and all(p.is_file() for p in cached):
+            return cached
+        started=time.monotonic()
+        files=store.prepare_files(profile,root/"models")
+        prepared_files[profile]=files
+        log.warning("VOICE_FILES_READY profile=%s elapsed_ms=%d",profile,round((time.monotonic()-started)*1000))
+        return files
+
+def active_streams():
+    current=engine
+    return current is not None and any(time.monotonic()-s["time"]<15 for s in list(current.streams.values()))
+
+async def prepare_conference_files():
+    for profile in CALL_PROFILES:
+        # Never evict a live engine or perform extra model inference.
+        # Stop background preparation if audio processing has begun.
+        if active_streams():break
+        try:
+            await asyncio.to_thread(prepare_files,profile)
+        except Exception:
+            log.exception("Voice file prefetch failed profile=%s",profile)
 
 def auth(request,profile=None):
     token=os.getenv("HOT_HAT_RVC_TOKEN","")
@@ -24,11 +56,13 @@ def auth(request,profile=None):
 def load(profile):
     global engine,loaded
     if engine is not None and loaded==profile: return engine
-    if engine is not None and any(time.monotonic()-s["time"]<15 for s in engine.streams.values()):
+    if active_streams():
         raise HTTPException(503,"Another voice is processing")
     engine=None;loaded=None;gc.collect()
-    model,index=store.prepare(profile,root/"models")
+    started=time.monotonic()
+    model,index=store.prepare(profile,root/"models",prepared=prepare_files(profile))
     candidate=Engine(model,index);candidate.warmup()
+    log.warning("VOICE_ENGINE_READY profile=%s elapsed_ms=%d",profile,round((time.monotonic()-started)*1000))
     engine=candidate;loaded=profile
     return engine
 
@@ -49,6 +83,14 @@ async def check_catalog_on_start():
         try:await read_availability()
         except Exception:log.warning("VOICE_CATALOG_STARTUP_UNAVAILABLE")
     asyncio.create_task(probe())
+
+@app.post("/prepare-conference")
+async def prepare_conference(request:Request):
+    global conference_preparation
+    auth(request)
+    if conference_preparation is None or conference_preparation.done():
+        conference_preparation=asyncio.create_task(prepare_conference_files())
+    return {"accepted":True}
 
 @app.get("/available")
 async def available(request:Request):
@@ -102,8 +144,10 @@ async def warmup(profile:str,request:Request):
     async with lock:
         try:
             await asyncio.to_thread(load,profile)
-            if not await asyncio.to_thread(store.verified,profile):
-                await asyncio.to_thread(store.mark_verified,profile)
+            if profile not in verified_profiles:
+                if not await asyncio.to_thread(store.verified,profile):
+                    await asyncio.to_thread(store.mark_verified,profile)
+                verified_profiles.add(profile)
             log.warning("VOICE_READY profile=%s sha256=%s",profile,store.spec(profile)["sha256"])
             return {"ready":True,"profile":profile,"sha256":store.spec(profile)["sha256"]}
         except HTTPException: raise
@@ -147,3 +191,4 @@ if __name__=="__main__":
     listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);listener.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,0)
     listener.bind(("::",int(os.getenv("PORT","8080"))));listener.listen(128)
     uvicorn.Server(uvicorn.Config(app,access_log=False)).run(sockets=[listener])
+

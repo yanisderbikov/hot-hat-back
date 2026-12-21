@@ -1,0 +1,60 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+from pathlib import Path
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import bogdan_store
+import voices_server as worker
+
+
+class ConferencePreparationTest(unittest.TestCase):
+    def test_four_allowed_profiles_precache_without_loading_engine(self):
+        with patch.object(worker, "active_streams", return_value=False), patch.object(worker,"prepare_files") as prepare:
+            asyncio.run(worker.prepare_conference_files())
+            self.assertEqual([c.args[0] for c in prepare.call_args_list], ["vini","toretto","dasha","ghost"])
+
+    def test_does_not_prefetch_during_live_voice_processing(self):
+        with patch.object(worker, "active_streams", side_effect=[False, True]), patch.object(worker, "prepare_files") as prepare:
+            asyncio.run(worker.prepare_conference_files())
+            prepare.assert_called_once_with("vini")
+
+    def test_file_cache_coalesces_concurrent_prefetch_and_model_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths=(Path(tmp)/"voice.pth",Path(tmp)/"voice.index")
+            for p in paths:p.write_bytes(b"verified fixture")
+            def prepare(*args):
+                time.sleep(.02)
+                return paths
+            with patch.object(worker,"prepared_files",{}),patch.object(worker.store,"prepare_files",side_effect=prepare) as load:
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    self.assertEqual(list(pool.map(worker.prepare_files,["vini"]*4)),[paths]*4)
+                load.assert_called_once()
+                self.assertEqual(worker.prepare_files("vini"),paths)
+                load.assert_called_once()
+
+    def test_bogdan_single_pass_preserves_all_hash_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); folder=root/"bogdan";folder.mkdir()
+            archive=folder/"model.zip"
+            model=b"synthetic checkpoint";index=b"synthetic index"
+            expected={bogdan_store.MODEL:(len(model),hashlib.sha256(model).hexdigest()),
+                      bogdan_store.INDEX:(len(index),hashlib.sha256(index).hexdigest())}
+            with zipfile.ZipFile(archive,"w") as z:
+                z.writestr(bogdan_store.MODEL,model);z.writestr(bogdan_store.INDEX,index)
+            fake_torch=SimpleNamespace(load=lambda *args,**kw:dict(version="v2",f0=True,config=[40000]))
+            with patch.object(bogdan_store,"EXPECTED",expected),patch.object(bogdan_store,"ARCHIVE_BYTES",archive.stat().st_size),patch.object(bogdan_store,"DIGEST",hashlib.sha256(archive.read_bytes()).hexdigest()),patch.dict(sys.modules,{"torch":fake_torch}),patch.object(bogdan_store,"file_digest",wraps=bogdan_store.file_digest) as digest:
+                m,i=bogdan_store.prepare(root)
+                self.assertEqual((m.read_bytes(),i.read_bytes()),(model,index))
+                digest.assert_called_once_with(archive)
+                with patch.object(bogdan_store,"EXPECTED",{**expected,bogdan_store.INDEX:(len(index),"0"*64)}):
+                    with self.assertRaisesRegex(ValueError,"entry digest"):
+                        bogdan_store.prepare(root)
+
+if __name__=="__main__":unittest.main()

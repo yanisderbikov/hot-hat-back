@@ -163,15 +163,12 @@ async def check_bogdan_archive():
         return
     async def verify():
         try:
-            metadata=await asyncio.to_thread(
-                bogdan_store.s3().head_object,
-                Bucket=os.environ["HOT_HAT_S3_BUCKET"],Key=bogdan_store.KEY)
-            if metadata.get("ContentLength")!=bogdan_store.ARCHIVE_BYTES:
-                log.warning("BOGDAN_MODEL_WRONG_SIZE")
-                return
+            # get_engine verifies the exact archive bytes/hash and entries itself;
+            # a second S3 HEAD round-trip only delays cold starts.
+            started=time.monotonic()
             async with lock:
                 await asyncio.to_thread(get_engine)
-            log.warning("BOGDAN_MODEL_READY sha256=%s",bogdan_store.DIGEST)
+            log.warning("BOGDAN_MODEL_READY sha256=%s elapsed_ms=%d",bogdan_store.DIGEST,round((time.monotonic()-started)*1000))
         except Exception as error:
             code=getattr(error,"response",{}).get("Error",{}).get("Code","")
             log.warning("BOGDAN_MODEL_STATUS %s",
@@ -277,3 +274,4 @@ if __name__=="__main__":
     listener.bind(("::",int(os.getenv("PORT","8080"))))
     listener.listen(128)
     uvicorn.Server(uvicorn.Config(app,access_log=False)).run(sockets=[listener])
+

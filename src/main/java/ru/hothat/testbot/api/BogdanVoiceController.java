@@ -41,7 +41,7 @@ public class BogdanVoiceController {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(BogdanVoiceController.class);
     private static final String INTERNAL = "http://hot-hat-bogdan-rvc.railway.internal:8080";
     private static final Set<Integer> RATES = Set.of(16000, 24000, 32000, 40000, 48000);
-    private final HttpClient client = HttpClient.newBuilder()
+    private final HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(12)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final Semaphore admission = new Semaphore(3);
     private final AtomicBoolean preparing = new AtomicBoolean(false);
@@ -102,9 +102,15 @@ public class BogdanVoiceController {
     public ResponseEntity<Void> prepare(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId) {
         if(user==null||user.guest()||!roomId.matches("hat-[a-f0-9]{16}")||!rooms.isMember(roomId,user.uid()))
             throw ApiException.of("RVC_GAME_EFFECT_REQUIRED",403);
+        prepareInBackground();
+        return ResponseEntity.accepted().build();
+    }
+
+    // Caller has already checked room/conference membership. Shared with calls.
+    void prepareInBackground() {
         requireConfigured();
         if(preparedUntil.get()>System.currentTimeMillis()||!preparing.compareAndSet(false,true))
-            return ResponseEntity.accepted().build();
+            return;
         Thread worker=new Thread(()->{
             long deadline=System.nanoTime()+Duration.ofSeconds(100).toNanos();
             try {
@@ -121,7 +127,6 @@ public class BogdanVoiceController {
         },"bogdan-rvc-prewarm");
         worker.setDaemon(true);
         worker.start();
-        return ResponseEntity.accepted().build();
     }
 
     @PostMapping("/game/bogdan/{roomId}/{eventId}/warmup")

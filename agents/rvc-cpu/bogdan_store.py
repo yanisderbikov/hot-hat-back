@@ -42,20 +42,39 @@ def prepare(root):
     root=pathlib.Path(root)/"bogdan"
     root.mkdir(parents=True,exist_ok=True,mode=0o700)
     archive=root/"model.zip"
-    if not archive.is_file() or archive.stat().st_size!=ARCHIVE_BYTES or file_digest(archive)!=DIGEST:
+    # The archive checksum covers its entire content. Do that exactly once
+    # for each candidate, then verify each extracted entry during extraction,
+    # rather than decompressing the complete archive three times.
+    def archive_ok(path):
+        return path.is_file() and path.stat().st_size==ARCHIVE_BYTES and file_digest(path)==DIGEST
+    if not archive_ok(archive):
         part=root/"model.zip.part"
         try:
             s3().download_file(os.environ["HOT_HAT_S3_BUCKET"],KEY,str(part))
-            validate_archive(part)
+            if not archive_ok(part):raise ValueError("Wrong Bogdan archive digest or size")
             part.replace(archive)
         finally:
             part.unlink(missing_ok=True)
-    validate_archive(archive)
+    import hashlib
     with zipfile.ZipFile(archive) as z:
-        for name in EXPECTED:
-            with z.open(name) as src, (root/name).open("wb") as dst:
-                import shutil
-                shutil.copyfileobj(src,dst)
+        entries=z.infolist()
+        if len(entries)!=2 or {x.filename for x in entries}!=set(EXPECTED):
+            raise ValueError("Unexpected archive entries")
+        for item in entries:
+            size,digest=EXPECTED[item.filename]
+            if item.is_dir() or item.file_size!=size:raise ValueError("Unexpected entry size")
+            dest=root/item.filename
+            part=dest.with_suffix(dest.suffix+".part")
+            try:
+                sha=hashlib.sha256()
+                with z.open(item) as src,part.open("wb") as dst:
+                    while chunk:=src.read(1024*1024):
+                        sha.update(chunk)
+                        dst.write(chunk)
+                if part.stat().st_size!=size or sha.hexdigest()!=digest:raise ValueError("Wrong entry digest")
+                part.replace(dest)
+            finally:
+                part.unlink(missing_ok=True)
     # Reject unsafe/unexpected checkpoints before legacy RVC loader sees them.
     import torch
     ckpt=torch.load(root/MODEL,map_location="cpu",weights_only=True)
@@ -63,3 +82,4 @@ def prepare(root):
         raise ValueError("Unsupported Bogdan checkpoint")
     del ckpt
     return root/MODEL,root/INDEX
+

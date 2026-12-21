@@ -45,6 +45,17 @@ public class ConferenceVoiceController {
         return BogdanVoiceController.boundStream(user.uid(),conferenceId,profile+":"+streamId);
     }
 
+    // No microphone access or PCM transfer here. Start both private workers
+    // in parallel with LiveKit; every client shares bounded background jobs.
+    @PostMapping("/prepare")
+    public ResponseEntity<Void> prepare(@AuthenticationPrincipal HotHatUser user,@PathVariable String conferenceId,@PathVariable String profile){
+        requireMember(user,conferenceId,profile);
+        if(!profile.equals("bogdan"))throw ApiException.of("RVC_INVALID_PROFILE",400);
+        try{bogdan.prepareInBackground();}catch(ApiException ignored){/* independently optional */}
+        gateway.prepareConferenceInBackground();
+        return ResponseEntity.accepted().build();
+    }
+
     @PostMapping("/warmup")
     public ResponseEntity<byte[]> warmup(@AuthenticationPrincipal HotHatUser user,@PathVariable String conferenceId,@PathVariable String profile){
         requireMember(user,conferenceId,profile);

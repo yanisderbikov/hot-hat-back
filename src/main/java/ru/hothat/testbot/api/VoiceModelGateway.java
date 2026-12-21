@@ -22,12 +22,35 @@ public class VoiceModelGateway {
     static final long CATALOG_RETRY_MS=25000;
     static final long CATALOG_CACHE_MS=10000;
     private static final String INTERNAL="http://hot-hat-voices-rvc.railway.internal:8080";
-    private final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(12)).followRedirects(HttpClient.Redirect.NEVER).build();
+    private final HttpClient client=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(12)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final Semaphore admission=new Semaphore(4);
     private final ObjectMapper json;
     @Value("${HOT_HAT_VOICES_ENABLED:false}") private boolean enabled;
     @Value("${HOT_HAT_VOICES_TOKEN:}") private String token;
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(VoiceModelGateway.class);
+    private final java.util.concurrent.atomic.AtomicBoolean preparingConference=new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile long conferencePreparedUntil;
+    // One globally coalesced wake-up; never hold up a joining player's video.
+    void prepareConferenceInBackground(){
+        if(!enabled||token==null||token.isBlank()||conferencePreparedUntil>System.currentTimeMillis()||
+            !preparingConference.compareAndSet(false,true))return;
+        Thread task=new Thread(()->{
+            try{
+                long deadline=System.nanoTime()+Duration.ofSeconds(90).toNanos();
+                while(System.nanoTime()<deadline){
+                    try{
+                        exchange("/prepare-conference","POST",new byte[0],2048,10,null,0,0);
+                        conferencePreparedUntil=System.currentTimeMillis()+120000;
+                        return;
+                    }catch(ApiException e){
+                        try{Thread.sleep(2000);}catch(InterruptedException stop){Thread.currentThread().interrupt();return;}
+                    }
+                }
+            }finally{preparingConference.set(false);}
+        },"conference-rvc-prewarm");
+        task.setDaemon(true);task.start();
+    }
+
     private volatile Set<String> cached=Set.of();
     private volatile long checkedAt=0;
     public VoiceModelGateway(ObjectMapper json){this.json=json;}

@@ -35,6 +35,18 @@ class ConferenceVoiceControllerTest {
         verifyNoInteractions(gateway,bogdan);
     }
 
+    @Test void conferencePreparationIsNonBlockingAndRestrictedToMembers(){
+        assertEquals(202,controller.prepare(USER,ID,"bogdan").getStatusCode().value());
+        verify(access).requireParticipant(ID,USER.uid());
+        verify(bogdan).prepareInBackground();
+        verify(gateway).prepareConferenceInBackground();
+        assertThrows(ApiException.class,()->controller.prepare(USER,ID,"vini"));
+        assertThrows(ApiException.class,()->controller.prepare(new HotHatUser("guest","","",false,false,true),ID,"bogdan"));
+        doThrow(ApiException.of("CONFERENCE_INVITE_REQUIRED",403)).when(access).requireParticipant(ID,USER.uid());
+        assertThrows(ApiException.class,()->controller.prepare(USER,ID,"bogdan"));
+        verifyNoMoreInteractions(bogdan,gateway);
+    }
+
     @Test void closeUsesOnlyCallersDerivedStream(){
         controller.close(USER,ID,"dasha",STREAM);
         verify(gateway).post(eq("dasha"),eq("/close"),any(byte[].class),eq(2048),eq(15),

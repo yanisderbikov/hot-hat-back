@@ -43,7 +43,7 @@ def store(profile,path):
     validate(profile,path)
     s3().upload_file(str(path),bucket(),key(profile),ExtraArgs={"ContentType":"application/octet-stream"})
     return {"stored":True,"sha256":spec(profile)["sha256"],"bytes":spec(profile)["bytes"]}
-def prepare(profile,root):
+def prepare_files(profile,root):
     m=spec(profile)
     root=pathlib.Path(root)/profile
     root.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -72,8 +72,14 @@ def prepare(profile,root):
             if part.stat().st_size!=m[kind+"Bytes"]: raise ValueError("Wrong model/index length")
             part.replace(dest)
         finally: part.unlink(missing_ok=True)
+    return root/"voice.pth",root/"voice.index"
+
+def prepare(profile,root,prepared=None):
+    # File prefetch verifies the full pinned archive first. Runtime validation
+    # of the exact architecture is still required before loading an Engine.
+    m=spec(profile)
+    model,index=prepared if prepared is not None else prepare_files(profile,root)
     import torch
-    model=root/"voice.pth";index=root/"voice.index"
     ckpt=torch.load(model,map_location="cpu",weights_only=True)
     dims=768 if m["version"]=="v2" else 256
     if not ckpt.get("f0") or ckpt.get("config",[])[-1]!=40000 or ckpt.get("version",m["version"])!=m["version"] or ckpt["weight"]["enc_p.emb_phone.weight"].shape[-1]!=dims:
@@ -85,3 +91,4 @@ def prepare(profile,root):
     if "version" not in ckpt: ckpt["version"]=m["version"];torch.save(ckpt,model)
     del ckpt
     return model,index
+
