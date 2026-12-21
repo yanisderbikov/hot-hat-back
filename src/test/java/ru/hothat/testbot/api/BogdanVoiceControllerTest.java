@@ -7,6 +7,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import org.springframework.test.util.ReflectionTestUtils;
+import ru.hothat.config.HotHatUser;
+import ru.hothat.config.ApiException;
+import ru.hothat.game.store.MatchStore;
+import ru.hothat.game.port.RoomLifecyclePort;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 class BogdanVoiceControllerTest {
     private MatchState state(boolean testRoom,String type,String attacker) {
@@ -32,5 +39,20 @@ class BogdanVoiceControllerTest {
         assertTrue(BogdanVoiceController.eligible(state(true,"mask_gaddafi","bot"),"target","sab_1234567890",2000));
         assertFalse(BogdanVoiceController.eligible(state(true,"mask_gaddafi","other"),"target","sab_1234567890",2000));
         assertNotEquals(BogdanVoiceController.boundStream("target","room","event"),BogdanVoiceController.boundStream("other","room","event"));
+    }
+    @Test void prepareRejectsGuestsAndOutsidersAndCoalescesConcurrentMembers(){
+        var rooms=mock(RoomLifecyclePort.class);
+        var c=new BogdanVoiceController(mock(MatchStore.class),rooms);
+        var id="hat-0123456789abcdef";
+        var user=new HotHatUser("member","member@example.com","",false,false,false);
+        assertThrows(ApiException.class,()->c.prepare(user,id));
+        assertThrows(ApiException.class,()->c.prepare(new HotHatUser("guest","","",false,false,true),id));
+        assertThrows(ApiException.class,()->c.prepare(user,"invalid"));
+        when(rooms.isMember(id,user.uid())).thenReturn(true);
+        ReflectionTestUtils.setField(c,"enabled",true);
+        ReflectionTestUtils.setField(c,"url","http://hot-hat-bogdan-rvc.railway.internal:8080");
+        ReflectionTestUtils.setField(c,"token","test");
+        ((AtomicBoolean)ReflectionTestUtils.getField(c,"preparing")).set(true);
+        assertEquals(202,c.prepare(user,id).getStatusCode().value());
     }
 }

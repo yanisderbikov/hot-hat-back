@@ -29,6 +29,8 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Owner-only local studio monitoring; no recording, persistent audio or public model access. */
 @RestController
@@ -42,6 +44,8 @@ public class BogdanVoiceController {
     private final HttpClient client = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(12)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final Semaphore admission = new Semaphore(3);
+    private final AtomicBoolean preparing = new AtomicBoolean(false);
+    private final AtomicLong preparedUntil = new AtomicLong(0);
     private final MatchStore matches;
     private final RoomLifecyclePort rooms;
 
@@ -89,6 +93,33 @@ public class BogdanVoiceController {
                 (uid+"\n"+roomId+"\n"+eventId).getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest,0,16);
         } catch(java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    // Warm a sleeping worker while the players are in the sabotage lobby.
+    // No PCM or model access is granted by this endpoint, and concurrent
+    // participants share a single bounded background attempt.
+    @PostMapping("/game/bogdan/{roomId}/prepare")
+    public ResponseEntity<Void> prepare(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId) {
+        if(user==null||user.guest()||!roomId.matches("hat-[a-f0-9]{16}")||!rooms.isMember(roomId,user.uid()))
+            throw ApiException.of("RVC_GAME_EFFECT_REQUIRED",403);
+        requireConfigured();
+        if(preparedUntil.get()>System.currentTimeMillis()||!preparing.compareAndSet(false,true))
+            return ResponseEntity.accepted().build();
+        Thread.startVirtualThread(()->{
+            long deadline=System.nanoTime()+Duration.ofSeconds(100).toNanos();
+            try {
+                while(System.nanoTime()<deadline){
+                    try{
+                        proxy("/warmup",new byte[0],2048,false,null,0,0);
+                        preparedUntil.set(System.currentTimeMillis()+120000);
+                        return;
+                    }catch(ApiException e){
+                        try{Thread.sleep(3000);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();return;}
+                    }
+                }
+            }finally{preparing.set(false);}
+        });
+        return ResponseEntity.accepted().build();
     }
 
     @PostMapping("/game/bogdan/{roomId}/{eventId}/warmup")
