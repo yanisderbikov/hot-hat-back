@@ -1,0 +1,43 @@
+package ru.hothat.testbot.api;
+
+import jakarta.servlet.http.HttpServletRequest;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.ResponseEntity;
+import ru.hothat.conference.usecase.ConferenceAccess;
+import ru.hothat.config.ApiException;
+import ru.hothat.config.HotHatUser;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+
+class ConferenceVoiceControllerTest {
+    private final ConferenceAccess access=mock(ConferenceAccess.class);
+    private final BogdanVoiceController bogdan=mock(BogdanVoiceController.class);
+    private final VoiceModelGateway gateway=mock(VoiceModelGateway.class);
+    private final ConferenceVoiceController controller=new ConferenceVoiceController(access,bogdan,gateway);
+    private static final String ID="vc-0123456789abcdef",STREAM="0123456789abcdef0123456789abcdef";
+    private static final HotHatUser USER=new HotHatUser("ordinary-user","user@example.com","",false,false,false);
+
+    @Test void onlyApprovedProfilesAndOrdinaryMembersCanWarmUp(){
+        for(String p:ConferenceVoiceController.PROFILES)controller.warmup(USER,ID,p);
+        verify(access,times(5)).requireParticipant(ID,USER.uid());
+        verify(bogdan).proxy(eq("/warmup"),any(byte[].class),eq(2048),eq(false),isNull(),eq(0),eq(0));
+        for(String p:java.util.Set.of("vini","toretto","dasha","ghost"))verify(gateway).post(eq(p),eq("/warmup"),any(byte[].class),eq(2048),eq(180),isNull(),eq(0),eq(0));
+        for(String p:java.util.Set.of("rvc","shirik","potsyk","vitya"))assertThrows(ApiException.class,()->controller.warmup(USER,ID,p));
+    }
+
+    @Test void deniedMemberAndGuestCannotUseVoice(){
+        doThrow(ApiException.of("CONFERENCE_INVITE_REQUIRED",403)).when(access).requireParticipant(ID,USER.uid());
+        assertThrows(ApiException.class,()->controller.warmup(USER,ID,"bogdan"));
+        assertThrows(ApiException.class,()->controller.convert(USER,ID,"vini",STREAM,24000,0,mock(HttpServletRequest.class)));
+        assertThrows(ApiException.class,()->controller.warmup(new HotHatUser("guest","","",false,false,true),ID,"ghost"));
+        verifyNoInteractions(gateway,bogdan);
+    }
+
+    @Test void closeUsesOnlyCallersDerivedStream(){
+        controller.close(USER,ID,"dasha",STREAM);
+        verify(gateway).post(eq("dasha"),eq("/close"),any(byte[].class),eq(2048),eq(15),
+            eq(BogdanVoiceController.boundStream(USER.uid(),ID,"dasha:"+STREAM)),eq(0),eq(0));
+    }
+}

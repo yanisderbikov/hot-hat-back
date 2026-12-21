@@ -228,7 +228,7 @@ public class BogdanVoiceController {
         return proxy("/convert", pcm, size, true, streamId, sequence, sampleRate);
     }
 
-    private ResponseEntity<byte[]> proxy(String path, byte[] body, int limit,
+    ResponseEntity<byte[]> proxy(String path, byte[] body, int limit,
             boolean audio, String streamId, int sequence, int sampleRate) {
         requireConfigured();
         if (!admission.tryAcquire()) throw ApiException.of("RVC_BUSY", 503);
