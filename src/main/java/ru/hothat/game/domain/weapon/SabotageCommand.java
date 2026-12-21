@@ -19,5 +19,17 @@ public record SabotageCommand(WeaponType type,
                               Double x,
                               Double y,
                               MemeMedia media,
-                              boolean owner) {
+                              boolean owner,
+                              String fartNonce) {
+    public SabotageCommand(WeaponType type, String attackerUid, String memeId, String clipId,
+                           Double x, Double y, MemeMedia media, boolean owner) {
+        this(type, attackerUid, memeId, clipId, x, y, media, owner, null);
+    }
+
+    /** Only FART accepts a client nonce; attacker identity is always server-authenticated. */
+    public String fartEventId() {
+        if (type != WeaponType.FART || fartNonce == null || !fartNonce.matches("[0-9a-f]{32}")) return null;
+        return "fart-" + attackerUid.replaceAll("[^A-Za-z0-9_-]", "-") + "-" + fartNonce;
+    }
 }
+

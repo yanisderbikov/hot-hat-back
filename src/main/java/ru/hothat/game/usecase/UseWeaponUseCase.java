@@ -69,7 +69,7 @@ public class UseWeaponUseCase {
         SabotageCommand command = new SabotageCommand(request.type(), user.uid(),
                 request.memeId() == null ? null : request.memeId().trim(),
                 request.clipId() == null ? null : request.clipId().trim(),
-                request.x(), request.y(), media, user.owner());
+                request.x(), request.y(), media, user.owner(), request.fartNonce());
         SabotageOutcome outcome = sabotage.fire(session.state(), attacker, command);
         session.commit();
         // Рассылка — после фиксации: до неё диверсии ещё не случилось.
@@ -77,4 +77,5 @@ public class UseWeaponUseCase {
         return new SabotageEventResponseDTO(views.event(outcome.event()), views.arsenal(attacker));
     }
 }
+
 

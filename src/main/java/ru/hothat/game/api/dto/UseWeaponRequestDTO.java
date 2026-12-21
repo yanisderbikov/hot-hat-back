@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import ru.hothat.game.domain.WeaponType;
 
 /**
@@ -45,5 +46,13 @@ public record UseWeaponRequestDTO(
         @Schema(description = "Доля высоты сцены для накладки, 0.02..0.98", example = "0.61", nullable = true)
         @DecimalMin(value = "0.0", message = "Точка вне сцены.")
         @DecimalMax(value = "1.0", message = "Точка вне сцены.")
-        Double y) {
+        Double y,
+
+        @Schema(description = "Client nonce for an optimistic fart shot; server scopes the event ID to the authenticated attacker", nullable = true)
+        @Pattern(regexp = "^[0-9a-f]{32}$", message = "Некорректный идентификатор выстрела.")
+        String fartNonce) {
+    public UseWeaponRequestDTO(WeaponType type, String memeId, String clipId, Double x, Double y) {
+        this(type, memeId, clipId, x, y, null);
+    }
 }
+

@@ -51,6 +51,16 @@ public final class SabotageEngine {
         long now = clock.millis();
         Weapon weapon = WeaponRegistry.of(command.type());
         requireShootable(state, attacker, weapon, command.owner(), now);
+        String fartId = command.fartEventId();
+        if (fartId != null) {
+            for (SabotageEvent prior : state.getRecentEvents()) {
+                if (fartId.equals(prior.id()) && "fart".equals(prior.type())
+                        && attacker.getUid().equals(prior.attackerUid())
+                        && state.getGameNumber() == prior.gameNumber()) {
+                    return new SabotageOutcome(prior, Map.copyOf(attacker.getArsenal()), attacker.getSabotageCooldownUntil());
+                }
+            }
+        }
 
         SabotageDecision decision = WeaponHandlers.of(command.type())
                 .fire(new SabotageContext(state, attacker, command, now, random));
@@ -286,4 +296,5 @@ public final class SabotageEngine {
         state.setLastEvent(event);
     }
 }
+
 

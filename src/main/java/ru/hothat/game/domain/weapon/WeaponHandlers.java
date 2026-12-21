@@ -125,7 +125,8 @@ public final class WeaponHandlers {
         MatchState state = context.state();
         Weapon weapon = WeaponRegistry.of(context.command().type());
         String targetUid = weapon.targetsExplainer() ? state.getExplainerUid() : null;
-        return new SabotageEvent(TurnIds.sabotage(context.random()), weapon.type().code(), memeId, clipId,
+        String requestedId = context.command().fartEventId();
+        return new SabotageEvent(requestedId == null ? TurnIds.sabotage(context.random()) : requestedId, weapon.type().code(), memeId, clipId,
                 recordedTurnId, context.attacker().getUid(), context.attacker().displayName(), targetUid,
                 context.nowMs(), durationMs, state.getGameNumber(), null, null,
                 null, null, null, null, null, null, null, null);
@@ -163,3 +164,4 @@ public final class WeaponHandlers {
         return Math.max(0.02, Math.min(0.98, point));
     }
 }
+
