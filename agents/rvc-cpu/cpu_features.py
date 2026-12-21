@@ -1,14 +1,18 @@
-"""Benchmark CPU-only HuBERT optimizations without changing RVC voice weights.
-
-The float32 encoder stays the default. A dynamically quantized linear encoder
-may be substituted only when measured faster and very close in embedding
-space, for both RVC feature versions, on dissimilar synthetic probes.
-"""
-import gc
+"""Conservative CPU mixed precision probes; the trained FP32 weights stay intact."""
 import logging
 import time
+from functools import lru_cache
+from pathlib import Path
 
 log=logging.getLogger("rvc.cpu_features")
+
+@lru_cache(maxsize=1)
+def bf16_supported():
+    try:
+        flags=set(Path("/proc/cpuinfo").read_text().lower().split())
+        return bool(flags.intersection({"avx512_bf16","amx_bf16","bf16","svebf16"}))
+    except OSError:
+        return False
 
 def qualifies(pairs):
     return bool(pairs) and all(
@@ -18,42 +22,74 @@ def qualifies(pairs):
     )
 
 def optimize_hubert(model,torch,extract):
-    # Dynamic quantization is CPU-only. Do not change the pitch extractor,
-    # retrieval index, trained synthesizer, sample rate, or speech cleanup.
-    if "fbgemm" not in torch.backends.quantized.supported_engines and "x86" not in torch.backends.quantized.supported_engines:
+    # INT8 was measured on Railway and rejected by the quality guard.
+    # Try native BF16 arithmetic only on an explicitly capable CPU. We
+    # do not quantize/store new weights and always preserve FP32 outputs.
+    if not bf16_supported():
+        log.warning("RVC_CPU_BF16_UNSUPPORTED")
         return model
+    original=model.forward
+    def fast(*args,**kwargs):
+        with torch.autocast(device_type="cpu",dtype=torch.bfloat16):
+            output=original(*args,**kwargs)
+        output.last_hidden_state=output.last_hidden_state.float()
+        if output.hidden_states is not None:
+            output.hidden_states=tuple(x.float() for x in output.hidden_states)
+        return output
     try:
-        fast=torch.ao.quantization.quantize_dynamic(model,{torch.nn.Linear},dtype=torch.qint8,inplace=False).eval()
         pairs=[]
         with torch.inference_mode():
             for version in ("v1","v2"):
                 for n in (6240,11040):
                     t=torch.arange(n,dtype=torch.float32)/16000
-                    # Non-stationary pitched and unvoiced energy, no user audio.
                     source=((torch.sin(2*torch.pi*(95*t+85*t*t))+.4*torch.sin(2*torch.pi*280*t))*
                         (.08+.04*torch.sin(2*torch.pi*9*t))+.012*torch.sin(2*torch.pi*(861*t+177*t*t))).view(1,-1)
+                    model.forward=original
                     baseline=extract(model,source,version).float()
-                    candidate=extract(fast,source,version).float()
+                    model.forward=fast
+                    candidate=extract(model,source,version).float()
                     if baseline.shape!=candidate.shape or not torch.isfinite(candidate).all():
-                        log.warning("RVC_HUBERT_INT8_REJECTED invalid embeddings")
-                        return model
+                        raise ValueError("Invalid BF16 embeddings")
                     cos=torch.nn.functional.cosine_similarity(baseline,candidate,dim=-1)
                     norm_ratio=(torch.linalg.vector_norm(candidate)/(torch.linalg.vector_norm(baseline)+1e-9)).item()
                     timings=[]
-                    for current in (model,fast):
+                    for fn in (original,fast):
+                        model.forward=fn
                         started=time.monotonic()
-                        for _ in range(2):extract(current,source,version)
+                        for _ in range(2):extract(model,source,version)
                         timings.append((time.monotonic()-started)*500)
                     pairs.append((float(cos.min()),float(cos.mean()),norm_ratio,*timings))
         if qualifies(pairs):
-            fast._hot_hat_int8=True
-            log.warning("RVC_HUBERT_INT8_SELECTED probes=%s",[tuple(round(v,4) for v in p) for p in pairs])
-            return fast
-        log.warning("RVC_HUBERT_INT8_REJECTED probes=%s",[tuple(round(v,4) for v in p) for p in pairs])
+            model.forward=fast
+            model._hot_hat_fp32_forward=original
+            log.warning("RVC_HUBERT_BF16_SELECTED probes=%s",[tuple(round(v,4) for v in p) for p in pairs])
+            return model
+        log.warning("RVC_HUBERT_BF16_REJECTED probes=%s",[tuple(round(v,4) for v in p) for p in pairs])
     except Exception:
-        # Unsupported CPU operators or quantization must never prevent the
-        # original models from loading and working.
-        log.exception("RVC_HUBERT_INT8_UNAVAILABLE")
-    finally:
-        gc.collect()
+        log.exception("RVC_HUBERT_BF16_UNAVAILABLE")
+    model.forward=original
     return model
+
+def restore_hubert(model):
+    original=getattr(model,"_hot_hat_fp32_forward",None)
+    if original is None:
+        return False
+    model.forward=original
+    del model._hot_hat_fp32_forward
+    return True
+
+def audio_similarity(np,reference,candidate):
+    # Check synthetic conversion energy and a spectral envelope instead of
+    # exact phases (the RVC synthesizer includes stochastic excitation).
+    a=np.frombuffer(reference,dtype="<i2").astype(np.float64)
+    b=np.frombuffer(candidate,dtype="<i2").astype(np.float64)
+    if not len(a) or a.shape!=b.shape or np.linalg.norm(a)<1 or np.linalg.norm(b)<1:
+        return 0.0,0.0
+    x=np.abs(np.fft.rfft(a*np.hanning(len(a))))
+    y=np.abs(np.fft.rfft(b*np.hanning(len(b))))
+    # Smooth narrowband shifts with 8-bin windows.
+    x=np.convolve(x,np.ones(8)/8,mode="same");y=np.convolve(y,np.ones(8)/8,mode="same")
+    return float(np.dot(x,y)/(np.linalg.norm(x)*np.linalg.norm(y)+1e-9)),float(np.linalg.norm(b)/np.linalg.norm(a))
+
+def synth_qualifies(base_ms,fast_ms,pairs):
+    return bool(pairs) and fast_ms<=base_ms*.8 and all(cos>=.985 and .90<=ratio<=1.10 for cos,ratio in pairs)

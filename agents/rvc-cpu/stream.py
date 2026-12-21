@@ -42,10 +42,16 @@ def sustainable(ms,timings):
     return bool(timings) and max(timings)<=min(ms*.80,ms-20)
 
 def pick_threads(measured):
-    # Prefer fewer CPU threads when the measured steady latency is close.
-    # This permits several independent speakers without multiplying vCPU use.
-    best=min(measured.values())
-    return min(n for n,t in measured.items() if t<=best*1.10)
+    # Choose against measured real-time throughput at both short and full
+    # frames. A slightly faster short probe must not select a configuration
+    # that cannot sustain a complete 800ms speech block.
+    short=[n for n,(full,small) in measured.items()
+           if sustainable(800,[full]) and sustainable(400,[small])]
+    full=[n for n,(full,small) in measured.items() if sustainable(800,[full])]
+    candidates=short or full or list(measured)
+    axis=1 if short else 0
+    best=min(measured[n][axis] for n in candidates)
+    return min(n for n in candidates if measured[n][axis]<=best*1.03)
 
 def negotiated_block_ms(capability,live_ms,legacy_short):
     if capability=="2":return live_ms
@@ -115,7 +121,7 @@ class Engine:
         self.legacy_short=False
         self.latency_ms={}
 
-    def benchmark(self,ms,count=3,tag="probe"):
+    def benchmark(self,ms,count=3,tag="probe",outputs=None):
         # Use deterministic, modulated harmonics (not users' microphones).
         # Discard the first inference at each shape; report the steady max.
         np=self.np
@@ -127,24 +133,47 @@ class Engine:
         try:
             for seq in range(count):
                 started=time.monotonic()
-                self.process(key,seq,16000,raw)
+                pcm=self.process(key,seq,16000,raw)
+                if outputs is not None and seq>0:outputs.append(pcm)
                 timings.append(round((time.monotonic()-started)*1000,1))
         finally:
             self.streams.pop(key,None)
         return timings[1:]
 
     def warmup(self):
+        from cpu_features import restore_hubert
         try:
             self._warmup()
         except Exception:
-            if not getattr(self.rvc.model,"_hot_hat_int8",False):raise
-            # Even a good feature-only probe must not break actual conversion.
-            # Retry once using the original unmodified FP32 encoder.
-            from infer.hubert import load_hubert_model
-            log.exception("RVC_HUBERT_INT8_CONVERSION_FALLBACK")
-            self.rvc.model=load_hubert_model(self.torch.device("cpu"),False)
+            if not restore_hubert(self.rvc.model):raise
+            log.exception("RVC_HUBERT_BF16_CONVERSION_FALLBACK")
             self.latency_ms.clear()
             self._warmup()
+
+    def probe_synth_precision(self):
+        from cpu_features import bf16_supported,audio_similarity,synth_qualifies
+        self.fp32_infer=None
+        if not bf16_supported():return
+        original=self.rvc.net_g.infer
+        torch=self.torch
+        def fast(*args,**kwargs):
+            with torch.autocast(device_type="cpu",dtype=torch.bfloat16):
+                return original(*args,**kwargs)
+        keep=False
+        try:
+            reference=[];candidate=[]
+            baseline=max(self.benchmark(400,3,"fp32-synth",reference))
+            self.rvc.net_g.infer=fast
+            accelerated=max(self.benchmark(400,3,"bf16-synth",candidate))
+            pairs=[audio_similarity(self.np,a,b) for a,b in zip(reference,candidate)]
+            keep=synth_qualifies(baseline,accelerated,pairs)
+            log.warning("RVC_SYNTH_BF16_%s base_ms=%.1f fast_ms=%.1f quality=%s",
+                "SELECTED" if keep else "REJECTED",baseline,accelerated,pairs)
+        except Exception:
+            log.exception("RVC_SYNTH_BF16_UNAVAILABLE")
+        finally:
+            if not keep:self.rvc.net_g.infer=original
+        self.fp32_infer=original if keep else None
 
     def _warmup(self):
         global _tuned_threads
@@ -154,16 +183,18 @@ class Engine:
             if _tuned_threads is None:
                 ceiling=thread_ceiling()
                 self.benchmark(BLOCK_MS,2,"initial")
+                self.probe_synth_precision()
                 measured={}
                 for threads in sorted({1,min(2,ceiling),ceiling},reverse=True):
                     self.torch.set_num_threads(threads)
-                    try:measured[threads]=max(self.benchmark(400,3,"threads"))
+                    try:measured[threads]=(max(self.benchmark(800,3,"threads-full")),max(self.benchmark(400,3,"threads-short")))
                     except Exception:
                         log.exception("RVC_THREAD_PROBE_FAILED threads=%d",threads)
                 _tuned_threads=pick_threads(measured) if measured else ceiling
                 self.torch.set_num_threads(_tuned_threads)
                 log.warning("RVC_CPU_TUNED threads=%d quota=%d probe_ms=%s",_tuned_threads,cpu_quota(),measured)
         self.torch.set_num_threads(cpu_threads())
+        if not hasattr(self,"fp32_infer"):self.probe_synth_precision()
         self.live_block_ms=BLOCK_MS
         self.legacy_short=False
         # Always benchmark baseline and shorter candidates with the same
@@ -183,7 +214,13 @@ class Engine:
                 if qualifies:self.live_block_ms=ms
                 log.warning("RVC_LATENCY_PROBE frame_ms=%d steady_ms=%s sustainable=%s threads=%d",ms,timing,qualifies,cpu_threads())
             except Exception:
-                if ms==800:raise
+                if ms==800:
+                    original=getattr(self,"fp32_infer",None)
+                    if original is None:raise
+                    self.rvc.net_g.infer=original;self.fp32_infer=None
+                    self.latency_ms.clear()
+                    log.exception("RVC_SYNTH_BF16_CONVERSION_FALLBACK")
+                    return self._warmup()
                 log.exception("RVC_LATENCY_PROBE_FAILED frame_ms=%d",ms)
         log.warning("RVC_LATENCY_SELECTED frame_ms=%d steady_ms=%s",self.live_block_ms,self.latency_ms.get(self.live_block_ms,[]))
 
