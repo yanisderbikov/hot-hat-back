@@ -39,6 +39,15 @@ class ConferencePreparationTest(unittest.TestCase):
                 self.assertEqual(worker.prepare_files("vini"),paths)
                 load.assert_called_once()
 
+    def test_shared_feature_model_is_initialized_only_once(self):
+        model=object()
+        fake_torch=SimpleNamespace(set_num_threads=lambda n:None,device=lambda name:name)
+        fake_hubert=SimpleNamespace(load_hubert_model=unittest.mock.Mock(return_value=model))
+        with patch.object(worker,"shared_features",None),patch.dict(sys.modules,{"torch":fake_torch,"infer.hubert":fake_hubert}):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                self.assertEqual(list(pool.map(lambda _:worker.prepare_features(),range(4))),[model]*4)
+            fake_hubert.load_hubert_model.assert_called_once_with("cpu",False)
+
     def test_bogdan_single_pass_preserves_all_hash_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); folder=root/"bogdan";folder.mkdir()

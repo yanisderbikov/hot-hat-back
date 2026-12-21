@@ -20,6 +20,8 @@ file_locks={p:threading.Lock() for p in store.PROFILES}
 prepared_files={}
 verified_profiles=set()
 conference_preparation=None
+feature_lock=threading.Lock()
+shared_features=None
 CALL_PROFILES=("vini","toretto","dasha","ghost")
 
 def prepare_files(profile):
@@ -32,6 +34,26 @@ def prepare_files(profile):
         prepared_files[profile]=files
         log.warning("VOICE_FILES_READY profile=%s elapsed_ms=%d",profile,round((time.monotonic()-started)*1000))
         return files
+
+def prepare_features():
+    global shared_features
+    with feature_lock:
+        if shared_features is None:
+            started=time.monotonic()
+            import torch
+            from infer.hubert import load_hubert_model
+            torch.set_num_threads(max(1,min(4,int(os.getenv("RVC_CPU_THREADS","2")))))
+            shared_features=load_hubert_model(torch.device("cpu"),False)
+            log.warning("VOICE_SHARED_FEATURES_READY elapsed_ms=%d",round((time.monotonic()-started)*1000))
+        return shared_features
+
+async def prepare_conference_assets():
+    # Reuse the exact model already packaged in the container. Parallelize
+    # local feature-model loading and private archive I/O without inference.
+    if active_streams():return
+    results=await asyncio.gather(asyncio.to_thread(prepare_features),prepare_conference_files(),return_exceptions=True)
+    for result in results:
+        if isinstance(result,Exception):log.warning("VOICE_PREFETCH_FAILED %s",type(result).__name__)
 
 def active_streams():
     current=engine
@@ -61,7 +83,7 @@ def load(profile):
     engine=None;loaded=None;gc.collect()
     started=time.monotonic()
     model,index=store.prepare(profile,root/"models",prepared=prepare_files(profile))
-    candidate=Engine(model,index);candidate.warmup()
+    candidate=Engine(model,index,feature_model=prepare_features());candidate.warmup()
     log.warning("VOICE_ENGINE_READY profile=%s elapsed_ms=%d",profile,round((time.monotonic()-started)*1000))
     engine=candidate;loaded=profile
     return engine
@@ -89,7 +111,7 @@ async def prepare_conference(request:Request):
     global conference_preparation
     auth(request)
     if conference_preparation is None or conference_preparation.done():
-        conference_preparation=asyncio.create_task(prepare_conference_files())
+        conference_preparation=asyncio.create_task(prepare_conference_assets())
     return {"accepted":True}
 
 @app.get("/available")

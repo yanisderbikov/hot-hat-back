@@ -4,6 +4,7 @@ import hashlib
 import os
 import time
 from collections import OrderedDict
+from types import SimpleNamespace
 from speech_cleanup import SpeechCleanup
 
 BLOCK_MS=800
@@ -21,7 +22,7 @@ def block_bytes(rate):
     return rate*BLOCK_MS//1000*2
 
 class Engine:
-    def __init__(self, model,index):
+    def __init__(self, model,index,feature_model=None):
         import numpy as np
         import torch
         import faiss
@@ -37,7 +38,11 @@ class Engine:
         cfg=create_config()
         if torch.cuda.is_available() or str(cfg.device)!="cpu" or cfg.is_half:
             raise RuntimeError("CPU-only requirement violated")
-        self.rvc=RVC(0,0,str(model),str(index),0.75,cfg)
+        # Pinned RVC upstream supports last_rvc for reusing the identical
+        # CPU FP32 HuBERT instance. A deliberately different path forces
+        # new synthesizer and retrieval index for each exact voice.
+        prior=None if feature_model is None else SimpleNamespace(model=feature_model,pth_path=None)
+        self.rvc=RVC(0,0,str(model),str(index),0.75,cfg) if prior is None else RVC(0,0,str(model),str(index),0.75,cfg,last_rvc=prior)
         if self.rvc.net_g is None or self.rvc.tgt_sr!=40000:
             raise RuntimeError("RVC model failed to load")
         self.streams=OrderedDict()
@@ -130,3 +135,4 @@ class Engine:
             last_digest=digest,last_pcm=pcm)
         self.streams.move_to_end(stream)
         return pcm
+
