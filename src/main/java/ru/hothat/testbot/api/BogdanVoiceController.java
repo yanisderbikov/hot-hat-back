@@ -107,6 +107,8 @@ public class BogdanVoiceController {
     }
 
     // Caller has already checked room/conference membership. Shared with calls.
+    boolean isPrepared(){return preparedUntil.get()>System.currentTimeMillis();}
+
     void prepareInBackground() {
         requireConfigured();
         if(preparedUntil.get()>System.currentTimeMillis()||!preparing.compareAndSet(false,true))
@@ -117,7 +119,7 @@ public class BogdanVoiceController {
                 while(System.nanoTime()<deadline){
                     try{
                         proxy("/warmup",new byte[0],2048,false,null,0,0);
-                        preparedUntil.set(System.currentTimeMillis()+120000);
+                        preparedUntil.set(System.currentTimeMillis()+30000);
                         return;
                     }catch(ApiException e){
                         try{Thread.sleep(3000);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();return;}
@@ -141,9 +143,9 @@ public class BogdanVoiceController {
             @PathVariable String roomId,@PathVariable String eventId,
             @RequestParam int sampleRate,@RequestParam int sequence,HttpServletRequest request) throws IOException {
         String stream=gameStream(user,roomId,eventId);
-        if(!RATES.contains(sampleRate)||sequence<0||sequence>=40)
+        if(!RATES.contains(sampleRate)||sequence<0||sequence>=VoicePcmFormat.maxGameSequence(sampleRate,request.getContentLengthLong()))
             throw ApiException.of("RVC_INVALID_BLOCK",400);
-        int size=sampleRate*800/1000*2;
+        int size=VoicePcmFormat.bytes(sampleRate,request.getContentLengthLong());
         if(request.getContentLengthLong()!=size)throw ApiException.of("RVC_INVALID_BLOCK",400);
         byte[] pcm=request.getInputStream().readNBytes(size+1);
         if(pcm.length!=size)throw ApiException.of("RVC_INVALID_BLOCK",400);
@@ -258,7 +260,7 @@ public class BogdanVoiceController {
         if (!RATES.contains(sampleRate) || !streamId.matches("[0-9a-f]{32}")
                 || sequence < 0 || sequence >= 1000000)
             throw ApiException.of("RVC_INVALID_BLOCK", 400);
-        int size = sampleRate * 800 / 1000 * 2;
+        int size = VoicePcmFormat.bytes(sampleRate,request.getContentLengthLong());
         if (request.getContentLengthLong() != size)
             throw ApiException.of("RVC_INVALID_BLOCK", 400);
         byte[] pcm = request.getInputStream().readNBytes(size + 1);
@@ -275,6 +277,7 @@ public class BogdanVoiceController {
                     .timeout(Duration.ofSeconds(audio ? 9 : 55))
                     .header("Authorization", "Bearer " + token)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body));
+            if ("/warmup".equals(path)) builder.header("X-RVC-Short-Blocks","1");
             if ("/stream/close".equals(path)) builder.header("X-Stream-Id",streamId);
             if (audio) builder.header("Content-Type", "application/octet-stream")
                     .header("X-Stream-Id", streamId)

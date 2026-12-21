@@ -30,6 +30,11 @@ public class VoiceModelGateway {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(VoiceModelGateway.class);
     private final java.util.concurrent.atomic.AtomicBoolean preparingConference=new java.util.concurrent.atomic.AtomicBoolean();
     private volatile long conferencePreparedUntil;
+    private volatile long residentCheckedAt;
+    private volatile Set<String> residentProfiles=Set.of();
+    public Set<String> residentProfiles(){
+        return System.currentTimeMillis()-residentCheckedAt<30000?residentProfiles:Set.of();
+    }
     // One globally coalesced wake-up; never hold up a joining player's video.
     void prepareConferenceInBackground(){
         if(!enabled||token==null||token.isBlank()||conferencePreparedUntil>System.currentTimeMillis()||
@@ -39,10 +44,16 @@ public class VoiceModelGateway {
                 long deadline=System.nanoTime()+Duration.ofSeconds(90).toNanos();
                 while(System.nanoTime()<deadline){
                     try{
-                        exchange("/prepare-conference","POST",new byte[0],2048,10,null,0,0);
-                        conferencePreparedUntil=System.currentTimeMillis()+120000;
+                        var result=json.readTree(exchange("/prepare-conference","POST",new byte[0],2048,10,null,0,0).getBody());
+                        Set<String> ready=new HashSet<>();
+                        for(var item:result.path("ready"))if(PROFILES.contains(item.asText()))ready.add(item.asText());
+                        residentProfiles=Set.copyOf(ready);
+                        residentCheckedAt=System.currentTimeMillis();
+                        conferencePreparedUntil=residentCheckedAt+(ready.containsAll(PROFILES)?15000:3000);
                         return;
-                    }catch(ApiException e){
+                    }catch(Exception e){
+                        residentProfiles=Set.of();
+                        if(Thread.currentThread().isInterrupted())return;
                         try{Thread.sleep(2000);}catch(InterruptedException stop){Thread.currentThread().interrupt();return;}
                     }
                 }
@@ -102,7 +113,7 @@ public class VoiceModelGateway {
         if(usesVoices&&enabled&&!available().containsAll(PROFILES))
             throw ApiException.of("RVC_UNAVAILABLE",503);
     }
-    public void requireAvailable(String p){if(!available().contains(p))throw ApiException.of("RVC_MODEL_NOT_READY",409);}
+    public void requireAvailable(String p){if(residentProfiles().contains(p))return;if(!available().contains(p))throw ApiException.of("RVC_MODEL_NOT_READY",409);}
     public void invalidate(){checkedAt=0;}
     public ResponseEntity<byte[]> post(String profile,String path,byte[] body,int limit,int timeout,String stream,int sequence,int rate){
         requireProfile(profile);return exchange("/"+profile+path,"POST",body,limit,timeout,stream,sequence,rate);
@@ -113,6 +124,7 @@ public class VoiceModelGateway {
         try{
             var req=HttpRequest.newBuilder(URI.create(INTERNAL+path)).timeout(Duration.ofSeconds(timeout))
                 .header("Authorization","Bearer "+token).header("Content-Type","application/octet-stream");
+            if(path.endsWith("/warmup"))req.header("X-RVC-Short-Blocks","1");
             if(stream!=null)req.header("X-Stream-Id",stream);
             if(rate>0)req.header("X-Sequence",Integer.toString(seq)).header("X-Sample-Rate",Integer.toString(rate));
             if("GET".equals(method))req.GET();else req.POST(HttpRequest.BodyPublishers.ofByteArray(body));

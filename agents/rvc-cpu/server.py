@@ -13,7 +13,7 @@ import bogdan_store
 PROFILE=os.getenv("RVC_MODEL_PROFILE","parody")
 if PROFILE not in ("parody","bogdan"):
     raise RuntimeError("Unknown RVC profile")
-from stream import Engine, block_bytes, BLOCK_MS, DELAY_MS
+from stream import Engine, block_bytes, pcm_block_ms, BLOCK_MS, DELAY_MS
 
 log=logging.getLogger("rvc")
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
@@ -168,7 +168,7 @@ async def check_bogdan_archive():
             started=time.monotonic()
             async with lock:
                 await asyncio.to_thread(get_engine)
-            log.warning("BOGDAN_MODEL_READY sha256=%s elapsed_ms=%d",bogdan_store.DIGEST,round((time.monotonic()-started)*1000))
+            log.warning("BOGDAN_MODEL_READY sha256=%s elapsed_ms=%d block_ms=%d",bogdan_store.DIGEST,round((time.monotonic()-started)*1000),engine.live_block_ms)
         except Exception as error:
             code=getattr(error,"response",{}).get("Error",{}).get("Code","")
             log.warning("BOGDAN_MODEL_STATUS %s",
@@ -179,11 +179,11 @@ async def check_bogdan_archive():
 async def warmup(request:Request):
     authenticate(request)
     if engine is not None:
-        return warmup_result(True)
+        return {**warmup_result(True),"block_ms":engine.live_block_ms if PROFILE=="bogdan" and request.headers.get("x-rvc-short-blocks")=="1" else BLOCK_MS}
     async with lock:
         try:
             proc=await asyncio.to_thread(get_engine)
-            return warmup_result(proc is not None)
+            return {**warmup_result(proc is not None),"block_ms":proc.live_block_ms if PROFILE=="bogdan" and request.headers.get("x-rvc-short-blocks")=="1" else BLOCK_MS}
         except Exception:
             log.exception("Model initialization failed")
             raise HTTPException(503,"Model unavailable")
@@ -219,7 +219,7 @@ async def convert_block(request:Request):
         rate=int(request.headers.get("x-sample-rate",""))
         seq=int(request.headers.get("x-sequence",""))
         stream=request.headers.get("x-stream-id","")
-        expected=block_bytes(rate)
+        expected=int(request.headers.get("content-length",""));ms=pcm_block_ms(rate,expected)
         if not re.fullmatch(r"[0-9a-f]{32}",stream) or not 0<=seq<1000000:
             raise ValueError()
         if int(request.headers.get("content-length",""))!=expected:
@@ -255,7 +255,7 @@ async def convert_block(request:Request):
             started=time.monotonic()
             pcm=await asyncio.to_thread(proc.process,stream,seq,rate,bytes(raw))
             elapsed=round((time.monotonic()-started)*1000)
-            if elapsed>800:log.warning("BOGDAN_BLOCK_SLOW compute_ms=%d",elapsed)
+            if elapsed>ms:log.warning("BOGDAN_BLOCK_SLOW compute_ms=%d",elapsed)
             return Response(pcm,media_type="application/octet-stream",headers={"X-RVC-Compute-Ms":str(elapsed)})
         except ValueError:
             raise HTTPException(400,"Invalid stream")

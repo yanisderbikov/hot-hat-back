@@ -8,6 +8,7 @@ import ru.hothat.config.ApiException;
 import ru.hothat.config.HotHatUser;
 
 import static org.junit.jupiter.api.Assertions.*;
+import java.util.Set;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
@@ -40,11 +41,19 @@ class ConferenceVoiceControllerTest {
         verify(access).requireParticipant(ID,USER.uid());
         verify(bogdan).prepareInBackground();
         verify(gateway).prepareConferenceInBackground();
+        verify(gateway).residentProfiles();
+        verify(bogdan).isPrepared();
         assertThrows(ApiException.class,()->controller.prepare(USER,ID,"vini"));
         assertThrows(ApiException.class,()->controller.prepare(new HotHatUser("guest","","",false,false,true),ID,"bogdan"));
         doThrow(ApiException.of("CONFERENCE_INVITE_REQUIRED",403)).when(access).requireParticipant(ID,USER.uid());
         assertThrows(ApiException.class,()->controller.prepare(USER,ID,"bogdan"));
         verifyNoMoreInteractions(bogdan,gateway);
+    }
+
+    @Test void preparationReportsOnlyActualApprovedResidentProfiles(){
+        when(gateway.residentProfiles()).thenReturn(Set.of("toretto","vini","shirik"));
+        when(bogdan.isPrepared()).thenReturn(true);
+        assertEquals(Set.of("toretto","vini","bogdan"),controller.prepare(USER,ID,"bogdan").getBody().get("ready"));
     }
 
     @Test void closeUsesOnlyCallersDerivedStream(){

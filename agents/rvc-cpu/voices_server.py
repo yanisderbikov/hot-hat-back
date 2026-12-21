@@ -3,7 +3,7 @@ import asyncio,gc,hmac,logging,os,re,time,threading
 from pathlib import Path
 from fastapi import FastAPI,HTTPException,Request,Response
 from bogdan_upload import ArchiveUpload,CHUNK_BYTES
-from stream import Engine,block_bytes
+from stream import Engine,block_bytes,pcm_block_ms
 import voices_store as store
 
 log=logging.getLogger("voices")
@@ -25,6 +25,8 @@ file_locks={p:threading.Lock() for p in store.PROFILES}
 prepared_files={}
 verified_profiles=set()
 conference_preparation=None
+preparation_errors={}
+preparation_attempted={}
 feature_lock=threading.Lock()
 shared_features=None
 CALL_PROFILES=("vini","toretto","dasha","ghost")
@@ -72,20 +74,47 @@ def resident_budget(profile):
 async def prepare_conference_assets():
     # Wake the actual engines, not just archive files. Give active conversion
     # priority and resume remaining work once speech stops.
-    try:
-        await asyncio.gather(asyncio.to_thread(prepare_features),asyncio.to_thread(prepare_files,PREPARE_PROFILES[0]))
-    except Exception:
-        log.exception("VOICE_SHARED_FEATURES_FAILED");return
+    # Download the pinned archives concurrently with shared feature loading.
+    # Bound storage concurrency: no duplicate downloads and no many-way CPU
+    # contention; inference engine initialization remains serialized.
+    file_slots=asyncio.Semaphore(2)
+    async def prefetch(profile):
+        async with file_slots:
+            try:
+                await asyncio.to_thread(prepare_files,profile)
+                return True
+            except Exception:
+                preparation_errors[profile]="load"
+                log.exception("VOICE_FILES_FAILED profile=%s",profile)
+                return False
+    pending={}
     for profile in PREPARE_PROFILES:
-        try:
-            # Let a selected/active voice initialize immediately rather than
-            # competing with background loading on the CPU.
-            while active_streams() and profile not in engines:
-                await asyncio.sleep(1)
-            if not await ensure_engine(profile,background=True):
-                log.warning("VOICE_POOL_MEMORY_GUARD profile=%s",profile)
-        except Exception:
-            log.exception("VOICE_PREPARE_FAILED profile=%s",profile)
+        if profile not in engines and time.monotonic()-preparation_attempted.get(profile,-1000)>=10:
+            preparation_attempted[profile]=time.monotonic()
+            pending[profile]=asyncio.create_task(prefetch(profile))
+    try:
+        await asyncio.to_thread(prepare_features)
+        for profile,files in pending.items():
+            try:
+                if not await files:
+                    continue
+                # A brief yield between model loads keeps active audio moving,
+                # but active speech cannot starve the entire warm pool.
+                if active_streams():
+                    await asyncio.sleep(.25)
+                if not await ensure_engine(profile,background=True):
+                    preparation_errors[profile]="memory"
+                    log.warning("VOICE_POOL_MEMORY_GUARD profile=%s",profile)
+                else:
+                    preparation_errors.pop(profile,None)
+            except Exception:
+                preparation_errors[profile]="load"
+                log.exception("VOICE_PREPARE_FAILED profile=%s",profile)
+    except Exception:
+        log.exception("VOICE_SHARED_FEATURES_FAILED")
+    finally:
+        if pending:
+            await asyncio.gather(*pending.values(),return_exceptions=True)
     log.warning("VOICE_POOL_READY profiles=%s",",".join(sorted(engines)))
 
 async def prepare_conference_files():
@@ -106,7 +135,7 @@ def load(profile):
     started=time.monotonic()
     model,index=store.prepare(profile,root/"models",prepared=prepare_files(profile))
     candidate=Engine(model,index,feature_model=prepare_features());candidate.warmup()
-    log.warning("VOICE_ENGINE_READY profile=%s elapsed_ms=%d",profile,round((time.monotonic()-started)*1000))
+    log.warning("VOICE_ENGINE_READY profile=%s elapsed_ms=%d block_ms=%d",profile,round((time.monotonic()-started)*1000),candidate.live_block_ms)
     return candidate
 
 async def ensure_engine(profile,background=False):
@@ -127,6 +156,7 @@ async def ensure_engine(profile,background=False):
         async with compute_slots:
             candidate=await asyncio.to_thread(load,profile)
         engines[profile]=candidate;last_used[profile]=time.monotonic()
+        asyncio.create_task(mark_profile_verified(profile))
         return candidate
 
 @app.get("/health")
@@ -155,7 +185,8 @@ async def prepare_conference(request:Request):
     auth(request)
     if conference_preparation is None or conference_preparation.done():
         conference_preparation=asyncio.create_task(prepare_conference_assets())
-    return {"accepted":True,"ready":sorted(engines)}
+    return {"accepted":True,"ready":sorted(engines),
+            "errors":dict(preparation_errors),"preparing":not conference_preparation.done()}
 
 @app.get("/available")
 async def available(request:Request):
@@ -203,18 +234,31 @@ async def finish(profile:str,request:Request):
         except Exception:
             log.exception("Voice archive storage failed profile=%s",profile);raise HTTPException(503,"Storage unavailable")
 
+async def mark_profile_verified(profile):
+    if profile in verified_profiles:
+        return
+    verified_profiles.add(profile)
+    try:
+        if not await asyncio.to_thread(store.verified,profile):
+            await asyncio.to_thread(store.mark_verified,profile)
+    except Exception:
+        verified_profiles.discard(profile)
+        log.exception("VOICE_MARKER_FAILED profile=%s",profile)
+
 @app.post("/{profile}/warmup")
 async def warmup(profile:str,request:Request):
     auth(request,profile)
     try:
-        await ensure_engine(profile)
+        engine=await ensure_engine(profile)
         last_used[profile]=time.monotonic()
+        # The engine is published only after exact archive validation and
+        # two successful real inference blocks. Storage marker maintenance
+        # is not part of a live microphone activation.
         if profile not in verified_profiles:
-            if not await asyncio.to_thread(store.verified,profile):
-                await asyncio.to_thread(store.mark_verified,profile)
-            verified_profiles.add(profile)
+            asyncio.create_task(mark_profile_verified(profile))
         log.warning("VOICE_READY profile=%s sha256=%s",profile,store.spec(profile)["sha256"])
-        return {"ready":True,"profile":profile,"sha256":store.spec(profile)["sha256"]}
+        return {"ready":True,"profile":profile,"sha256":store.spec(profile)["sha256"],
+                "block_ms":engine.live_block_ms if request.headers.get("x-rvc-short-blocks")=="1" else 800}
     except HTTPException: raise
     except Exception:
         log.exception("Voice initialization failed profile=%s",profile);raise HTTPException(503,"Model unavailable")
@@ -233,7 +277,7 @@ async def convert(profile:str,request:Request):
     auth(request,profile)
     try:
         rate=int(request.headers.get("x-sample-rate",""));seq=int(request.headers.get("x-sequence",""));sid=request.headers.get("x-stream-id","")
-        expected=block_bytes(rate)
+        expected=int(request.headers.get("content-length",""));ms=pcm_block_ms(rate,expected)
         if not re.fullmatch("[0-9a-f]{32}",sid) or not 0<=seq<1000000 or int(request.headers.get("content-length",""))!=expected:raise ValueError()
     except ValueError:raise HTTPException(400,"Invalid PCM")
     raw=bytearray()
@@ -262,7 +306,7 @@ async def convert(profile:str,request:Request):
             pcm=await asyncio.to_thread(engine.process,sid,seq,rate,bytes(raw))
             elapsed=round((time.monotonic()-started)*1000)
         last_used[profile]=time.monotonic()
-        if elapsed>800:log.warning("VOICE_BLOCK_SLOW profile=%s compute_ms=%d",profile,elapsed)
+        if elapsed>ms:log.warning("VOICE_BLOCK_SLOW profile=%s compute_ms=%d",profile,elapsed)
         return Response(pcm,media_type="application/octet-stream",headers={"X-RVC-Compute-Ms":str(elapsed)})
     except ValueError:raise HTTPException(400,"Invalid stream sequence")
     except Exception:

@@ -48,12 +48,15 @@ public class ConferenceVoiceController {
     // No microphone access or PCM transfer here. Start both private workers
     // in parallel with LiveKit; every client shares bounded background jobs.
     @PostMapping("/prepare")
-    public ResponseEntity<Void> prepare(@AuthenticationPrincipal HotHatUser user,@PathVariable String conferenceId,@PathVariable String profile){
+    public ResponseEntity<java.util.Map<String,Object>> prepare(@AuthenticationPrincipal HotHatUser user,@PathVariable String conferenceId,@PathVariable String profile){
         requireMember(user,conferenceId,profile);
         if(!profile.equals("bogdan"))throw ApiException.of("RVC_INVALID_PROFILE",400);
         try{bogdan.prepareInBackground();}catch(ApiException ignored){/* independently optional */}
         gateway.prepareConferenceInBackground();
-        return ResponseEntity.accepted().build();
+        var ready=new java.util.TreeSet<>(gateway.residentProfiles());
+        ready.retainAll(PROFILES);
+        if(bogdan.isPrepared())ready.add("bogdan");
+        return ResponseEntity.accepted().body(java.util.Map.of("ready",ready));
     }
 
     @PostMapping("/warmup")
@@ -72,7 +75,7 @@ public class ConferenceVoiceController {
         String stream=boundStream(user,conferenceId,profile,streamId);
         if(!RATES.contains(sampleRate)||sequence<0||sequence>=1000000)
             throw ApiException.of("RVC_INVALID_BLOCK",400);
-        int size=sampleRate*800/1000*2;
+        int size=VoicePcmFormat.bytes(sampleRate,request.getContentLengthLong());
         if(request.getContentLengthLong()!=size)throw ApiException.of("RVC_INVALID_BLOCK",400);
         byte[] pcm=request.getInputStream().readNBytes(size+1);
         if(pcm.length!=size)throw ApiException.of("RVC_INVALID_BLOCK",400);

@@ -29,7 +29,8 @@ public class VoiceModelsController {
     @GetMapping("/voices/available")
     public Map<String,Object> available(@AuthenticationPrincipal HotHatUser user){
         gateway.prepareConferenceInBackground();
-        return Map.of("profiles",gateway.available().stream().sorted().toList());
+        return Map.of("profiles",gateway.available().stream().sorted().toList(),
+            "residentProfiles",gateway.residentProfiles().stream().sorted().toList());
     }
     @PreAuthorize("hasRole('OWNER')")
     @PostMapping("/admin/voices/{profile}/archive/status")
@@ -82,7 +83,7 @@ public class VoiceModelsController {
     }
     @PostMapping(value="/game/voices/{profile}/{roomId}/{eventId}/convert",consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
     public ResponseEntity<byte[]> gameConvert(@AuthenticationPrincipal HotHatUser user,@PathVariable String profile,@PathVariable String roomId,@PathVariable String eventId,@RequestParam int sampleRate,@RequestParam int sequence,HttpServletRequest request)throws IOException{
-        if(sequence>=40)throw ApiException.of("RVC_INVALID_BLOCK",400);
+        if(sequence>=VoicePcmFormat.maxGameSequence(sampleRate,request.getContentLengthLong()))throw ApiException.of("RVC_INVALID_BLOCK",400);
         return convertBlock(profile,gameStream(user,profile,roomId,eventId,true),sampleRate,sequence,request);
     }
     @PostMapping("/game/voices/{profile}/{roomId}/{eventId}/close")
@@ -91,7 +92,7 @@ public class VoiceModelsController {
     }
     private ResponseEntity<byte[]> convertBlock(String profile,String sid,int rate,int seq,HttpServletRequest request)throws IOException{
         if(!RATES.contains(rate)||seq<0||seq>=1000000)throw ApiException.of("RVC_INVALID_BLOCK",400);
-        int size=rate*800/1000*2;return gateway.post(profile,"/convert",read(request,size),size,9,sid,seq,rate);
+        int size=VoicePcmFormat.bytes(rate,request.getContentLengthLong());return gateway.post(profile,"/convert",read(request,size),size,9,sid,seq,rate);
     }
     private static byte[] read(HttpServletRequest request,int size)throws IOException{
         if(request.getContentLengthLong()!=size)throw ApiException.of("RVC_INVALID_BLOCK",400);

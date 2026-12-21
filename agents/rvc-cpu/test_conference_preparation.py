@@ -54,7 +54,7 @@ class ConferencePreparationTest(unittest.TestCase):
             self.assertTrue(background)
             loaded.append(profile)
             return object()
-        with patch.object(worker,"active_streams",return_value=False),patch.object(worker,"prepare_features"),patch.object(worker,"prepare_files"),patch.object(worker,"ensure_engine",side_effect=ensure),patch.object(worker,"engines",{}):
+        with patch.object(worker,"active_streams",return_value=False),patch.object(worker,"prepare_features"),patch.object(worker,"prepare_files"),patch.object(worker,"ensure_engine",side_effect=ensure),patch.object(worker,"engines",{}),patch.object(worker,"preparation_attempted",{}):
             asyncio.run(worker.prepare_conference_assets())
         self.assertEqual(loaded,list(worker.PREPARE_PROFILES))
 
@@ -65,7 +65,7 @@ class ConferencePreparationTest(unittest.TestCase):
             self.assertIsNot(first,second)
             self.assertIs(first,await worker.ensure_engine("vini"))
             self.assertEqual(set(worker.engines),{"vini","toretto"})
-        with patch.object(worker,"engines",{}),patch.object(worker,"last_used",{}),patch.object(worker,"resident_budget",return_value=True),patch.object(worker,"prepare_files"),patch.object(worker,"load",side_effect=lambda _:object()) as load:
+        with patch.object(worker,"engines",{}),patch.object(worker,"last_used",{}),patch.object(worker,"mark_profile_verified",new=unittest.mock.AsyncMock()),patch.object(worker,"resident_budget",return_value=True),patch.object(worker,"prepare_files"),patch.object(worker,"load",side_effect=lambda _:object()) as load:
             asyncio.run(run())
             self.assertEqual(load.call_count,2)
 
