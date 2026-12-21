@@ -65,7 +65,7 @@ class ConferencePreparationTest(unittest.TestCase):
             self.assertIsNot(first,second)
             self.assertIs(first,await worker.ensure_engine("vini"))
             self.assertEqual(set(worker.engines),{"vini","toretto"})
-        with patch.object(worker,"engines",{}),patch.object(worker,"last_used",{}),patch.object(worker,"mark_profile_verified",new=unittest.mock.AsyncMock()),patch.object(worker,"resident_budget",return_value=True),patch.object(worker,"prepare_files"),patch.object(worker,"load",side_effect=lambda _:object()) as load:
+        with patch.object(worker,"engines",{}),patch.object(worker,"last_used",{}),patch.object(worker,"mark_profile_verified",new=unittest.mock.AsyncMock()),patch.object(worker,"resident_budget",return_value=True),patch.object(worker,"prepare_files"),patch.object(worker,"load",side_effect=lambda _:SimpleNamespace(streams={})) as load:
             asyncio.run(run())
             self.assertEqual(load.call_count,2)
 

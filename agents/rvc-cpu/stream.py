@@ -108,6 +108,8 @@ class Engine:
         retrieval=getattr(self.rvc,"index",None)
         if retrieval is not None and hasattr(retrieval,"nprobe") and hasattr(retrieval,"nlist"):
             retrieval.nprobe=min(retrieval.nlist,max(8,retrieval.nprobe))
+        from index_vectors import compact_retrieval
+        compact_retrieval(self.rvc,faiss,np)
         if self.rvc.net_g is None or self.rvc.tgt_sr!=40000:
             raise RuntimeError("RVC model failed to load")
         self.streams=OrderedDict()
@@ -186,43 +188,56 @@ class Engine:
                 self.benchmark(BLOCK_MS,2,"initial")
                 self.probe_synth_precision()
                 measured={}
-                for threads in sorted({1,min(2,ceiling),ceiling},reverse=True):
-                    self.torch.set_num_threads(threads)
-                    try:measured[threads]=(max(self.benchmark(800,3,"threads-full")),max(self.benchmark(400,3,"threads-short")))
-                    except Exception:
-                        log.exception("RVC_THREAD_PROBE_FAILED threads=%d",threads)
-                _tuned_threads=pick_threads(measured) if measured else ceiling
+                full=max(self.benchmark(800,3,"ceiling-full"))
+                if sustainable(800,[full]):
+                    # The existing quota is already fast enough on actual
+                    # full frames. Avoid a costly global retune on every wake.
+                    _tuned_threads=ceiling
+                    log.warning("RVC_CPU_TUNED threads=%d quota=%d fast_path_full_ms=%.1f",_tuned_threads,cpu_quota(),full)
+                else:
+                    for threads in sorted({1,min(2,ceiling),ceiling},reverse=True):
+                        self.torch.set_num_threads(threads)
+                        try:measured[threads]=(max(self.benchmark(800,3,"threads-full")),max(self.benchmark(400,3,"threads-short")))
+                        except Exception:
+                            log.exception("RVC_THREAD_PROBE_FAILED threads=%d",threads)
+                    _tuned_threads=pick_threads(measured) if measured else ceiling
+                    log.warning("RVC_CPU_TUNED threads=%d quota=%d probe_ms=%s",_tuned_threads,cpu_quota(),measured)
                 self.torch.set_num_threads(_tuned_threads)
-                log.warning("RVC_CPU_TUNED threads=%d quota=%d probe_ms=%s",_tuned_threads,cpu_quota(),measured)
         self.torch.set_num_threads(cpu_threads())
         if not hasattr(self,"fp32_infer"):self.probe_synth_precision()
         self.live_block_ms=BLOCK_MS
         self.legacy_short=False
-        # Always benchmark baseline and shorter candidates with the same
-        # context, pitch extractor, retrieval index and exact model weights.
-        # Stop testing finer frames if both intermediate candidates miss
-        # their budgets: fixed context/inference overhead cannot be hidden.
-        for ms in (800,640,560,480,400,320,200,160,100,80):
-            if ms<=160 and not sustainable(200,self.latency_ms.get(200,[])):
-                break
-            if ms<=100 and not sustainable(160,self.latency_ms.get(160,[])):
-                break
+        # Probe the baseline, then bisect around the sustainable boundary.
+        # The inference includes fixed context overhead, so smaller frames
+        # should not be selected solely because a cold larger frame was slow.
+        def shape(ms):
             try:
                 timing=self.benchmark(ms,3,"shape")
                 self.latency_ms[ms]=timing
                 qualifies=sustainable(ms,timing)
                 if ms==400:self.legacy_short=qualifies
-                if qualifies:self.live_block_ms=ms
+                if qualifies:self.live_block_ms=min(self.live_block_ms,ms)
                 log.warning("RVC_LATENCY_PROBE frame_ms=%d steady_ms=%s sustainable=%s threads=%d",ms,timing,qualifies,cpu_threads())
+                return qualifies
             except Exception:
-                if ms==800:
-                    original=getattr(self,"fp32_infer",None)
-                    if original is None:raise
-                    self.rvc.net_g.infer=original;self.fp32_infer=None
-                    self.latency_ms.clear()
-                    log.exception("RVC_SYNTH_BF16_CONVERSION_FALLBACK")
-                    return self._warmup()
+                if ms==800:raise
                 log.exception("RVC_LATENCY_PROBE_FAILED frame_ms=%d",ms)
+                return False
+        try:shape(800)
+        except Exception:
+            original=getattr(self,"fp32_infer",None)
+            if original is None:raise
+            self.rvc.net_g.infer=original;self.fp32_infer=None
+            self.latency_ms.clear()
+            log.exception("RVC_SYNTH_BF16_CONVERSION_FALLBACK")
+            return self._warmup()
+        if shape(400):
+            if shape(200):
+                if shape(160) and shape(100):shape(80)
+            else:shape(320)
+        else:
+            if shape(560):shape(480)
+            else:shape(640)
         log.warning("RVC_LATENCY_SELECTED frame_ms=%d steady_ms=%s",self.live_block_ms,self.latency_ms.get(self.live_block_ms,[]))
 
     def negotiated_block_ms(self,capability):

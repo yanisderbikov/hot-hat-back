@@ -1,5 +1,6 @@
 """Conservative CPU mixed precision probes; the trained FP32 weights stay intact."""
 import logging
+import os
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -25,6 +26,11 @@ def optimize_hubert(model,torch,extract):
     # INT8 was measured on Railway and rejected by the quality guard.
     # Try native BF16 arithmetic only on an explicitly capable CPU. We
     # do not quantize/store new weights and always preserve FP32 outputs.
+    if os.getenv("RVC_PROBE_HUBERT_BF16","false").lower()!="true":
+        # Identical pinned embeddings failed quality gates on both Railway
+        # workers in repeated runs; keep FP32 rather than repeat cold tests.
+        log.warning("RVC_HUBERT_FP32_PINNED")
+        return model
     if not bf16_supported():
         log.warning("RVC_CPU_BF16_UNSUPPORTED")
         return model

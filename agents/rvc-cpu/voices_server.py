@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi import FastAPI,HTTPException,Request,Response
 from bogdan_upload import ArchiveUpload,CHUNK_BYTES
 from stream import Engine,block_bytes,pcm_block_ms,cpu_threads,compute_concurrency
+from index_vectors import release_idle_allocations
 import voices_store as store
 
 log=logging.getLogger("voices")
@@ -151,6 +152,7 @@ async def ensure_engine(profile,background=False):
     await asyncio.to_thread(prepare_files,profile)
     async with model_init_lock:
         if profile in engines:return engines[profile]
+        if not active_streams():await asyncio.to_thread(release_idle_allocations)
         if not resident_budget(profile):
             if background:return None
             # Never evict a live stream. Only low-memory fallback evicts a
@@ -167,6 +169,7 @@ async def ensure_engine(profile,background=False):
             # first calibrated engine, keep aggregate thread use within quota.
             compute_slots=asyncio.Semaphore(compute_concurrency())
         engines[profile]=candidate;last_used[profile]=time.monotonic()
+        if not active_streams():await asyncio.to_thread(release_idle_allocations)
         asyncio.create_task(mark_profile_verified(profile))
         return candidate
 
