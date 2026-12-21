@@ -105,7 +105,7 @@ public class BogdanVoiceController {
         requireConfigured();
         if(preparedUntil.get()>System.currentTimeMillis()||!preparing.compareAndSet(false,true))
             return ResponseEntity.accepted().build();
-        Thread.startVirtualThread(()->{
+        Thread worker=new Thread(()->{
             long deadline=System.nanoTime()+Duration.ofSeconds(100).toNanos();
             try {
                 while(System.nanoTime()<deadline){
@@ -118,7 +118,9 @@ public class BogdanVoiceController {
                     }
                 }
             }finally{preparing.set(false);}
-        });
+        },"bogdan-rvc-prewarm");
+        worker.setDaemon(true);
+        worker.start();
         return ResponseEntity.accepted().build();
     }
 
