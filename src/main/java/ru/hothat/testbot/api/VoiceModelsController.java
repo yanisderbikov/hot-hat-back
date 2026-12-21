@@ -83,7 +83,7 @@ public class VoiceModelsController {
     }
     @PostMapping(value="/game/voices/{profile}/{roomId}/{eventId}/convert",consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
     public ResponseEntity<byte[]> gameConvert(@AuthenticationPrincipal HotHatUser user,@PathVariable String profile,@PathVariable String roomId,@PathVariable String eventId,@RequestParam int sampleRate,@RequestParam int sequence,HttpServletRequest request)throws IOException{
-        if(sequence>=VoicePcmFormat.maxGameSequence(sampleRate,request.getContentLengthLong()))throw ApiException.of("RVC_INVALID_BLOCK",400);
+        if(sequence>=VoicePcmFormat.maxAdaptiveGameSequence(sampleRate,request.getContentLengthLong()))throw ApiException.of("RVC_INVALID_BLOCK",400);
         return convertBlock(profile,gameStream(user,profile,roomId,eventId,true),sampleRate,sequence,request);
     }
     @PostMapping("/game/voices/{profile}/{roomId}/{eventId}/close")

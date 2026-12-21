@@ -13,6 +13,12 @@ final class VoicePcmFormat {
         for(int ms:BLOCK_MS)if(contentLength==rate*ms/1000*2)return (int)contentLength;
         throw ApiException.of("RVC_INVALID_BLOCK",400);
     }
+    // Game membership, exact event and 30s deadline remain checked on every
+    // block. An adaptive stream may start at 80ms and later grow to 800ms.
+    static int maxAdaptiveGameSequence(int rate,long contentLength){
+        bytes(rate,contentLength);
+        return 32000/80;
+    }
     static int maxGameSequence(int rate,long contentLength){
         return rate*32*2/bytes(rate,contentLength);
     }

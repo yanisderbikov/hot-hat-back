@@ -28,6 +28,21 @@ class ConferenceVoiceControllerTest {
         for(String p:java.util.Set.of("rvc","shirik","potsyk","vitya"))assertThrows(ApiException.class,()->controller.warmup(USER,ID,p));
     }
 
+    @Test void onlyOwnerGetsThreeAdditionalProfiles(){
+        HotHatUser owner=new HotHatUser("owner","owner@example.com","",true,true,false);
+        assertTrue(owner.owner());
+        when(gateway.residentProfiles()).thenReturn(Set.of("vitya","potsyk","shirik","vini"));
+        var response=controller.prepare(owner,ID,"bogdan").getBody();
+        assertEquals(Set.of("bogdan","vini","toretto","dasha","ghost","vitya","potsyk","shirik"),
+            new java.util.HashSet<>((java.util.Collection<String>)response.get("profiles")));
+        for(String p:ConferenceVoiceController.OWNER_EXTRAS){
+            controller.warmup(owner,ID,p);
+            verify(gateway).post(eq(p),eq("/warmup"),any(byte[].class),eq(2048),eq(180),isNull(),eq(0),eq(0));
+            assertThrows(ApiException.class,()->controller.warmup(USER,ID,p));
+            assertThrows(ApiException.class,()->controller.close(USER,ID,p,STREAM));
+        }
+    }
+
     @Test void deniedMemberAndGuestCannotUseVoice(){
         doThrow(ApiException.of("CONFERENCE_INVITE_REQUIRED",403)).when(access).requireParticipant(ID,USER.uid());
         assertThrows(ApiException.class,()->controller.warmup(USER,ID,"bogdan"));

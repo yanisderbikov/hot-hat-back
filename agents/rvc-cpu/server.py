@@ -179,11 +179,11 @@ async def check_bogdan_archive():
 async def warmup(request:Request):
     authenticate(request)
     if engine is not None:
-        return {**warmup_result(True),"block_ms":engine.negotiated_block_ms(request.headers.get("x-rvc-short-blocks")) if PROFILE=="bogdan" else BLOCK_MS}
+        return {**warmup_result(True),"block_ms":engine.negotiated_block_ms(request.headers.get("x-rvc-short-blocks")) if PROFILE=="bogdan" else BLOCK_MS,"adaptive_blocks":PROFILE=="bogdan"}
     async with lock:
         try:
             proc=await asyncio.to_thread(get_engine)
-            return {**warmup_result(proc is not None),"block_ms":proc.negotiated_block_ms(request.headers.get("x-rvc-short-blocks")) if PROFILE=="bogdan" else BLOCK_MS}
+            return {**warmup_result(proc is not None),"block_ms":proc.negotiated_block_ms(request.headers.get("x-rvc-short-blocks")) if PROFILE=="bogdan" else BLOCK_MS,"adaptive_blocks":PROFILE=="bogdan"}
         except Exception:
             log.exception("Model initialization failed")
             raise HTTPException(503,"Model unavailable")
@@ -255,6 +255,7 @@ async def convert_block(request:Request):
             started=time.monotonic()
             pcm=await asyncio.to_thread(proc.process,stream,seq,rate,bytes(raw))
             elapsed=round((time.monotonic()-started)*1000)
+            proc.observe_live_cost(ms,elapsed)
             if elapsed>ms:log.warning("BOGDAN_BLOCK_SLOW frame_ms=%d compute_ms=%d",ms,elapsed)
             return Response(pcm,media_type="application/octet-stream",headers={"X-RVC-Compute-Ms":str(elapsed)})
         except ValueError:

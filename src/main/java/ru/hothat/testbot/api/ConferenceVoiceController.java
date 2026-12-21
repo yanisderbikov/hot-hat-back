@@ -12,13 +12,18 @@ import ru.hothat.config.HotHatUser;
 import java.io.IOException;
 import java.util.Set;
 
-/** Opt-in call effects, restricted to the five approved profiles and
+/** Opt-in call effects, restricted to role-approved profiles and
  * authenticated members of an open conference. No admin or archive access. */
 @RestController
 @RequestMapping("/api/v2/conference/{conferenceId}/voices/{profile}")
 @PreAuthorize("hasRole('USER')")
 public class ConferenceVoiceController {
     static final Set<String> PROFILES = Set.of("bogdan","vini","toretto","dasha","ghost");
+    static final Set<String> OWNER_EXTRAS = Set.of("potsyk","shirik","vitya");
+    static Set<String> allowedProfiles(HotHatUser user){
+        if(user==null||!user.owner())return PROFILES;
+        var all=new java.util.HashSet<>(PROFILES);all.addAll(OWNER_EXTRAS);return Set.copyOf(all);
+    }
     private static final Set<Integer> RATES = Set.of(16000,24000,32000,40000,48000);
     private final ConferenceAccess access;
     private final BogdanVoiceController bogdan;
@@ -28,18 +33,18 @@ public class ConferenceVoiceController {
         this.access=access;this.bogdan=bogdan;this.gateway=gateway;
     }
 
-    static void requireProfile(String profile){
-        if(!PROFILES.contains(profile))throw ApiException.of("RVC_INVALID_PROFILE",400);
+    static void requireProfile(HotHatUser user,String profile){
+        if(!allowedProfiles(user).contains(profile))throw ApiException.of("RVC_INVALID_PROFILE",400);
     }
 
     private void requireMember(HotHatUser user,String conferenceId,String profile){
-        requireProfile(profile);
+        requireProfile(user,profile);
         if(user==null||user.guest())throw ApiException.of("CONFERENCE_INVITE_REQUIRED",403);
         access.requireParticipant(conferenceId,user.uid());
     }
 
     private static String boundStream(HotHatUser user,String conferenceId,String profile,String streamId){
-        requireProfile(profile);
+        requireProfile(user,profile);
         if(user==null||user.guest()||conferenceId==null||!conferenceId.matches("vc-[a-f0-9]{16}")||
             streamId==null||!streamId.matches("[0-9a-f]{32}"))throw ApiException.of("RVC_INVALID_BLOCK",400);
         return BogdanVoiceController.boundStream(user.uid(),conferenceId,profile+":"+streamId);
@@ -54,9 +59,10 @@ public class ConferenceVoiceController {
         try{bogdan.prepareInBackground();}catch(ApiException ignored){/* independently optional */}
         gateway.prepareConferenceInBackground();
         var ready=new java.util.TreeSet<>(gateway.residentProfiles());
-        ready.retainAll(PROFILES);
+        var allowed=allowedProfiles(user);
+        ready.retainAll(allowed);
         if(bogdan.isPrepared())ready.add("bogdan");
-        return ResponseEntity.accepted().body(java.util.Map.of("ready",ready));
+        return ResponseEntity.accepted().body(java.util.Map.of("ready",ready,"profiles",new java.util.TreeSet<>(allowed)));
     }
 
     @PostMapping("/warmup")

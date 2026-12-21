@@ -240,6 +240,18 @@ class Engine:
             else:shape(640)
         log.warning("RVC_LATENCY_SELECTED frame_ms=%d steady_ms=%s",self.live_block_ms,self.latency_ms.get(self.live_block_ms,[]))
 
+    def observe_live_cost(self,ms,elapsed):
+        # Repeated real-speech overruns promote subsequent streams without
+        # expensive re-benchmarking or touching a currently running model.
+        if elapsed>=ms*.88:
+            self._slow_live=getattr(self,"_slow_live",0)+1
+        else:
+            self._slow_live=max(0,getattr(self,"_slow_live",0)-1)
+        if self._slow_live>=3 and self.live_block_ms<=ms and ms<800:
+            self.live_block_ms=next((size for size in sorted(BLOCK_SIZES) if size>=ms*1.3),800)
+            self._slow_live=0
+            log.warning("RVC_LIVE_FRAME_ADAPTED frame_ms=%d measured_ms=%d",self.live_block_ms,elapsed)
+
     def negotiated_block_ms(self,capability):
         return negotiated_block_ms(capability,self.live_block_ms,self.legacy_short)
 
@@ -257,7 +269,7 @@ class Engine:
                 del self.streams[key]
         state=self.streams.get(stream)
         digest=hashlib.sha256(data).digest()
-        if (state is not None and state["rate"]==rate and state["block_ms"]==block_ms and seq in state.get("recent",{})
+        if (state is not None and state["rate"]==rate and seq in state.get("recent",{})
                 and state["recent"][seq][0]==digest):
             state["time"]=now
             self.streams.move_to_end(stream)
@@ -272,7 +284,7 @@ class Engine:
             self.streams[stream]=state
         else:
             state=self.streams.get(stream)
-        if state is None or state["seq"]!=seq or state["rate"]!=rate or state["block_ms"]!=block_ms:
+        if state is None or state["seq"]!=seq or state["rate"]!=rate:
             raise ValueError("Invalid stream sequence")
         self.rvc.cache_pitch.copy_(state["pitch"])
         self.rvc.cache_pitchf.copy_(state["pitchf"])
@@ -281,9 +293,14 @@ class Engine:
         signal=resample_poly(raw,16000//g,rate//g).astype(np.float32)
         if len(signal)!=block:
             raise ValueError("Resampling changed block size")
-        buf=state["buf"].clone()
-        buf[:-block]=buf[block:].clone()
-        buf[-block:]=torch.from_numpy(signal)
+        # A client can enlarge its next frame during sustained CPU/WAN load.
+        # Preserve the precise 290ms context, cached pitch and SOLA tail across
+        # the boundary; no resetting the neural stream or losing a word.
+        history=self.context+self.overlap+self.search
+        buf=torch.empty(block+history,dtype=state["buf"].dtype)
+        buf[:history]=state["buf"][-history:]
+        buf[history:]=torch.from_numpy(signal)
+        state["block_ms"]=block_ms
         # A digitally silent block with fully silent history needs no neural
         # inference. Keep all stream clocks/sequence and pitch state moving.
         # Do not threshold quiet speech: only exact PCM zeros qualify.

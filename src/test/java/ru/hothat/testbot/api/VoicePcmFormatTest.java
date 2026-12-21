@@ -11,6 +11,7 @@ class VoicePcmFormatTest {
                 int size=rate*ms/1000*2;
                 assertEquals(size,VoicePcmFormat.bytes(rate,size));
                 assertEquals(32000/ms,VoicePcmFormat.maxGameSequence(rate,size));
+                assertEquals(400,VoicePcmFormat.maxAdaptiveGameSequence(rate,size));
             }
             assertEquals(40,VoicePcmFormat.maxGameSequence(rate,full));
             assertEquals(80,VoicePcmFormat.maxGameSequence(rate,full/2));

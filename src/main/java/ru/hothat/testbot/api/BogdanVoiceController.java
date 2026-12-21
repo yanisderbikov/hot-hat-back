@@ -143,7 +143,7 @@ public class BogdanVoiceController {
             @PathVariable String roomId,@PathVariable String eventId,
             @RequestParam int sampleRate,@RequestParam int sequence,HttpServletRequest request) throws IOException {
         String stream=gameStream(user,roomId,eventId);
-        if(!RATES.contains(sampleRate)||sequence<0||sequence>=VoicePcmFormat.maxGameSequence(sampleRate,request.getContentLengthLong()))
+        if(!RATES.contains(sampleRate)||sequence<0||sequence>=VoicePcmFormat.maxAdaptiveGameSequence(sampleRate,request.getContentLengthLong()))
             throw ApiException.of("RVC_INVALID_BLOCK",400);
         int size=VoicePcmFormat.bytes(sampleRate,request.getContentLengthLong());
         if(request.getContentLengthLong()!=size)throw ApiException.of("RVC_INVALID_BLOCK",400);

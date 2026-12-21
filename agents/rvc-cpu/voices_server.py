@@ -90,6 +90,8 @@ async def prepare_conference_assets():
                 log.exception("VOICE_FILES_FAILED profile=%s",profile)
                 return False
     pending={}
+    if all(profile in engines for profile in PREPARE_PROFILES):
+        return
     for profile in PREPARE_PROFILES:
         if profile not in engines and time.monotonic()-preparation_attempted.get(profile,-1000)>=10:
             preparation_attempted[profile]=time.monotonic()
@@ -100,9 +102,10 @@ async def prepare_conference_assets():
             try:
                 if not await files:
                     continue
-                # A brief yield between model loads keeps active audio moving,
-                # but active speech cannot starve the entire warm pool.
-                if active_streams():
+                # Give ongoing speech priority, while ensuring a long call
+                # cannot permanently starve the remaining resident models.
+                deadline=time.monotonic()+3
+                while active_streams() and time.monotonic()<deadline:
                     await asyncio.sleep(.25)
                 if not await ensure_engine(profile,background=True):
                     preparation_errors[profile]="memory"
@@ -272,7 +275,7 @@ async def warmup(profile:str,request:Request):
             asyncio.create_task(mark_profile_verified(profile))
         log.warning("VOICE_READY profile=%s sha256=%s",profile,store.spec(profile)["sha256"])
         return {"ready":True,"profile":profile,"sha256":store.spec(profile)["sha256"],
-                "block_ms":engine.negotiated_block_ms(request.headers.get("x-rvc-short-blocks"))}
+                "block_ms":engine.negotiated_block_ms(request.headers.get("x-rvc-short-blocks")),"adaptive_blocks":True}
     except HTTPException: raise
     except Exception:
         log.exception("Voice initialization failed profile=%s",profile);raise HTTPException(503,"Model unavailable")
@@ -319,6 +322,7 @@ async def convert(profile:str,request:Request):
             started=time.monotonic()
             pcm=await asyncio.to_thread(engine.process,sid,seq,rate,bytes(raw))
             elapsed=round((time.monotonic()-started)*1000)
+        engine.observe_live_cost(ms,elapsed)
         last_used[profile]=time.monotonic()
         if elapsed>ms:log.warning("VOICE_BLOCK_SLOW profile=%s frame_ms=%d compute_ms=%d",profile,ms,elapsed)
         return Response(pcm,media_type="application/octet-stream",headers={"X-RVC-Compute-Ms":str(elapsed)})

@@ -1,5 +1,5 @@
 import unittest
-from stream import block_bytes,pcm_block_ms,RATES,BLOCK_SIZES,sustainable,pick_threads,negotiated_block_ms
+from stream import Engine,block_bytes,pcm_block_ms,RATES,BLOCK_SIZES,sustainable,pick_threads,negotiated_block_ms
 class PcmFormatTest(unittest.TestCase):
     def test_negotiated_short_and_legacy_formats(self):
         for rate in RATES:
@@ -22,4 +22,16 @@ class PcmFormatTest(unittest.TestCase):
         self.assertEqual(negotiated_block_ms("1",80,True),400)
         self.assertEqual(negotiated_block_ms("1",80,False),800)
         self.assertEqual(negotiated_block_ms(None,80,True),800)
+    def test_live_sustained_overruns_promote_frame(self):
+        engine=object.__new__(Engine)
+        engine.live_block_ms=400
+        engine.legacy_short=False
+        engine.observe_live_cost(400,450)
+        engine.observe_live_cost(400,430)
+        self.assertEqual(engine.live_block_ms,400)
+        engine.observe_live_cost(400,410)
+        self.assertEqual(engine.live_block_ms,560)
+        self.assertEqual(engine.negotiated_block_ms("3"),560)
+        for _ in range(3):engine.observe_live_cost(560,610)
+        self.assertEqual(engine.live_block_ms,800)
 if __name__=="__main__":unittest.main()
