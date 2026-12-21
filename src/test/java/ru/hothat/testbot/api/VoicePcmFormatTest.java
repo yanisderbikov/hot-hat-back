@@ -7,7 +7,7 @@ class VoicePcmFormatTest {
         for(int rate:new int[]{16000,24000,32000,40000,48000}){
             int full=rate*800/1000*2;
             assertEquals(full,VoicePcmFormat.bytes(rate,full));
-            for(int ms:new int[]{80,100,160,200,320,400,800}){
+            for(int ms:new int[]{80,100,160,200,320,400,480,560,640,800}){
                 int size=rate*ms/1000*2;
                 assertEquals(size,VoicePcmFormat.bytes(rate,size));
                 assertEquals(32000/ms,VoicePcmFormat.maxGameSequence(rate,size));

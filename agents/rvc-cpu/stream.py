@@ -13,7 +13,7 @@ from speech_cleanup import SpeechCleanup
 BLOCK_MS=800
 SHORT_BLOCK_MS=400
 # A fixed allow-list preserves bounded PCM and exact 10 ms pitch frames.
-BLOCK_SIZES={80,100,160,200,320,400,800}
+BLOCK_SIZES={80,100,160,200,320,400,480,560,640,800}
 log=logging.getLogger("rvc.latency")
 _cpu_lock=threading.Lock()
 _tuned_threads=None
@@ -54,7 +54,8 @@ def pick_threads(measured):
     return min(n for n in candidates if measured[n][axis]<=best*1.03)
 
 def negotiated_block_ms(capability,live_ms,legacy_short):
-    if capability=="2":return live_ms
+    if capability=="3":return live_ms
+    if capability=="2":return live_ms if live_ms in (80,100,160,200,320,400,800) else BLOCK_MS
     if capability=="1" and legacy_short:return SHORT_BLOCK_MS
     return BLOCK_MS
 CONTEXT_MS=240
@@ -201,7 +202,7 @@ class Engine:
         # context, pitch extractor, retrieval index and exact model weights.
         # Stop testing finer frames if both intermediate candidates miss
         # their budgets: fixed context/inference overhead cannot be hidden.
-        for ms in (800,400,320,200,160,100,80):
+        for ms in (800,640,560,480,400,320,200,160,100,80):
             if ms<=160 and not sustainable(200,self.latency_ms.get(200,[])):
                 break
             if ms<=100 and not sustainable(160,self.latency_ms.get(160,[])):

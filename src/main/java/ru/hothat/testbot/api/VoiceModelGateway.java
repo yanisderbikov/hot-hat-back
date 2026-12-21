@@ -124,7 +124,7 @@ public class VoiceModelGateway {
         try{
             var req=HttpRequest.newBuilder(URI.create(INTERNAL+path)).timeout(Duration.ofSeconds(timeout))
                 .header("Authorization","Bearer "+token).header("Content-Type","application/octet-stream");
-            if(path.endsWith("/warmup"))req.header("X-RVC-Short-Blocks","2");
+            if(path.endsWith("/warmup"))req.header("X-RVC-Short-Blocks","3");
             if(stream!=null)req.header("X-Stream-Id",stream);
             if(rate>0)req.header("X-Sequence",Integer.toString(seq)).header("X-Sample-Rate",Integer.toString(rate));
             if("GET".equals(method))req.GET();else req.POST(HttpRequest.BodyPublishers.ofByteArray(body));

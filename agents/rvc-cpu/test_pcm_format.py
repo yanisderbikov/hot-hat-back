@@ -17,6 +17,8 @@ class PcmFormatTest(unittest.TestCase):
         self.assertEqual(pick_threads({1:(1200,200),2:(900,130),4:(700,100)}),4)
         self.assertEqual(pick_threads({1:(950,300),2:(790,350),4:(600,400)}),4)
         self.assertEqual(negotiated_block_ms("2",80,True),80)
+        self.assertEqual(negotiated_block_ms("2",560,False),800)
+        self.assertEqual(negotiated_block_ms("3",560,False),560)
         self.assertEqual(negotiated_block_ms("1",80,True),400)
         self.assertEqual(negotiated_block_ms("1",80,False),800)
         self.assertEqual(negotiated_block_ms(None,80,True),800)
