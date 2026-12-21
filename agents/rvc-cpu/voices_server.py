@@ -3,7 +3,7 @@ import asyncio,gc,hmac,logging,os,re,time,threading
 from pathlib import Path
 from fastapi import FastAPI,HTTPException,Request,Response
 from bogdan_upload import ArchiveUpload,CHUNK_BYTES
-from stream import Engine,block_bytes,pcm_block_ms
+from stream import Engine,block_bytes,pcm_block_ms,cpu_threads,compute_concurrency
 import voices_store as store
 
 log=logging.getLogger("voices")
@@ -11,7 +11,7 @@ app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
 root=Path(os.getenv("RVC_CACHE_DIR","/tmp/private-rvc-voices"))
 locks={p:asyncio.Lock() for p in store.PROFILES}
 # Independent profiles can infer concurrently; preserve stream order per model.
-compute_slots=asyncio.Semaphore(3)
+compute_slots=asyncio.Semaphore(1) # until first engine calibrates CPU capacity
 model_init_lock=asyncio.Lock()
 uploads={p:ArchiveUpload(root/"uploads"/(p+".part"),m["bytes"]) for p,m in store.PROFILES.items()}
 upload_locks={p:asyncio.Lock() for p in uploads}
@@ -49,9 +49,10 @@ def prepare_features():
         if shared_features is None:
             started=time.monotonic()
             import torch
-            from infer.hubert import load_hubert_model
-            torch.set_num_threads(max(4,min(8,int(os.getenv("RVC_CPU_THREADS","4")))))
-            shared_features=load_hubert_model(torch.device("cpu"),False)
+            from infer.hubert import load_hubert_model,extract_hubert_features
+            from cpu_features import optimize_hubert
+            torch.set_num_threads(cpu_threads())
+            shared_features=optimize_hubert(load_hubert_model(torch.device("cpu"),False),torch,extract_hubert_features)
             log.warning("VOICE_SHARED_FEATURES_READY elapsed_ms=%d",round((time.monotonic()-started)*1000))
         return shared_features
 
@@ -132,13 +133,19 @@ def auth(request,profile=None):
     if profile is not None and profile not in store.PROFILES: raise HTTPException(404,"Unknown voice")
 
 def load(profile):
+    global shared_features
     started=time.monotonic()
     model,index=store.prepare(profile,root/"models",prepared=prepare_files(profile))
     candidate=Engine(model,index,feature_model=prepare_features());candidate.warmup()
+    if candidate.rvc.model is not shared_features:
+        # A failed quantized conversion falls back to the original feature
+        # model. Subsequent profiles reuse that verified fallback.
+        with feature_lock:shared_features=candidate.rvc.model
     log.warning("VOICE_ENGINE_READY profile=%s elapsed_ms=%d block_ms=%d",profile,round((time.monotonic()-started)*1000),candidate.live_block_ms)
     return candidate
 
 async def ensure_engine(profile,background=False):
+    global compute_slots
     if profile in engines:return engines[profile]
     # Verified file I/O is off the inference path and cannot hold model locks.
     await asyncio.to_thread(prepare_files,profile)
@@ -155,6 +162,10 @@ async def ensure_engine(profile,background=False):
             if not resident_budget(profile):raise HTTPException(503,"Voice pool memory busy")
         async with compute_slots:
             candidate=await asyncio.to_thread(load,profile)
+        if not engines:
+            # No published model can be using the old limiter. After the
+            # first calibrated engine, keep aggregate thread use within quota.
+            compute_slots=asyncio.Semaphore(compute_concurrency())
         engines[profile]=candidate;last_used[profile]=time.monotonic()
         asyncio.create_task(mark_profile_verified(profile))
         return candidate
@@ -258,7 +269,7 @@ async def warmup(profile:str,request:Request):
             asyncio.create_task(mark_profile_verified(profile))
         log.warning("VOICE_READY profile=%s sha256=%s",profile,store.spec(profile)["sha256"])
         return {"ready":True,"profile":profile,"sha256":store.spec(profile)["sha256"],
-                "block_ms":engine.live_block_ms if request.headers.get("x-rvc-short-blocks")=="1" else 800}
+                "block_ms":engine.negotiated_block_ms(request.headers.get("x-rvc-short-blocks"))}
     except HTTPException: raise
     except Exception:
         log.exception("Voice initialization failed profile=%s",profile);raise HTTPException(503,"Model unavailable")
@@ -306,7 +317,7 @@ async def convert(profile:str,request:Request):
             pcm=await asyncio.to_thread(engine.process,sid,seq,rate,bytes(raw))
             elapsed=round((time.monotonic()-started)*1000)
         last_used[profile]=time.monotonic()
-        if elapsed>ms:log.warning("VOICE_BLOCK_SLOW profile=%s compute_ms=%d",profile,elapsed)
+        if elapsed>ms:log.warning("VOICE_BLOCK_SLOW profile=%s frame_ms=%d compute_ms=%d",profile,ms,elapsed)
         return Response(pcm,media_type="application/octet-stream",headers={"X-RVC-Compute-Ms":str(elapsed)})
     except ValueError:raise HTTPException(400,"Invalid stream sequence")
     except Exception:

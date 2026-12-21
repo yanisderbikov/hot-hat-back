@@ -277,7 +277,7 @@ public class BogdanVoiceController {
                     .timeout(Duration.ofSeconds(audio ? 9 : 55))
                     .header("Authorization", "Bearer " + token)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body));
-            if ("/warmup".equals(path)) builder.header("X-RVC-Short-Blocks","1");
+            if ("/warmup".equals(path)) builder.header("X-RVC-Short-Blocks","2");
             if ("/stream/close".equals(path)) builder.header("X-Stream-Id",streamId);
             if (audio) builder.header("Content-Type", "application/octet-stream")
                     .header("X-Stream-Id", streamId)

@@ -42,8 +42,8 @@ class ConferencePreparationTest(unittest.TestCase):
     def test_shared_feature_model_is_initialized_only_once(self):
         model=object()
         fake_torch=SimpleNamespace(set_num_threads=lambda n:None,device=lambda name:name)
-        fake_hubert=SimpleNamespace(load_hubert_model=unittest.mock.Mock(return_value=model))
-        with patch.object(worker,"shared_features",None),patch.dict(sys.modules,{"torch":fake_torch,"infer.hubert":fake_hubert}):
+        fake_hubert=SimpleNamespace(load_hubert_model=unittest.mock.Mock(return_value=model),extract_hubert_features=object())
+        with patch.object(worker,"shared_features",None),patch("cpu_features.optimize_hubert",return_value=model),patch.dict(sys.modules,{"torch":fake_torch,"infer.hubert":fake_hubert}):
             with ThreadPoolExecutor(max_workers=4) as pool:
                 self.assertEqual(list(pool.map(lambda _:worker.prepare_features(),range(4))),[model]*4)
             fake_hubert.load_hubert_model.assert_called_once_with("cpu",False)

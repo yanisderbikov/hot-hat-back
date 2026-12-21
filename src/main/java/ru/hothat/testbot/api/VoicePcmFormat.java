@@ -3,17 +3,17 @@ package ru.hothat.testbot.api;
 import ru.hothat.config.ApiException;
 import java.util.Set;
 
-/** Legacy 800ms and negotiated 400ms mono PCM16; no arbitrary frame sizes. */
+/** Versioned fixed mono PCM16 blocks; no arbitrary frame sizes. */
 final class VoicePcmFormat {
     private static final Set<Integer> RATES=Set.of(16000,24000,32000,40000,48000);
+    private static final int[] BLOCK_MS={80,100,160,200,320,400,800};
     private VoicePcmFormat(){}
     static int bytes(int rate,long contentLength){
         if(!RATES.contains(rate))throw ApiException.of("RVC_INVALID_BLOCK",400);
-        int full=rate*800/1000*2,shortBlock=full/2;
-        if(contentLength!=full&&contentLength!=shortBlock)throw ApiException.of("RVC_INVALID_BLOCK",400);
-        return (int)contentLength;
+        for(int ms:BLOCK_MS)if(contentLength==rate*ms/1000*2)return (int)contentLength;
+        throw ApiException.of("RVC_INVALID_BLOCK",400);
     }
     static int maxGameSequence(int rate,long contentLength){
-        return bytes(rate,contentLength)==rate*800/1000*2?40:80;
+        return rate*32*2/bytes(rate,contentLength);
     }
 }
