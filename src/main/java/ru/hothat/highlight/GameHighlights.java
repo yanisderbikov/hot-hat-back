@@ -1,0 +1,255 @@
+package ru.hothat.highlight;
+
+import jakarta.annotation.PreDestroy;
+import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import ru.hothat.common.storage.ObjectStore;
+import ru.hothat.config.ApiException;
+import ru.hothat.config.HotHatUser;
+import ru.hothat.model.room.Room;
+import ru.hothat.model.room.RoomPlayer;
+import ru.hothat.repository.GetterRoom;
+import ru.hothat.room.usecase.RoomAccessGuard;
+
+import java.nio.file.*;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+@Service
+@RequiredArgsConstructor
+public class GameHighlights {
+    private static final Logger log = LoggerFactory.getLogger(GameHighlights.class);
+    private static final Set<String> LIVE = Set.of("turnIntro","active","appeal","between");
+    private final JdbcTemplate db;
+    private final ObjectStore store;
+    private final GetterRoom rooms;
+    private final RoomAccessGuard guard;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r,"hot-hat-highlights"); t.setDaemon(true); return t; });
+    private final AtomicBoolean busy = new AtomicBoolean();
+    private final Semaphore encoder = new Semaphore(1);
+    private final Object lock = new Object();
+    private static String uuid() { return UUID.randomUUID().toString(); }
+    private static String str(Object x) { return x == null ? "" : x.toString(); }
+    private static long num(Object x) { return x instanceof Number n ? n.longValue() : 0; }
+    private static ApiException bad(String code,int status) { return ApiException.of(code,status); }
+    private void registered(HotHatUser u) { if (u==null||u.guest()) throw bad("HIGHLIGHT_PLAYER_ONLY",403); }
+    private Map<String,Object> row(String id) {
+        return db.queryForList("SELECT * FROM hh_highlight_game WHERE id=?",id).stream().findFirst().orElseThrow(()->bad("HIGHLIGHT_NOT_FOUND",404));
+    }
+    private boolean member(String id,String uid) {
+        return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM hh_highlight_player WHERE game_id=? AND uid=? AND NOT bot)",Boolean.class,id,uid));
+    }
+    private Map<String,Object> authorized(HotHatUser u,String id) {
+        registered(u); Map<String,Object> g=row(id); if(!u.owner()&&!member(id,u.uid())) throw bad("HIGHLIGHT_PLAYER_ONLY",403); return g;
+    }
+    public Map<String,Object> session(HotHatUser user,String roomId,int game,Boolean consent,boolean capture) {
+        registered(user);
+        Room room=guard.requireRoom(roomId);
+        RoomPlayer player=guard.requireMember(user,roomId);
+        if(Boolean.TRUE.equals(player.getIsTestBot()) || room.getGameNumber()==null || room.getGameNumber()!=game) throw bad("HIGHLIGHT_WRONG_GAME",409);
+        if(!store.configured()) throw bad("HIGHLIGHT_STORAGE_UNAVAILABLE",503);
+        synchronized(lock) {
+            List<Map<String,Object>> found=db.queryForList("SELECT * FROM hh_highlight_game WHERE room_id=? AND game_number=?",roomId,game);
+            if(found.isEmpty()) {
+                if(!LIVE.contains(room.getPhase())) throw bad("HIGHLIGHT_GAME_NOT_ACTIVE",409);
+                db.update("INSERT INTO hh_highlight_game(id,room_id,game_number,room_name,host_uid,test_room) VALUES(?,?,?,?,?,?) ON CONFLICT(room_id,game_number) DO NOTHING",
+                        uuid(),roomId,game,str(room.getName()),str(room.getCreatedBy()),Boolean.TRUE.equals(room.getIsTestRoom()));
+                found=db.queryForList("SELECT * FROM hh_highlight_game WHERE room_id=? AND game_number=?",roomId,game);
+                for(RoomPlayer p:rooms.getPlayers(roomId)) addPlayer(str(found.getFirst().get("id")),p);
+            }
+            Map<String,Object> g=found.getFirst(); String id=str(g.get("id"));
+            addPlayer(id,player);
+            if(consent==null && user.owner() && Boolean.TRUE.equals(room.getIsTestRoom())) consent=true;
+            if(consent!=null && LIVE.contains(room.getPhase())) db.update("UPDATE hh_highlight_player SET consent=? WHERE game_id=? AND uid=?",consent,id,user.uid());
+            if("capture".equals(g.get("status"))) {
+                if(!LIVE.contains(room.getPhase())) {
+                    db.update("UPDATE hh_highlight_game SET ready_after=COALESCE(ready_after,now()+interval '10 seconds') WHERE id=?",id);
+                } else {
+                    db.update("UPDATE hh_highlight_game SET last_seen=now() WHERE id=? AND status='capture'",id);
+                    if(!capture) db.update("UPDATE hh_highlight_game SET lease_until=now(),recorder_uid=NULL WHERE id=? AND recorder_uid=?",id,user.uid());
+                    if(capture) db.update("""
+                        UPDATE hh_highlight_game SET recorder_uid=?,lease_until=now()+interval '18 seconds'
+                        WHERE id=? AND status='capture' AND ready_after IS NULL
+                        AND (recorder_uid=? OR (lease_until IS NULL OR lease_until<now())
+                            AND (host_uid=? OR created_at<now()-interval '4 seconds'))
+                        """,user.uid(),id,user.uid(),user.uid());
+                }
+            }
+            g=row(id);
+            boolean recorder="capture".equals(g.get("status"))&&user.uid().equals(g.get("recorder_uid"))&&g.get("ready_after")==null;
+            Map<String,Object> result=new LinkedHashMap<>();
+            result.put("id",id); result.put("status",g.get("status")); result.put("capture",recorder);
+            result.put("now",System.currentTimeMillis());
+            result.put("myConsent",Boolean.TRUE.equals(db.queryForObject("SELECT consent FROM hh_highlight_player WHERE game_id=? AND uid=?",Boolean.class,id,user.uid())));
+            result.put("consented",db.queryForList("SELECT uid FROM hh_highlight_player WHERE game_id=? AND consent AND NOT bot",String.class,id));
+            result.put("marks",db.queryForList("SELECT uid,at_ms FROM hh_highlight_mark WHERE game_id=? AND at_ms>? ORDER BY at_ms",id,System.currentTimeMillis()-45000));
+            return result;
+        }
+    }
+    private void addPlayer(String id,RoomPlayer p) {
+        db.update("INSERT INTO hh_highlight_player(game_id,uid,name,team_id,bot) VALUES(?,?,?,?,?) ON CONFLICT(game_id,uid) DO NOTHING",
+            id,p.getUid(),str(p.getName()),p.getTeamId(),Boolean.TRUE.equals(p.getIsTestBot()));
+    }
+    public void mark(HotHatUser u,String id) {
+        Map<String,Object> g=authorized(u,id);
+        if(!member(id,u.uid())||!"capture".equals(g.get("status"))) throw bad("HIGHLIGHT_GAME_NOT_ACTIVE",409);
+        guard.requireMember(u,str(g.get("room_id")));
+        long now=System.currentTimeMillis();
+        db.update("INSERT INTO hh_highlight_mark(game_id,uid,at_ms,bucket) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",id,u.uid(),now,now/3000);
+    }
+    public void finish(HotHatUser u,String id,boolean leaving) {
+        Map<String,Object> g=authorized(u,id);
+        if(!member(id,u.uid())) throw bad("HIGHLIGHT_PLAYER_ONLY",403);
+        Optional<Room> r=rooms.getById(str(g.get("room_id")));
+        boolean ended=r.isEmpty()||!LIVE.contains(r.get().getPhase())|| !Objects.equals(r.get().getGameNumber(),((Number)g.get("game_number")).intValue());
+        if(ended || leaving && Boolean.TRUE.equals(g.get("test_room")) && u.owner()) {
+            db.update("UPDATE hh_highlight_game SET ready_after=COALESCE(ready_after,now()+interval '5 seconds') WHERE id=? AND status='capture'",id);
+        } else if(leaving) {
+            db.update("UPDATE hh_highlight_game SET lease_until=now() WHERE id=? AND recorder_uid=?",id,u.uid());
+        }
+    }
+    private static final String SCORED = """
+        SELECT s.*, (s.score + 35 * (SELECT count(DISTINCT m.uid) FROM hh_highlight_mark m
+        WHERE m.game_id=s.game_id AND m.at_ms BETWEEN s.start_ms-2000 AND s.start_ms+s.duration_ms+6000)) AS rank
+        FROM hh_highlight_segment s WHERE s.game_id=? ORDER BY rank DESC, s.start_ms DESC
+        """;
+    public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes) {
+        registered(u);
+        if(!sid.matches("[0-9a-fA-F-]{36}")||duration<500||duration>7000||!Double.isFinite(score)||bytes.length<100||bytes.length>1_500_000)
+            throw bad("HIGHLIGHT_INVALID_SEGMENT",400);
+        boolean webm=bytes[0]==0x1a && bytes[1]==0x45 && (bytes[2]&255)==0xdf && (bytes[3]&255)==0xa3;
+        boolean mp4=bytes[4]=='f' && bytes[5]=='t' && bytes[6]=='y' && bytes[7]=='p';
+        if(!webm&&!mp4)throw bad("HIGHLIGHT_INVALID_SEGMENT",400);
+        synchronized(lock) {
+            Map<String,Object> g=row(id);
+            long now=System.currentTimeMillis();
+            if(!"capture".equals(g.get("status"))||!u.uid().equals(g.get("recorder_uid"))||!member(id,u.uid())
+                || start<now-90000||start>now+5000) throw bad("HIGHLIGHT_CAPTURE_LEASE",409);
+            if(!Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM hh_highlight_game WHERE id=? AND lease_until>now()-interval '5 seconds')",Boolean.class,id))) throw bad("HIGHLIGHT_CAPTURE_LEASE",409);
+            if(Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM hh_highlight_segment WHERE game_id=? AND segment_id=?)",Boolean.class,id,sid))) return;
+            // Reject low-ranked candidates before putting bytes into S3. Keep a little
+            // chronological spread; client also buffers recent pieces for late votes.
+            double base=Math.max(0,Math.min(score,100));
+            Long marks=db.queryForObject("SELECT count(DISTINCT uid) FROM hh_highlight_mark WHERE game_id=? AND at_ms BETWEEN ? AND ?",Long.class,id,start-2000,start+duration+6000);
+            List<Map<String,Object>> ranked=db.queryForList(SCORED,id);
+            if(ranked.size()>=12 && base+35*(marks==null?0:marks)<((Number)ranked.get(11).get("rank")).doubleValue()) return;
+            String key="highlights/"+id+"/parts/"+sid;
+            store.put(key,bytes,webm?"video/webm":"video/mp4");
+            try {db.update("INSERT INTO hh_highlight_segment(game_id,segment_id,start_ms,duration_ms,score,object_key) VALUES(?,?,?,?,?,?)",id,sid,start,duration,base,key);}
+            catch(RuntimeException e){safeDelete(key);throw e;}
+            ranked=db.queryForList(SCORED,id);
+            for(Map<String,Object> excess:ranked.stream().skip(12).toList()) {
+                db.update("DELETE FROM hh_highlight_segment WHERE game_id=? AND segment_id=?",id,excess.get("segment_id"));safeDelete(str(excess.get("object_key")));
+            }
+        }
+    }
+    private void safeDelete(String key){try{store.delete(key);}catch(Exception e){log.warn("Highlight temporary object cleanup failed: {}",key);}}
+    @Scheduled(fixedDelay=8000)
+    public void tick() {
+        if(!store.configured()||!busy.compareAndSet(false,true))return;
+        worker.submit(()->{try{processOne();}catch(Exception e){log.warn("Highlight worker",e);}finally{busy.set(false);}});
+    }
+    private void processOne() throws Exception {
+        if(!encoder.tryAcquire()) return;
+        String id=null;Path dir=null;
+        try {
+            synchronized(lock) {
+                for(Map<String,Object> stale:db.queryForList("SELECT s.game_id,s.segment_id,s.object_key FROM hh_highlight_segment s JOIN hh_highlight_game g ON g.id=s.game_id WHERE g.status IN ('failed','ready') LIMIT 20")) { safeDelete(str(stale.get("object_key"))); db.update("DELETE FROM hh_highlight_segment WHERE game_id=? AND segment_id=?",stale.get("game_id"),stale.get("segment_id")); }
+                List<String> candidates=db.queryForList("""
+                    SELECT id FROM hh_highlight_game WHERE
+                    (status='capture' AND (ready_after<now() OR last_seen<now()-interval '75 seconds'))
+                    OR (status='processing' AND last_seen<now()-interval '15 minutes')
+                    ORDER BY created_at LIMIT 1
+                    """,String.class);
+                if(candidates.isEmpty())return;
+                id=candidates.getFirst();
+                int claimed=db.update("UPDATE hh_highlight_game SET status='processing',attempts=attempts+1,last_seen=now() WHERE id=? AND (status='capture' OR (status='processing' AND last_seen<now()-interval '15 minutes'))",id);
+                if(claimed==0){id=null;return;}
+            }
+            List<Map<String,Object>> ranked=db.queryForList(SCORED,id);
+            if(ranked.isEmpty()){db.update("UPDATE hh_highlight_game SET status='failed',failure='NO_FOOTAGE' WHERE id=?",id);return;}
+            List<Map<String,Object>> chosen=new ArrayList<>();
+            for(Map<String,Object> s:ranked) {
+                long start=num(s.get("start_ms"));
+                if(chosen.stream().noneMatch(p->Math.abs(num(p.get("start_ms"))-start)<4000)) chosen.add(s);
+                if(chosen.size()==HighlightMontage.MAX_SEGMENTS)break;
+            }
+            chosen.sort(Comparator.comparingLong(s->num(s.get("start_ms"))));
+            dir=Files.createTempDirectory("hh-highlight-");
+            List<Path> files=new ArrayList<>();
+            for(Map<String,Object> s:chosen) {
+                Path path=dir.resolve("source-"+files.size()+".webm");
+                try{Files.write(path,store.get(str(s.get("object_key"))));files.add(path);}catch(Exception e){log.warn("Unavailable highlight source");}
+            }
+            Path output=HighlightMontage.create(dir,files);
+            byte[] bytes=Files.readAllBytes(output);String key="highlights/"+id+"/clip.mp4";
+            store.put(key,bytes,"video/mp4");
+            db.update("UPDATE hh_highlight_game SET status='ready',output_key=?,output_bytes=?,failure=NULL WHERE id=?",key,bytes.length,id);
+            for(Map<String,Object> s:ranked)safeDelete(str(s.get("object_key")));
+            db.update("DELETE FROM hh_highlight_segment WHERE game_id=?",id);
+        } catch(Exception e) {
+            if(id!=null) {
+                log.warn("Highlight montage {} failed",id,e);
+                db.update("UPDATE hh_highlight_game SET status=CASE WHEN attempts<2 THEN 'capture' ELSE 'failed' END,ready_after=now()+interval '15 seconds',failure='ENCODE_FAILED' WHERE id=?",id);
+            }
+        } finally {clean(dir);encoder.release();}
+    }
+    private static void clean(Path dir){if(dir==null)return;try(var walk=Files.walk(dir)){for(Path p:walk.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}catch(Exception ignored){}}
+    @PreDestroy void shutdown(){worker.shutdownNow();}
+    private Map<String,Object> dto(Map<String,Object> g,HotHatUser u,boolean urls) {
+        String id=str(g.get("id"));
+        Map<String,Object> d=new LinkedHashMap<>();
+        for(String key:List.of("id","room_id","room_name","game_number","test_room","status","created_at","output_bytes","failure"))d.put(key,g.get(key));
+        d.put("duration",30);
+        d.put("participants",db.queryForList("SELECT name,team_id,bot FROM hh_highlight_player WHERE game_id=? ORDER BY bot,name",id));
+        d.put("savedCount",db.queryForObject("SELECT count(*) FROM hh_highlight_save WHERE game_id=?",Long.class,id));
+        d.put("saved",u!=null&&Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM hh_highlight_save WHERE game_id=? AND uid=?)",Boolean.class,id,u.uid())));
+        if(urls&&"ready".equals(g.get("status"))) {
+            String key=str(g.get("output_key"));
+            d.put("video",store.presignGet(key,Duration.ofHours(1),"video/mp4","inline","private, max-age=300"));
+            d.put("download",store.presignGet(key,Duration.ofHours(1),"video/mp4","attachment; filename=HOT-HAT-"+id+".mp4","private, max-age=300"));
+        }
+        return d;
+    }
+    public Map<String,Object> info(HotHatUser u,String id){return dto(authorized(u,id),u,true);}
+    public List<Map<String,Object>> library(HotHatUser u,boolean archive,int offset) {
+        registered(u); if(archive&&!u.owner())throw bad("OWNER_ONLY",403);
+        List<Map<String,Object>> games=archive
+            ?db.queryForList("SELECT * FROM hh_highlight_game ORDER BY created_at DESC LIMIT 30 OFFSET ?",Math.max(0,offset))
+            :db.queryForList("SELECT g.* FROM hh_highlight_game g WHERE EXISTS(SELECT 1 FROM hh_highlight_save s WHERE s.game_id=g.id AND s.uid=?) OR (g.test_room AND ? AND EXISTS(SELECT 1 FROM hh_highlight_player p WHERE p.game_id=g.id AND p.uid=?)) ORDER BY g.created_at DESC LIMIT 30 OFFSET ?",u.uid(),u.owner(),u.uid(),Math.max(0,offset));
+        return games.stream().map(g->dto(g,u,false)).toList();
+    }
+    public Map<String,Object> save(HotHatUser u,String id) {
+        Map<String,Object> g=authorized(u,id);
+        if(!"ready".equals(g.get("status")))throw bad("HIGHLIGHT_NOT_READY",409);
+        db.update("INSERT INTO hh_highlight_save(game_id,uid) VALUES(?,?) ON CONFLICT DO NOTHING",id,u.uid());
+        return dto(g,u,true);
+    }
+    public Map<String,Object> share(HotHatUser u,String id) {
+        Map<String,Object> g=authorized(u,id);
+        if(!"ready".equals(g.get("status")))throw bad("HIGHLIGHT_NOT_READY",409);
+        db.update("UPDATE hh_highlight_game SET share_token=COALESCE(share_token,?) WHERE id=?",uuid()+uuid(),id);
+        return Map.of("token",str(row(id).get("share_token")));
+    }
+    public Map<String,Object> publicClip(String token) {
+        if(!token.matches("[0-9a-f-]{72}"))throw bad("HIGHLIGHT_NOT_FOUND",404);
+        Map<String,Object> g=db.queryForList("SELECT * FROM hh_highlight_game WHERE share_token=? AND status='ready'",token).stream().findFirst().orElseThrow(()->bad("HIGHLIGHT_NOT_FOUND",404));
+        // Public responses deliberately omit room, roster, user IDs and saved counts.
+        String key=str(g.get("output_key"));
+        return Map.of("duration",30,"video",store.presignGet(key,Duration.ofHours(1),"video/mp4","inline","private,max-age=300"),"download",store.presignGet(key,Duration.ofHours(1),"video/mp4","attachment; filename=HOT-HAT.mp4","private,max-age=300"));
+    }
+    public byte[] portrait(HotHatUser u,String id) throws Exception {
+        Map<String,Object> g=authorized(u,id);
+        if(!"ready".equals(g.get("status")))throw bad("HIGHLIGHT_NOT_READY",409);
+        if(!encoder.tryAcquire())throw bad("HIGHLIGHT_ENCODER_BUSY",429);
+        Path dir=null;
+        try {dir=Files.createTempDirectory("hh-portrait-");Path in=dir.resolve("input.mp4");Files.write(in,store.get(str(g.get("output_key"))));return Files.readAllBytes(HighlightMontage.vertical(dir,in));}
+        finally{clean(dir);encoder.release();}
+    }
+}
