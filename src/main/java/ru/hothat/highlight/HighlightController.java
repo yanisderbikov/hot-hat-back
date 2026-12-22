@@ -43,6 +43,13 @@ public class HighlightController {
     }
     @Operation(summary="Получить клип и статус")
     @GetMapping("/{id}") public Map<String,Object> info(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id){return highlights.info(user,id);}
+    @Operation(summary="Временный предпросмотр клипа на награждении")
+    @GetMapping("/{id}/screening")
+    public java.util.concurrent.CompletableFuture<ResponseEntity<byte[]>> preview(
+            @AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id){
+        return highlights.preview(user,id).thenApply(bytes->ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .contentType(MediaType.parseMediaType("video/mp4")).body(bytes));
+    }
     @Operation(summary="Моя библиотека клипов")
     @GetMapping("/mine") public List<Map<String,Object>> mine(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Смещение страницы в архиве") @RequestParam(defaultValue="0") int offset){return highlights.library(user,false,offset);}
     @Operation(summary="Архив владельца")

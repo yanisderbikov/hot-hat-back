@@ -41,6 +41,18 @@ class HighlightStoryTest {
         assertTrue(edit.size()>=6);
         assertFalse(edit.stream().anyMatch(c->HighlightStory.start(c.row())<20000));
     }
+    @Test void openerBeatsAnExactThirtySecondSumAndRestIsChronological(){
+        var rows=new ArrayList<Map<String,Object>>();
+        for(int i=0;i<6;i++)rows.add(piece(i*9000,1,1,73,false,"1".repeat(90)+"0".repeat(10)));
+        var moment=piece(23000,11,3,93,false,"1".repeat(58)+"0".repeat(7));
+        rows.add(moment);
+        Collections.reverse(rows);
+        var edit=HighlightStory.edit(rows,List.of());
+        assertEquals(moment, edit.get(0).row());
+        var rest=edit.stream().skip(1).map(c->HighlightStory.start(c.row())).toList();
+        assertEquals(rest.stream().distinct().sorted().toList(),rest);
+        assertFalse(rest.contains(23000L));
+    }
     @Test void damagedMetadataUsesVerifiedAudio(){
         assertEquals("0:0:0:0:1100",HighlightStory.clean("12:1:1:0:bad",500,"1100"));
         assertEquals("",HighlightStory.clean("5:1:1:0:1",6600,""));

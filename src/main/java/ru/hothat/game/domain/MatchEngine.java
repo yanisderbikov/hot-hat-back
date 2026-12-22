@@ -200,7 +200,7 @@ public final class MatchEngine {
 
         String nextWord = null;
         if (!lastWord && !state.bagEmpty()) {
-            nextWord = drawReserved(state);
+            nextWord = drawReserved(state, counted ? null : word);
         }
         state.setCurrentWord(nextWord);
         if (nextWord != null) {
@@ -223,17 +223,30 @@ public final class MatchEngine {
     /**
      * One-word lookahead visible only to the current explainer.
      *
-     * A skip appends the current word to the end of the bag before drawing.
-     * Both cases use the same precommitted random fraction, so the preview
-     * matches the subsequent server draw without revealing the entire bag.
+     * The skip preview models the appended word without mutating the bag.
+     * Match rapid-word-queue.js even if multiple entries have the same text.
      */
     public static String previewNextWord(MatchState state, boolean guessed) {
         if (state.getCurrentWord() == null || state.getPhase() != MatchPhase.ACTIVE) return null;
         int count = state.getBag().size() + (guessed ? 0 : 1);
         if (count <= 0) return null;
-        int index = reservedIndex(state.getNextWordRoll(), count);
-        if (!guessed && index == state.getBag().size()) return state.getCurrentWord();
-        return state.getBag().get(index);
+        int index = nextIndex(state, count, guessed ? null : state.getCurrentWord());
+        return index == state.getBag().size() ? state.getCurrentWord() : state.getBag().get(index);
+    }
+
+    private static int nextIndex(MatchState state, int count, String skipped) {
+        var bag = state.getBag();
+        int roll = Math.max(0, Math.min(999_999, state.getNextWordRoll()));
+        int index = reservedIndex(roll, count);
+        if (skipped == null || (index < bag.size() && !skipped.equals(bag.get(index)))) return index;
+        int alternatives = 0;
+        for (String entry : bag) if (!skipped.equals(entry)) alternatives++;
+        if (alternatives == 0) return index;
+        int target = roll % alternatives;
+        for (int i = 0; i < bag.size(); i++) {
+            if (!skipped.equals(bag.get(i)) && target-- == 0) return i;
+        }
+        return index;
     }
 
     /**
@@ -246,10 +259,10 @@ public final class MatchEngine {
                 + 12_820_163L) % 1_000_000L);
     }
 
-    private String drawReserved(MatchState state) {
+    private String drawReserved(MatchState state, String skipped) {
         List<String> bag = state.getBag();
         if (bag.isEmpty()) return null;
-        return bag.remove(reservedIndex(state.getNextWordRoll(), bag.size()));
+        return bag.remove(nextIndex(state, bag.size(), skipped));
     }
 
     private static int reservedIndex(int roll, int size) {

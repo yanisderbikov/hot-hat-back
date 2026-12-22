@@ -46,7 +46,8 @@ final class HighlightStory {
         while(kept.size()<16){
             var best=pool.stream().max(Comparator.comparingDouble(row->{
                 Info tag=tags.get(row);
-                double value=n(row,"rank");
+                double value=n(row,"rank")+.19*n(row,"hook_score");
+                if ((tag.kind&124)!=0 && (tag.kind&3)!=0) value+=8;
                 if(!seen.contains(tag.activity())&&tag.kind>0)value+=45;
                 // Keep room for complete, concise exchanges. Long linked
                 // chains otherwise occupy all 16 slots before we can edit.
@@ -70,11 +71,15 @@ final class HighlightStory {
     private static final class Scene {
         List<Cut> cuts=new ArrayList<>();
         int ms,kind,team,subject;
-        double quality,hook;
+        double quality,hook,firstBeat,audible;
         boolean broken;
         long time;
         void append(Map<String,Object> row,Info tag,double votes){
-            if(cuts.isEmpty())time=start(row);
+            if(cuts.isEmpty()){
+                time=start(row);
+                firstBeat=n(row,"hook_score");
+            }
+            audible=Math.max(audible,n(row,"audio_score"));
             cuts.add(new Cut(row,0,length(row),false));ms+=length(row);
             kind|=tag.kind;
             double value=n(row,"score")+.12*n(row,"hook_score")+votes*.42;
@@ -82,9 +87,13 @@ final class HighlightStory {
             hook=Math.max(hook,n(row,"hook_score"));
         }
         double opening(){
-            double action=(kind&124)!=0?14:0;
-            return quality*.70+hook*.35+action+((kind&2)!=0?9:0)
-                    -Math.max(0,ms-5450)*.005-(broken?85:0);
+            // A great payoff cannot fully rescue a static opening. Reward
+            // an immediate beat, a distinct reaction and corroborating sound.
+            int actions=Integer.bitCount(kind&124);
+            double mix=Math.min(2,actions)*6+(actions>0&&(kind&3)!=0?9:0);
+            return quality*.52+hook*.18+firstBeat*.37+Math.min(7,audible*.095)+mix
+                    +((kind&2)!=0?9:0)-Math.max(0,ms-5450)*.005
+                    -Math.max(0,ms-10300)*.014-(broken?110:0)-(ms<1300?38:0);
         }
         // An isolated continuation can be salvaged only at a measured
         // internal pause. Never split joined pieces to hit a target length.
@@ -121,13 +130,22 @@ final class HighlightStory {
         // At most 16 candidates. Evaluate complete sequences, including
         // the actual opener-to-next cut, instead of sorting by loudness.
         int count=scenes.size(),chosen=0,first=0;
+        // Choose the best complete scene across the pool once, before
+        // optimising the remaining duration. A convenient exact sum must
+        // never evict the strongest opening.
+        int lead=0;
+        for(int i=1;i<count;i++){
+            var s=scenes.get(i);var top=scenes.get(lead);
+            if(top.broken!=s.broken ? top.broken : s.opening()>top.opening()) lead=i;
+        }
         double best=-Double.MAX_VALUE;
         for(int set=1;set<(1<<count);set++){
-            int total=0,opener=-1;
+            if((set&(1<<lead))==0)continue;
+            int total=0,opener=lead;
             for(int b=set;b!=0;b&=b-1){
                 int i=Integer.numberOfTrailingZeros(b);Scene s=scenes.get(i);
                 total+=s.ms;
-                if(opener<0||s.opening()>scenes.get(opener).opening())opener=i;
+
             }
             if(total>32600)continue;
             int delta=Math.abs(total-30000);
@@ -145,7 +163,9 @@ final class HighlightStory {
                 if(s.team>0&&(team&teams)==0)value+=14;
                 if(s.subject>0&&(who&subjects)==0)value+=7;
                 if(previous!=null){
-                    if(s.kind==previous.kind)value-=7;
+                    if(s.kind==previous.kind)value-=10;
+                    if((s.kind&previous.kind&124)!=0)value-=9;
+                    if((s.kind&124)!=0&&(previous.kind&124)==0 || (s.kind&124)==0&&(previous.kind&124)!=0)value+=6;
                     if(s.team>0&&s.team==previous.team)value-=6;
                     if(s.subject>0&&s.subject==previous.subject)value-=6;
                     if(Math.abs(s.time-previous.time)<8500)value-=6;

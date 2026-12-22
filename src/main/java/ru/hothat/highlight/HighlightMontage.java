@@ -20,6 +20,18 @@ final class HighlightMontage {
         if(p.exitValue()!=0){String details=Files.readString(log);throw new IOException("FFmpeg failed: "+details.substring(0,Math.min(details.length(),1500)));}
     }
 
+    // A small hardware-decodable screening copy. The MP4 for download
+    // and sharing never goes through this resize.
+    static byte[] screening(Path dir,Path master) throws Exception {
+        Path preview=dir.resolve("screening.mp4");
+        run(dir,"-threads","1","-i",master.toString(),"-vf","scale=768:432:flags=fast_bilinear,setsar=1,fps=30",
+                "-c:v","libx264","-pix_fmt","yuv420p","-preset","ultrafast","-threads","1",
+                "-b:v","850k","-maxrate","1050k","-bufsize","1450k","-g","60","-c:a","copy",
+                "-movflags","+faststart",preview.toString());
+        if(Files.size(preview)>5_000_000)throw new IOException("Preview exceeds cache budget");
+        return Files.readAllBytes(preview);
+    }
+
     static boolean hasAudio(Path source)throws Exception {
         Process p=new ProcessBuilder("ffprobe","-v","error","-protocol_whitelist","file,pipe","-select_streams","a:0","-show_entries","stream=index","-of","csv=p=0",source.toString()).redirectErrorStream(true).start();
         if(!p.waitFor(8,TimeUnit.SECONDS)){p.destroyForcibly();return false;}

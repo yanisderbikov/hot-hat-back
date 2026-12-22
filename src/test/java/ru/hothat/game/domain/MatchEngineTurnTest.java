@@ -40,6 +40,19 @@ class MatchEngineTurnTest {
         assertThat(state.getCurrentTurnScore()).isEqualTo(80);
     }
 
+    @Test void repeatedSkipsAlwaysAdvanceIfADifferentWordExists() {
+        MatchState state = Matches.started(engine,"небо","море","лес");
+        var turn = engine.beginTurn(state, ANN);
+        for(int i=0; i<100; i++) {
+            var visible = state.getCurrentWord();
+            String expected = MatchEngine.previewNextWord(state, false);
+            assertThat(expected).isNotEqualTo(visible);
+            assertThat(engine.skip(state, turn.turnId(), "s-"+i).nextWord()).isEqualTo(expected);
+            assertThat(state.getBag()).contains(visible);
+            assertThat(state.getWordsLeft()).isEqualTo(3);
+        }
+    }
+
     @Nested
     @DisplayName("Начало партии")
     class Start {
@@ -175,16 +188,16 @@ class MatchEngineTurnTest {
 
         @Test
         @DisplayName("Предсказанный пропуск учитывает возврат текущего слова в шляпу")
-        void prefetchedSkipIncludesReturnedWord() {
+        void prefetchedSkipAvoidsReturnedWord() {
             MatchState state = Matches.started(engine, "небо", "море", "лес");
             TurnStarted started = engine.beginTurn(state, ANN);
-            // The last ticket picks the returned current word on Skip.
+            // Last ticket would previously have redrawn the skipped word.
             state.setNextWordRoll(999_999);
             String expected = MatchEngine.previewNextWord(state, false);
 
             WordResolved resolved = engine.skip(state, started.turnId(), "pre-skipped");
 
-            assertThat(expected).isEqualTo("небо");
+            assertThat(expected).isEqualTo("лес");
             assertThat(resolved.nextWord()).isEqualTo(expected);
             assertThat(state.getCurrentTurnScore()).isZero();
             assertThat(state.getWordsLeft()).isEqualTo(3);
@@ -312,6 +325,7 @@ class MatchEngineTurnTest {
             boolean counted = i % 3 != 1;
             if (!counted) privateBag.add(currentWord);
             int index = (int) (((long) roll * privateBag.size()) / 1_000_000L);
+            if (!counted && index == privateBag.size()-1) index = roll % (privateBag.size()-1);
             currentWord = privateBag.remove(index);
             roll = MatchEngine.advanceRoll(roll);
             WordResolved result = counted

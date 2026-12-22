@@ -31,6 +31,34 @@ public class GameHighlights {
     private final GetterRoom rooms;
     private final RoomAccessGuard guard;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r,"hot-hat-highlights"); t.setDaemon(true); return t; });
+    // Bounded ceremony-only cache. Never persist a second copy in S3.
+    private record Preview(long expires, CompletableFuture<byte[]> file) {}
+    private final Map<String,Preview> previews = new ConcurrentHashMap<>();
+    private final ExecutorService screening = Executors.newSingleThreadExecutor(r -> {Thread t=new Thread(r,"hot-hat-screening");t.setDaemon(true);return t;});
+    private CompletableFuture<byte[]> preparePreview(String id,Path dir,Path video) {
+        if(previews.size()>=4)previews.entrySet().stream().min(Comparator.comparingLong(e->e.getValue().expires()))
+            .ifPresent(e->previews.remove(e.getKey(),e.getValue()));
+        var job=CompletableFuture.supplyAsync(()->{
+            try{return HighlightMontage.screening(dir,video);}
+            catch(Exception e){log.warn("Screening copy unavailable for {}",id);return (byte[])null;}
+        },screening);
+        var entry=new Preview(System.currentTimeMillis()+300_000,job);
+        previews.put(id,entry);
+        job.whenComplete((data,error)->{if(data==null)previews.remove(id,entry);});
+        return job;
+    }
+    @Scheduled(fixedDelay=60000)
+    void expirePreviews(){previews.values().removeIf(p->p.expires()<System.currentTimeMillis());}
+    public CompletableFuture<byte[]> preview(HotHatUser user,String id) {
+        var game=authorized(user,id);
+        Preview entry=previews.get(id);
+        if(entry==null || entry.expires()<System.currentTimeMillis() || !"ready".equals(game.get("status")))
+            throw bad("HIGHLIGHT_PREVIEW_UNAVAILABLE",404);
+        return entry.file().thenApply(data->{
+            if(data==null)throw bad("HIGHLIGHT_PREVIEW_UNAVAILABLE",404);
+            return data;
+        }).orTimeout(6,TimeUnit.SECONDS);
+    }
     private final AtomicBoolean busy = new AtomicBoolean();
     private final Semaphore encoder = new Semaphore(1);
     private final Object lock = new Object();
@@ -178,7 +206,7 @@ public class GameHighlights {
             String key="highlights/"+id+"/parts/"+sid+(branded&&mp4?".branded.mp4":"");
             List<Map<String,Object>> ranked=db.queryForList(SCORED,id);
             if(ranked.size()>=16){
-                var candidate=Map.<String,Object>of("start_ms",start,"duration_ms",duration,"rank",base+hook*.12,"story",features);
+                var candidate=Map.<String,Object>of("start_ms",start,"duration_ms",duration,"rank",base+hook*.12,"score",base,"hook_score",hook,"story",features);
                 var pool=new ArrayList<>(ranked);pool.add(candidate);
                 if(!HighlightStory.retain(pool).contains(candidate))return;
             }
@@ -239,8 +267,16 @@ public class GameHighlights {
             finally{pool.shutdownNow();}
             HighlightEdit.Result edit=HighlightMontage.createEdited(dir,files);
             byte[] bytes=Files.readAllBytes(edit.video());String key="highlights/"+id+"/clip.mp4";
-            store.put(key,bytes,"video/mp4");
-            db.update("UPDATE hh_highlight_game SET status='ready',output_key=?,output_bytes=?,focus_track=?,failure=NULL WHERE id=?",key,bytes.length,edit.focusTrack(),id);
+            // Overlap the temporary preview with upload. Publishing the
+            // master and enabling all controls is independent of its success.
+            var previewJob=preparePreview(id,dir,edit.video());
+            try {
+                store.put(key,bytes,"video/mp4");
+                db.update("UPDATE hh_highlight_game SET status='ready',output_key=?,output_bytes=?,focus_track=?,failure=NULL WHERE id=?",key,bytes.length,edit.focusTrack(),id);
+            } finally {
+                // The worker must finish using the temporary input before cleanup.
+                previewJob.handle((data,error)->null).join();
+            }
             for(Map<String,Object> s:ranked)safeDelete(str(s.get("object_key")));
             db.update("DELETE FROM hh_highlight_segment WHERE game_id=?",id);
         } catch(Exception e) {
@@ -251,7 +287,7 @@ public class GameHighlights {
         } finally {clean(dir);encoder.release();}
     }
     private static void clean(Path dir){if(dir==null)return;try(var walk=Files.walk(dir)){for(Path p:walk.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}catch(Exception ignored){}}
-    @PreDestroy void shutdown(){worker.shutdownNow();}
+    @PreDestroy void shutdown(){worker.shutdownNow();screening.shutdownNow();previews.clear();}
     private Map<String,Object> dto(Map<String,Object> g,HotHatUser u,boolean urls) {
         String id=str(g.get("id"));
         Map<String,Object> d=new LinkedHashMap<>();
@@ -262,6 +298,7 @@ public class GameHighlights {
         d.put("saved",u!=null&&Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM hh_highlight_save WHERE game_id=? AND uid=?)",Boolean.class,id,u.uid())));
         if(urls&&"ready".equals(g.get("status"))) {
             String key=str(g.get("output_key"));
+            d.put("screening",previews.containsKey(id));
             d.put("video",store.presignGet(key,Duration.ofHours(1),"video/mp4","inline","private, max-age=300"));
             d.put("download",store.presignGet(key,Duration.ofHours(1),"video/mp4","attachment; filename=HOT-HAT-"+id+".mp4","private, max-age=300"));
         }
