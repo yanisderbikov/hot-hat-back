@@ -49,15 +49,15 @@ public class GameHighlights {
     }
     @Scheduled(fixedDelay=60000)
     void expirePreviews(){previews.values().removeIf(p->p.expires()<System.currentTimeMillis());}
-    public CompletableFuture<byte[]> preview(HotHatUser user,String id) {
+    private byte[] cached(String id){
+        Preview p=previews.get(id);
+        return p==null||p.expires()<System.currentTimeMillis()||p.file().isCompletedExceptionally()?null:p.file().getNow(null);
+    }
+    public byte[] preview(HotHatUser user,String id) {
         var game=authorized(user,id);
-        Preview entry=previews.get(id);
-        if(entry==null || entry.expires()<System.currentTimeMillis() || !"ready".equals(game.get("status")))
-            throw bad("HIGHLIGHT_PREVIEW_UNAVAILABLE",404);
-        return entry.file().thenApply(data->{
-            if(data==null)throw bad("HIGHLIGHT_PREVIEW_UNAVAILABLE",404);
-            return data;
-        }).orTimeout(6,TimeUnit.SECONDS);
+        byte[] data=cached(id);
+        if(data==null||!Set.of("processing","ready").contains(str(game.get("status"))))throw bad("HIGHLIGHT_PREVIEW_UNAVAILABLE",404);
+        return data;
     }
     private final AtomicBoolean busy = new AtomicBoolean();
     private final Semaphore encoder = new Semaphore(1);
@@ -266,11 +266,18 @@ public class GameHighlights {
             try{for(var job:pending){try{var source=job.get(12,java.util.concurrent.TimeUnit.SECONDS);if(source!=null)files.add(source);}catch(Exception e){job.cancel(true);}}}
             finally{pool.shutdownNow();}
             HighlightEdit.Result edit=HighlightMontage.createEdited(dir,files);
-            byte[] bytes=Files.readAllBytes(edit.video());String key="highlights/"+id+"/clip.mp4";
+            String base="highlights/"+id+"/";
             // Overlap the temporary preview with upload. Publishing the
             // master and enabling all controls is independent of its success.
             var previewJob=preparePreview(id,dir,edit.video());
             try {
+                Path movie=edit.video();String key=base+"clip.mp4";
+                try{
+                    movie=HighlightMontage.cover(dir,movie,((Number)row(id).get("game_number")).intValue(),false);
+                    store.put(base+"cover.jpg",Files.readAllBytes(dir.resolve("cover.jpg")),"image/jpeg");
+                    key=base+"feature.mp4";
+                }catch(Exception e){log.warn("Highlight cover unavailable for {}",id,e);}
+                byte[] bytes=Files.readAllBytes(movie);
                 store.put(key,bytes,"video/mp4");
                 db.update("UPDATE hh_highlight_game SET status='ready',output_key=?,output_bytes=?,focus_track=?,failure=NULL WHERE id=?",key,bytes.length,edit.focusTrack(),id);
             } finally {
@@ -281,7 +288,7 @@ public class GameHighlights {
             db.update("DELETE FROM hh_highlight_segment WHERE game_id=?",id);
         } catch(Exception e) {
             if(id!=null) {
-                log.warn("Highlight montage {} failed",id,e);
+                previews.remove(id);log.warn("Highlight montage {} failed",id,e);
                 db.update("UPDATE hh_highlight_game SET status=CASE WHEN attempts<2 THEN 'capture' ELSE 'failed' END,ready_after=now()+interval '15 seconds',failure='ENCODE_FAILED' WHERE id=?",id);
             }
         } finally {clean(dir);encoder.release();}
@@ -293,16 +300,32 @@ public class GameHighlights {
         Map<String,Object> d=new LinkedHashMap<>();
         for(String key:List.of("id","room_id","room_name","game_number","test_room","status","created_at","output_bytes","failure"))d.put(key,g.get(key));
         d.put("duration",30);
-        d.put("participants",db.queryForList("SELECT name,team_id,bot FROM hh_highlight_player WHERE game_id=? ORDER BY bot,name",id));
+        var players=db.queryForList("SELECT name,team_id,bot FROM hh_highlight_player WHERE game_id=? ORDER BY bot,name",id);
+        d.put("participants",players);
+        int number=((Number)g.get("game_number")).intValue();
+        if(urls){
+            d.put("screening",cached(id)!=null);
+            d.put("preparingScreening",previews.containsKey(id)&&cached(id)==null);
+        }
+        String cover=coverUrl(str(g.get("output_key")));
+        if(!cover.isEmpty())d.put("cover",cover);
         d.put("savedCount",db.queryForObject("SELECT count(*) FROM hh_highlight_save WHERE game_id=?",Long.class,id));
         d.put("saved",u!=null&&Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM hh_highlight_save WHERE game_id=? AND uid=?)",Boolean.class,id,u.uid())));
         if(urls&&"ready".equals(g.get("status"))) {
             String key=str(g.get("output_key"));
-            d.put("screening",previews.containsKey(id));
+
             d.put("video",store.presignGet(key,Duration.ofHours(1),"video/mp4","inline","private, max-age=300"));
-            d.put("download",store.presignGet(key,Duration.ofHours(1),"video/mp4","attachment; filename=HOT-HAT-"+id+".mp4","private, max-age=300"));
+            d.put("download",store.presignGet(key,Duration.ofHours(1),"video/mp4",HighlightTitle.disposition(number,players,false),"private, max-age=300"));
         }
         return d;
+    }
+    private String coverUrl(String key){
+        if(!key.endsWith("/feature.mp4"))return "";
+        return store.presignGet(key.replace("/feature.mp4","/cover.jpg"),Duration.ofHours(1),"image/jpeg","inline","private,max-age=3600");
+    }
+    public String portraitTitle(HotHatUser user,String id){
+        var g=authorized(user,id);
+        return HighlightTitle.disposition(((Number)g.get("game_number")).intValue(),db.queryForList("SELECT name,bot FROM hh_highlight_player WHERE game_id=? ORDER BY bot,name",id),true);
     }
     public Map<String,Object> info(HotHatUser u,String id){return dto(authorized(u,id),u,true);}
     public List<Map<String,Object>> library(HotHatUser u,boolean archive,int offset) {
@@ -329,14 +352,17 @@ public class GameHighlights {
         Map<String,Object> g=db.queryForList("SELECT * FROM hh_highlight_game WHERE share_token=? AND status='ready'",token).stream().findFirst().orElseThrow(()->bad("HIGHLIGHT_NOT_FOUND",404));
         // Public responses deliberately omit room, roster, user IDs and saved counts.
         String key=str(g.get("output_key"));
-        return Map.of("duration",30,"video",store.presignGet(key,Duration.ofHours(1),"video/mp4","inline","private,max-age=300"),"download",store.presignGet(key,Duration.ofHours(1),"video/mp4","attachment; filename=HOT-HAT.mp4","private,max-age=300"));
+        int number=((Number)g.get("game_number")).intValue();\n        return Map.of("duration",30,"game_number",number,"cover",coverUrl(key),"video",store.presignGet(key,Duration.ofHours(1),"video/mp4","inline","private,max-age=300"),"download",store.presignGet(key,Duration.ofHours(1),"video/mp4",HighlightTitle.disposition(number,List.of(),false),"private,max-age=300"));
     }
     public byte[] portrait(HotHatUser u,String id) throws Exception {
         Map<String,Object> g=authorized(u,id);
         if(!"ready".equals(g.get("status")))throw bad("HIGHLIGHT_NOT_READY",409);
         if(!encoder.tryAcquire())throw bad("HIGHLIGHT_ENCODER_BUSY",429);
         Path dir=null;
-        try {dir=Files.createTempDirectory("hh-portrait-");Path in=dir.resolve("input.mp4");Files.write(in,store.get(str(g.get("output_key"))));return Files.readAllBytes(HighlightMontage.vertical(dir,in,str(g.get("focus_track"))));}
+        try {dir=Files.createTempDirectory("hh-portrait-");Path in=dir.resolve("input.mp4");Files.write(in,store.get(str(g.get("output_key"))));Path movie=HighlightMontage.vertical(dir,in,str(g.get("focus_track")));
+            try{movie=HighlightMontage.cover(dir,movie,((Number)g.get("game_number")).intValue(),true);}
+            catch(Exception e){log.warn("Portrait cover unavailable for {}",id,e);}
+            return Files.readAllBytes(movie);}
         finally{clean(dir);encoder.release();}
     }
 }

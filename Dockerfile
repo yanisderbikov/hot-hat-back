@@ -12,7 +12,7 @@ FROM node:22-bookworm-slim AS youtube_node
 
 FROM eclipse-temurin:21-jre
 # The extractor and FFmpeg run on HOT-HAT's server; players install nothing.
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg python3 python3-venv \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core python3 python3-venv \
     && python3 -m venv /opt/yt-dlp \
     && /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp[default]==2026.12.12" \
     && rm -rf /var/lib/apt/lists/*

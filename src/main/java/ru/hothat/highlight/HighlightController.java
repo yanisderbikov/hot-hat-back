@@ -45,10 +45,10 @@ public class HighlightController {
     @GetMapping("/{id}") public Map<String,Object> info(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id){return highlights.info(user,id);}
     @Operation(summary="Временный предпросмотр клипа на награждении")
     @GetMapping("/{id}/screening")
-    public java.util.concurrent.CompletableFuture<ResponseEntity<byte[]>> preview(
+    public ResponseEntity<byte[]> preview(
             @AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id){
-        return highlights.preview(user,id).thenApply(bytes->ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .contentType(MediaType.parseMediaType("video/mp4")).body(bytes));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .contentType(MediaType.parseMediaType("video/mp4")).body(highlights.preview(user,id));
     }
     @Operation(summary="Моя библиотека клипов")
     @GetMapping("/mine") public List<Map<String,Object>> mine(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Смещение страницы в архиве") @RequestParam(defaultValue="0") int offset){return highlights.library(user,false,offset);}
@@ -63,6 +63,6 @@ public class HighlightController {
     @GetMapping("/share/{token}") public ResponseEntity<Map<String,Object>> shared(@Parameter(description="Непредсказуемый токен публичной ссылки") @PathVariable String token){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(highlights.publicClip(token));}
     @Operation(summary="Скачать вертикальный MP4")
     @GetMapping("/{id}/portrait") public ResponseEntity<byte[]> portrait(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id)throws Exception{
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.parseMediaType("video/mp4")).header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=HOT-HAT-vertical.mp4").body(highlights.portrait(user,id));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.parseMediaType("video/mp4")).header(HttpHeaders.CONTENT_DISPOSITION,highlights.portraitTitle(user,id)).body(highlights.portrait(user,id));
     }
 }

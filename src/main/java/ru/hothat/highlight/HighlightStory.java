@@ -150,6 +150,10 @@ final class HighlightStory {
             if(total>32600)continue;
             int delta=Math.abs(total-30000);
             double value=-delta*.007-Math.max(0,delta-1000)*.095+scenes.get(opener).opening()*.38;
+            // Reserve one sustained exchange in the second act. A pair
+            // counts only if the end of the first actually touches the next
+            // source on the same game clock. Never lengthen a silent shot.
+            int cursor=0,holds=0;
             Scene previous=null;int kinds=0;long teams=0,subjects=0;
             int rest=set^(1<<opener);
             for(int i=opener;i>=0;){
@@ -171,6 +175,17 @@ final class HighlightStory {
                     if(Math.abs(s.time-previous.time)<8500)value-=6;
                     if(((s.kind^previous.kind)&2)!=0)value+=5;
                 }
+                boolean linked=previous!=null && previous!=scenes.get(opener) && !previous.broken &&
+                    previous.ms<5500 && s.ms<5500 && previous.ms+s.ms<=8900 &&
+                    previous.ms+s.ms>=5700 && near(previous.cuts.get(previous.cuts.size()-1).row,s.cuts.get(0).row)
+                    && previous.quality>=24 && previous.cuts.get(previous.cuts.size()-1).until==length(previous.cuts.get(previous.cuts.size()-1).row)
+                    && s.cuts.get(0).from==0;
+                if(cursor>=9000 && !s.broken && s.quality>=28 && (s.kind!=0||s.audible>=15)
+                        && (linked || s.ms>=5500 && s.ms<=8900)){
+                    if(++holds==1)value+=linked?72:54;
+                    else value-=17;
+                }
+                cursor+=s.ms;
                 previous=s;kinds|=s.kind;teams|=team;subjects|=who;
                 i=rest==0?-1:Integer.numberOfTrailingZeros(rest);rest&=rest-1;
             }

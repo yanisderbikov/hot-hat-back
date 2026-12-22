@@ -14,7 +14,7 @@ final class HighlightMontage {
     static void run(Path dir,String... args)throws Exception {
         List<String> command=new ArrayList<>(List.of("ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-filter_threads","1","-filter_complex_threads","1"));
         command.addAll(List.of(args));
-        Path log=dir.resolve("ffmpeg.log");
+        Path log=dir.resolve("ffmpeg-"+Thread.currentThread().getId()+".log");
         Process p=new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         if(!p.waitFor(120,TimeUnit.SECONDS)){p.destroyForcibly();throw new IOException("FFmpeg timeout");}
         if(p.exitValue()!=0){String details=Files.readString(log);throw new IOException("FFmpeg failed: "+details.substring(0,Math.min(details.length(),1500)));}
@@ -24,12 +24,32 @@ final class HighlightMontage {
     // and sharing never goes through this resize.
     static byte[] screening(Path dir,Path master) throws Exception {
         Path preview=dir.resolve("screening.mp4");
-        run(dir,"-threads","1","-i",master.toString(),"-vf","scale=768:432:flags=fast_bilinear,setsar=1,fps=30",
+        if(!Files.isRegularFile(preview))run(dir,"-threads","1","-i",master.toString(),"-vf","scale=768:432:flags=fast_bilinear,setsar=1,fps=30",
                 "-c:v","libx264","-pix_fmt","yuv420p","-preset","ultrafast","-threads","1",
                 "-b:v","850k","-maxrate","1050k","-bufsize","1450k","-g","60","-c:a","copy",
                 "-movflags","+faststart",preview.toString());
         if(Files.size(preview)>5_000_000)throw new IOException("Preview exceeds cache budget");
         return Files.readAllBytes(preview);
+    }
+
+    // Cover art is an attached picture, never a freeze frame in the timeline.
+    // No display names or room metadata are burned into a shareable file.
+    static Path cover(Path dir,Path master,int game,boolean portrait)throws Exception {
+        Path jpg=dir.resolve("cover.jpg"),out=dir.resolve("illustrated.mp4");
+        String base=portrait?"scale=540:960":"scale=960:540";
+        String label=portrait?"ИГРА "+game:"ЛУЧШИЕ МОМЕНТЫ    /    ИГРА "+game;
+        String art="[0:v:0]"+base+",eq=contrast=1.08:saturation=1.18,vignette=PI/4,"+
+          "drawbox=x=0:y=ih-121:w=iw:h=121:color=0x151325@0.9:t=fill,"+
+          "drawbox=x=0:y=ih-121:w=iw:h=5:color=0xffbb27:t=fill,"+
+          "drawbox=x=0:y=ih-115:w=16:h=115:color=0xee432c:t=fill,"+
+          "drawtext=fontfile="+FONT+":text=HOT-HAT:fontsize=46:fontcolor=0xffc83b:x=147:y=h-102,"+
+          "drawtext=fontfile="+FONT+":text="+label+":fontsize=28:fontcolor=0xfff4d6:x=149:y=h-49[base];"+
+          "[1:v:0]scale=104:-1[logo];[base][logo]overlay=29:H-h-11[v]";
+        run(dir,"-threads","1","-ss","0.92","-i",master.toString(),"-i",logo(dir).toString(),"-filter_complex",art,
+            "-map","[v]","-frames:v","1","-threads","1","-q:v","3",jpg.toString());
+        run(dir,"-i",master.toString(),"-i",jpg.toString(),"-map","0:v:0","-map","0:a:0","-map","1:v:0",
+            "-c","copy","-disposition:v:1","attached_pic","-metadata","title=HOT-HAT — Игра "+game,"-movflags","+faststart",out.toString());
+        return out;
     }
 
     static boolean hasAudio(Path source)throws Exception {
@@ -170,13 +190,28 @@ final class HighlightMontage {
         if(alreadyBranded)graph.append("[scene]fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30[v]");
         else graph.append("[").append(shots.size()).append(":v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto,fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30[v]");
         Path output=dir.resolve("clip.mp4");
-        args.addAll(List.of("-filter_complex",graph.toString(),"-map","[v]","-map","[sound]","-t","30"));
+        // Decode the selected sources only once for both outputs.
+        String masterGraph=graph.toString();
+        int graphIndex=args.size()+1;
+        args.addAll(List.of("-filter_complex",masterGraph+";[v]split[master][small];[small]scale=768:432:flags=fast_bilinear,setsar=1[screen];[sound]asplit[mainaudio][quiet]",
+                "-map","[master]","-map","[mainaudio]","-t","30"));
         // One encode instead of six encodes plus a second full-length encode.
         var options=new ArrayList<>(videoOptions("21","5500k","11000k"));
         if(shots.get(0).source().takeMs()>0)Collections.replaceAll(options,"superfast","ultrafast");
         args.addAll(options);
         args.addAll(List.of("-c:a","aac","-b:a","128k","-movflags","+faststart",output.toString()));
-        run(dir,args.toArray(String[]::new));return output;
+        int primary=args.size();
+        Path preview=dir.resolve("screening.mp4");
+        args.addAll(List.of("-map","[screen]","-map","[quiet]","-t","30","-c:v","libx264","-pix_fmt","yuv420p",
+            "-preset","ultrafast","-threads","1","-b:v","850k","-maxrate","1050k","-bufsize","1450k","-g","45","-c:a","aac","-b:a","112k","-movflags","+faststart",preview.toString()));
+        try{run(dir,args.toArray(String[]::new));}
+        catch(IOException failed){
+            Files.deleteIfExists(preview);
+            args.subList(primary,args.size()).clear();
+            args.set(graphIndex,masterGraph);args.set(graphIndex+2,"[v]");args.set(graphIndex+4,"[sound]");
+            run(dir,args.toArray(String[]::new));
+        }
+        return output;
     }
     private static Path assembleFallback(Path dir,List<Path> inputs)throws Exception {
         List<Path> parts=new ArrayList<>();
@@ -219,7 +254,7 @@ final class HighlightMontage {
         // visible below the reaction, including the word, timer, camp and
         // diversions. The top image follows the recorded safe camera geometry.
         // Allow room at the edges and bottom for a social app's own controls.
-        String graph="[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,split=3[bg][wide][detail];"
+        String graph="[0:v:0]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,split=3[bg][wide][detail];"
                 +"[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=18:3,scale=1080:1920,eq=brightness=-0.30:saturation=0.68[b];"
                 +"[wide]scale=1024:576:flags=lanczos[w];[detail]"+crop+",scale=1024:768:flags=lanczos[d];"
                 +"[b]drawbox=x=24:y=134:w=1032:h=776:color=0xefd39c:t=4,drawbox=x=24:y=958:w=1032:h=584:color=0xefd39c:t=4[frame];"

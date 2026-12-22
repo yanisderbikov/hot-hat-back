@@ -57,4 +57,13 @@ class HighlightStoryTest {
         assertEquals("0:0:0:0:1100",HighlightStory.clean("12:1:1:0:bad",500,"1100"));
         assertEquals("",HighlightStory.clean("5:1:1:0:1",6600,""));
     }
+    @Test void longExchangeAfterHookAndFastCuts(){
+        List<Map<String,Object>> scenes=new ArrayList<>();
+        for(int i=0;i<10;i++)scenes.add(piece(i*9000,4<<(i%4),1+i%3,i==0?99:49,false,"0".repeat(60)));
+        var longBeat=piece(52500,3,4,53,false,"1".repeat(110)+"0".repeat(10));
+        scenes.add(longBeat);
+        var edit=HighlightStory.edit(scenes,List.of());
+        assertEquals(scenes.get(0),edit.get(0).row());
+        assertTrue(edit.stream().skip(3).anyMatch(c->c.row()==longBeat));
+    }
 }
