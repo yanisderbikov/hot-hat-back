@@ -32,7 +32,7 @@ public class SkipWordUseCase {
     public SkippedWordResponseDTO run(HotHatUser user, String roomId, String wordId, SkipWordRequestDTO request) {
         MatchSession session = matchStore.open(roomId);
         String teamId = session.state().getCurrentTeamId();
-        WordResolved resolved = engine.skip(session.state(), request.turnId(), wordId);
+        WordResolved resolved = engine.skip(session.state(), request.turnId(), wordId, request.expectedWord());
         session.commit();
         wordMemory.record(roomId,session.state().getGameNumber(),teamId,
                 request.turnId(),wordId,resolved.word(),"skipped",
@@ -43,6 +43,6 @@ public class SkipWordUseCase {
                 MatchEngine.previewNextWord(session.state(), true),
                 MatchEngine.previewNextWord(session.state(), false),
                 java.util.List.copyOf(session.state().getBag()),
-                session.state().getNextWordRoll());
+                session.state().getNextWordRoll(), session.state().getLastActionAtMs());
     }
 }

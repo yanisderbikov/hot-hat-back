@@ -18,5 +18,7 @@ public record SkipWordRequestDTO(
         @Schema(description = "Ход, в котором нажали кнопку", example = "turn_3f9a1c04b77e2d15")
         @NotBlank(message = "Не указан ход.")
         @Pattern(regexp = "^turn_[a-f0-9]{16}$", message = "Некорректный ход.")
-        String turnId) {
+        String turnId,
+        @Schema(hidden = true) String expectedWord) {
+    public SkipWordRequestDTO(String turnId){this(turnId,null);}
 }

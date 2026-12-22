@@ -40,5 +40,9 @@ public record SkippedWordResponseDTO(
         /** Reserved roll for the next draw; together with privateDrawBag
          * supports zero-roundtrip consecutive word taps. */
         @Schema(hidden = true)
-        Integer privateNextWordRoll) {
+        Integer privateNextWordRoll,
+        @Schema(hidden = true) long lastActionAtMs) {
+    public SkippedWordResponseDTO(WordActionOutcome outcome,String word,String nextWord,int turnScore,int wordsLeft,boolean turnClosed,long appealEndsAtMs,String nextOnGuess,String nextOnSkip,java.util.List<String> privateDrawBag,Integer privateNextWordRoll){
+        this(outcome,word,nextWord,turnScore,wordsLeft,turnClosed,appealEndsAtMs,nextOnGuess,nextOnSkip,privateDrawBag,privateNextWordRoll,0);
+    }
 }

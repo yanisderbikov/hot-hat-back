@@ -129,6 +129,19 @@ class MatchEngineTurnTest {
         }
 
         @Test
+        void staleExpectedWordCannotCountOrSkipAnotherWord() {
+            MatchState state = Matches.started(engine, "небо", "море", "лес");
+            TurnStarted started = engine.beginTurn(state, ANN);
+            WordResolved first = engine.guess(state, started.turnId(), "one", "небо");
+            assertThat(first.outcome()).isEqualTo(WordResolved.Outcome.COUNTED);
+            assertThat(engine.guess(state, started.turnId(), "one", "небо").outcome()).isEqualTo(WordResolved.Outcome.REPEATED);
+            ApiException stale=catchThrowableOfType(()->engine.guess(state,started.turnId(),"two","небо"),ApiException.class);
+            assertThat(stale.getCode()).isEqualTo("WORD_STALE");
+            assertThat(state.getWordsLeft()).isEqualTo(2);
+            assertThat(state.getCurrentTurnScore()).isEqualTo(1);
+        }
+
+        @Test
         @DisplayName("Подготовленное слово при угадано совпадает с результатом серверного решения")
         void prefetchedGuessIsExact() {
             MatchState state = Matches.started(engine, "небо", "море", "лес");
@@ -411,3 +424,4 @@ class MatchEngineTurnTest {
         }
     }
 }
+

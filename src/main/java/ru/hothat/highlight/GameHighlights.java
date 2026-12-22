@@ -109,17 +109,24 @@ public class GameHighlights {
         Optional<Room> r=rooms.getById(str(g.get("room_id")));
         boolean ended=r.isEmpty()||!LIVE.contains(r.get().getPhase())|| !Objects.equals(r.get().getGameNumber(),((Number)g.get("game_number")).intValue());
         if(ended || leaving && Boolean.TRUE.equals(g.get("test_room")) && u.owner()) {
-            db.update("UPDATE hh_highlight_game SET ready_after=COALESCE(ready_after,now()+interval '5 seconds') WHERE id=? AND status='capture'",id);
+            db.update("UPDATE hh_highlight_game SET ready_after=COALESCE(ready_after,now()+interval '12 seconds') WHERE id=? AND status='capture'",id);
+            // The elected recorder calls finish only after flushing its segments.
+            // Other clients cannot prematurely close the upload window.
+            if(u.uid().equals(g.get("recorder_uid"))) {
+                db.update("UPDATE hh_highlight_game SET ready_after=now() WHERE id=? AND status='capture'",id);
+                tick();
+            }
         } else if(leaving) {
             db.update("UPDATE hh_highlight_game SET lease_until=now() WHERE id=? AND recorder_uid=?",id,u.uid());
         }
     }
     private static final String SCORED = """
-        SELECT s.*, (s.score + 35 * (SELECT count(DISTINCT m.uid) FROM hh_highlight_mark m
-        WHERE m.game_id=s.game_id AND m.at_ms BETWEEN s.start_ms-2000 AND s.start_ms+s.duration_ms+6000)) AS rank
+        SELECT s.*, (s.score + 110 * (SELECT count(DISTINCT m.uid) FROM hh_highlight_mark m
+        WHERE m.game_id=s.game_id AND m.at_ms BETWEEN s.start_ms-5000 AND s.start_ms+s.duration_ms+8000)) AS rank
         FROM hh_highlight_segment s WHERE s.game_id=? ORDER BY rank DESC, s.start_ms DESC
         """;
-    public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes) {
+    public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes) {segment(u,id,sid,start,duration,score,bytes,false);}
+    public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes,boolean branded) {
         registered(u);
         if(!sid.matches("[0-9a-fA-F-]{36}")||duration<500||duration>7000||!Double.isFinite(score)||bytes.length<100||bytes.length>4_000_000)
             throw bad("HIGHLIGHT_INVALID_SEGMENT",400);
@@ -136,10 +143,10 @@ public class GameHighlights {
             // Reject low-ranked candidates before putting bytes into S3. Keep a little
             // chronological spread; client also buffers recent pieces for late votes.
             double base=Math.max(0,Math.min(score,100));
-            Long marks=db.queryForObject("SELECT count(DISTINCT uid) FROM hh_highlight_mark WHERE game_id=? AND at_ms BETWEEN ? AND ?",Long.class,id,start-2000,start+duration+6000);
+            Long marks=db.queryForObject("SELECT count(DISTINCT uid) FROM hh_highlight_mark WHERE game_id=? AND at_ms BETWEEN ? AND ?",Long.class,id,start-HighlightSelection.AFTER,start+duration+HighlightSelection.BEFORE);
             List<Map<String,Object>> ranked=db.queryForList(SCORED,id);
-            if(ranked.size()>=12 && base+35*(marks==null?0:marks)<((Number)ranked.get(11).get("rank")).doubleValue()) return;
-            String key="highlights/"+id+"/parts/"+sid;
+            if(ranked.size()>=12 && base+110*(marks==null?0:marks)<((Number)ranked.get(11).get("rank")).doubleValue()) return;
+            String key="highlights/"+id+"/parts/"+sid+(branded&&mp4?".branded.mp4":"");
             store.put(key,bytes,webm?"video/webm":"video/mp4");
             try {db.update("INSERT INTO hh_highlight_segment(game_id,segment_id,start_ms,duration_ms,score,object_key) VALUES(?,?,?,?,?,?)",id,sid,start,duration,base,key);}
             catch(RuntimeException e){safeDelete(key);throw e;}
@@ -150,7 +157,7 @@ public class GameHighlights {
         }
     }
     private void safeDelete(String key){try{store.delete(key);}catch(Exception e){log.warn("Highlight temporary object cleanup failed: {}",key);}}
-    @Scheduled(fixedDelay=8000)
+    @Scheduled(fixedDelay=2000)
     public void tick() {
         if(!store.configured()||!busy.compareAndSet(false,true))return;
         worker.submit(()->{try{processOne();}catch(Exception e){log.warn("Highlight worker",e);}finally{busy.set(false);}});
@@ -163,7 +170,7 @@ public class GameHighlights {
                 for(Map<String,Object> stale:db.queryForList("SELECT s.game_id,s.segment_id,s.object_key FROM hh_highlight_segment s JOIN hh_highlight_game g ON g.id=s.game_id WHERE g.status IN ('failed','ready') LIMIT 20")) { safeDelete(str(stale.get("object_key"))); db.update("DELETE FROM hh_highlight_segment WHERE game_id=? AND segment_id=?",stale.get("game_id"),stale.get("segment_id")); }
                 List<String> candidates=db.queryForList("""
                     SELECT id FROM hh_highlight_game WHERE
-                    (status='capture' AND (ready_after<now() OR last_seen<now()-interval '75 seconds'))
+                    (status='capture' AND (ready_after<=now() OR last_seen<now()-interval '75 seconds'))
                     OR (status='processing' AND last_seen<now()-interval '15 minutes')
                     ORDER BY created_at LIMIT 1
                     """,String.class);
@@ -174,17 +181,12 @@ public class GameHighlights {
             }
             List<Map<String,Object>> ranked=db.queryForList(SCORED,id);
             if(ranked.isEmpty()){db.update("UPDATE hh_highlight_game SET status='failed',failure='NO_FOOTAGE' WHERE id=?",id);return;}
-            List<Map<String,Object>> chosen=new ArrayList<>();
-            for(Map<String,Object> s:ranked) {
-                long start=num(s.get("start_ms"));
-                if(chosen.stream().noneMatch(p->Math.abs(num(p.get("start_ms"))-start)<4000)) chosen.add(s);
-                if(chosen.size()==HighlightMontage.MAX_SEGMENTS)break;
-            }
-            chosen.sort(Comparator.comparingLong(s->num(s.get("start_ms"))));
+            List<Map<String,Object>> marks=db.queryForList("SELECT uid,at_ms FROM hh_highlight_mark WHERE game_id=? ORDER BY at_ms",id);
+            List<Map<String,Object>> chosen=HighlightSelection.choose(ranked,marks,HighlightMontage.MAX_SEGMENTS);
             dir=Files.createTempDirectory("hh-highlight-");
             List<Path> files=new ArrayList<>();
             for(Map<String,Object> s:chosen) {
-                Path path=dir.resolve("source-"+files.size()+".webm");
+                Path path=dir.resolve("source-"+files.size()+(str(s.get("object_key")).endsWith(".branded.mp4")?".branded.mp4":".webm"));
                 try{Files.write(path,store.get(str(s.get("object_key"))));files.add(path);}catch(Exception e){log.warn("Unavailable highlight source");}
             }
             Path output=HighlightMontage.create(dir,files);

@@ -37,9 +37,9 @@ public class HighlightController {
     public ResponseEntity<Void> finish(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id,@RequestBody Finish body){highlights.finish(user,id,body.leaving());return ResponseEntity.noContent().build();}
     @Operation(summary="Принять короткий фрагмент")
     @PostMapping(value="/{id}/segments",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ResponseEntity<Void> segment(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id,@Parameter(description="UUID фрагмента") @RequestParam String sid,@Parameter(description="Начало фрагмента, Unix timestamp мс") @RequestParam long start,@Parameter(description="Длительность фрагмента, мс") @RequestParam int duration,@Parameter(description="Оценка событий и реакции") @RequestParam double score,@Parameter(description="Самостоятельно воспроизводимый WebM или MP4") @RequestParam MultipartFile file) throws Exception {
+    public ResponseEntity<Void> segment(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id,@Parameter(description="UUID фрагмента") @RequestParam String sid,@Parameter(description="Начало фрагмента, Unix timestamp мс") @RequestParam long start,@Parameter(description="Длительность фрагмента, мс") @RequestParam int duration,@Parameter(description="Оценка событий и реакции") @RequestParam double score,@Parameter(description="Самостоятельно воспроизводимый WebM или MP4") @RequestParam MultipartFile file,@RequestParam(defaultValue="false") boolean branded) throws Exception {
         if(file.getSize()>4_000_000)throw ApiException.of("HIGHLIGHT_INVALID_SEGMENT",400);
-        highlights.segment(user,id,sid,start,duration,score,file.getBytes());return ResponseEntity.noContent().build();
+        highlights.segment(user,id,sid,start,duration,score,file.getBytes(),branded);return ResponseEntity.noContent().build();
     }
     @Operation(summary="Получить клип и статус")
     @GetMapping("/{id}") public Map<String,Object> info(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id){return highlights.info(user,id);}

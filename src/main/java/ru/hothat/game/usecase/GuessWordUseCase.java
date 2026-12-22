@@ -37,7 +37,7 @@ public class GuessWordUseCase {
     public GuessedWordResponseDTO run(HotHatUser user, String roomId, String wordId, GuessWordRequestDTO request) {
         MatchSession session = matchStore.open(roomId);
         String teamId = session.state().getCurrentTeamId();
-        WordResolved resolved = engine.guess(session.state(), request.turnId(), wordId);
+        WordResolved resolved = engine.guess(session.state(), request.turnId(), wordId, request.expectedWord());
         session.addTeamScore(teamId, resolved.teamScoreDelta());
         session.commit();
         wordMemory.record(roomId,session.state().getGameNumber(),teamId,
@@ -49,6 +49,7 @@ public class GuessWordUseCase {
                 MatchEngine.previewNextWord(session.state(), true),
                 MatchEngine.previewNextWord(session.state(), false),
                 java.util.List.copyOf(session.state().getBag()),
-                session.state().getNextWordRoll());
+                session.state().getNextWordRoll(), session.state().getLastActionAtMs());
     }
 }
+

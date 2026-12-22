@@ -12,8 +12,7 @@ import jakarta.validation.constraints.Pattern;
  * сверки очко ушло бы не туда. Несовпадение — 409 {@code TURN_STALE}: перечитать
  * состояние и не повторять.
  *
- * <p>Само слово в запросе не называется. Оно на сервере, и присланное клиентом
- * означало бы, что засчитать можно любое.
+ * <p>expectedWord — только проверка отображённого слова. Засчитывается исключительно серверное слово.
  */
 @Schema(description = "Запрос на засчитывание слова")
 public record GuessWordRequestDTO(
@@ -21,5 +20,7 @@ public record GuessWordRequestDTO(
         @Schema(description = "Ход, в котором нажали кнопку", example = "turn_3f9a1c04b77e2d15")
         @NotBlank(message = "Не указан ход.")
         @Pattern(regexp = "^turn_[a-f0-9]{16}$", message = "Некорректный ход.")
-        String turnId) {
+        String turnId,
+        @Schema(hidden = true) String expectedWord) {
+    public GuessWordRequestDTO(String turnId){this(turnId,null);}
 }

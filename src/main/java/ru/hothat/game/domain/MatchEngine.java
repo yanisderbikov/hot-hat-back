@@ -136,15 +136,22 @@ public final class MatchEngine {
 
     /** Слово угадано: очко команде, следующее слово из шляпы. */
     public WordResolved guess(MatchState state, String turnId, String wordId) {
-        return resolve(state, turnId, wordId, true);
+        return guess(state,turnId,wordId,null);
     }
 
     /** Слово пропущено: возвращается в шляпу, очков не приносит. */
     public WordResolved skip(MatchState state, String turnId, String wordId) {
-        return resolve(state, turnId, wordId, false);
+        return skip(state,turnId,wordId,null);
     }
 
-    private WordResolved resolve(MatchState state, String turnId, String wordId, boolean counted) {
+    public WordResolved guess(MatchState state,String turnId,String wordId,String expectedWord){
+        return resolve(state,turnId,wordId,true,expectedWord);
+    }
+    public WordResolved skip(MatchState state,String turnId,String wordId,String expectedWord){
+        return resolve(state,turnId,wordId,false,expectedWord);
+    }
+
+    private WordResolved resolve(MatchState state, String turnId, String wordId, boolean counted, String expectedWord) {
         requireNotPaused(state);
         GuessedWord already = findWord(state, wordId);
         if (already != null) {
@@ -169,6 +176,9 @@ public final class MatchEngine {
                     closing.preliminaryScore(), state.getWordsLeft(), 0, true, closing.appealEndsAt());
         }
 
+        // A delayed speculative client must never score a different word.
+        // Retries with the same action ID were handled above and remain idempotent.
+        if(expectedWord!=null&&!expectedWord.equals(word))throw ApiException.of("WORD_STALE",409);
         boolean lastWord = TurnRules.inLastWordGrace(state, moment);
         int teamScoreDelta = 0;
         List<GuessedWord> words = new ArrayList<>(state.getGuessedWords());
@@ -628,3 +638,4 @@ public final class MatchEngine {
         state.setPausedAppealRemainingMs(0);
     }
 }
+
