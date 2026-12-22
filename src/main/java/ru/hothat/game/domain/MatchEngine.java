@@ -196,7 +196,7 @@ public final class MatchEngine {
         }
         state.setGuessedWords(words);
         state.setLastActionWord(word);
-        state.setLastActionAtMs(moment);
+        state.setLastActionAtMs(Math.max(moment, state.getLastActionAtMs() + 1));
 
         String nextWord = null;
         if (!lastWord && !state.bagEmpty()) {

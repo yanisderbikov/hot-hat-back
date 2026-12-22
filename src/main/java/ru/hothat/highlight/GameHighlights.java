@@ -122,13 +122,15 @@ public class GameHighlights {
         }
     }
     private static final String SCORED = """
-        SELECT s.*, (s.score + 110 * (SELECT count(DISTINCT m.uid) FROM hh_highlight_mark m
-        WHERE m.game_id=s.game_id AND m.at_ms BETWEEN s.start_ms-5000 AND s.start_ms+s.duration_ms+8000)) AS rank
+        SELECT s.*, (s.score + s.hook_score * 0.12 + COALESCE((SELECT
+            CASE WHEN count(DISTINCT m.uid)=0 THEN 0 ELSE 4 END FROM hh_highlight_mark m
+        WHERE m.game_id=s.game_id AND m.at_ms BETWEEN s.start_ms+s.peak_ms-3500 AND s.start_ms+s.peak_ms+12000),0)) AS rank
         FROM hh_highlight_segment s WHERE s.game_id=? ORDER BY rank DESC, s.start_ms DESC
         """;
     public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes) {segment(u,id,sid,start,duration,score,bytes,false);}
     public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes,boolean branded){segment(u,id,sid,start,duration,score,bytes,branded,0,"");}
-    public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes,boolean branded,double hookScore,String focusTrack) {
+    public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes,boolean branded,double hookScore,String focusTrack) {segment(u,id,sid,start,duration,score,bytes,branded,hookScore,focusTrack,0);}
+    public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes,boolean branded,double hookScore,String focusTrack,int peakMs) {
         registered(u);
         if(!sid.matches("[0-9a-fA-F-]{36}")||duration<500||duration>7000||!Double.isFinite(score)||bytes.length<100||bytes.length>4_000_000)
             throw bad("HIGHLIGHT_INVALID_SEGMENT",400);
@@ -147,12 +149,13 @@ public class GameHighlights {
             double base=Math.max(0,Math.min(score,100));
             double hook=Double.isFinite(hookScore)?Math.max(0,Math.min(100,hookScore)):0;
             String focus=HighlightEdit.sanitize(focusTrack,duration);
-            Long marks=db.queryForObject("SELECT count(DISTINCT uid) FROM hh_highlight_mark WHERE game_id=? AND at_ms BETWEEN ? AND ?",Long.class,id,start-HighlightSelection.AFTER,start+duration+HighlightSelection.BEFORE);
+            int peak=Math.max(0,Math.min(duration,peakMs));
+            Long marks=db.queryForObject("SELECT count(DISTINCT uid) FROM hh_highlight_mark WHERE game_id=? AND at_ms BETWEEN ? AND ?",Long.class,id,start+peak-HighlightSelection.AFTER,start+peak+HighlightSelection.BEFORE);
             List<Map<String,Object>> ranked=db.queryForList(SCORED,id);
-            if(ranked.size()>=12 && base+110*(marks==null?0:marks)<((Number)ranked.get(11).get("rank")).doubleValue()) return;
+            if(ranked.size()>=12 && base+hook*.12+(marks!=null&&marks>0?4:0)<((Number)ranked.get(11).get("rank")).doubleValue()) return;
             String key="highlights/"+id+"/parts/"+sid+(branded&&mp4?".branded.mp4":"");
             store.put(key,bytes,webm?"video/webm":"video/mp4");
-            try {db.update("INSERT INTO hh_highlight_segment(game_id,segment_id,start_ms,duration_ms,score,object_key,hook_score,focus_track) VALUES(?,?,?,?,?,?,?,?)",id,sid,start,duration,base,key,hook,focus);}
+            try {db.update("INSERT INTO hh_highlight_segment(game_id,segment_id,start_ms,duration_ms,score,object_key,hook_score,focus_track,peak_ms) VALUES(?,?,?,?,?,?,?,?,?)",id,sid,start,duration,base,key,hook,focus,peak);}
             catch(RuntimeException e){safeDelete(key);throw e;}
             ranked=db.queryForList(SCORED,id);
             for(Map<String,Object> excess:ranked.stream().skip(12).toList()) {
@@ -191,7 +194,7 @@ public class GameHighlights {
             List<HighlightEdit.Source> files=new ArrayList<>();
             for(Map<String,Object> s:chosen) {
                 Path path=dir.resolve("source-"+files.size()+(str(s.get("object_key")).endsWith(".branded.mp4")?".branded.mp4":".webm"));
-                try{Files.write(path,store.get(str(s.get("object_key"))));files.add(new HighlightEdit.Source(path,str(s.get("focus_track")),decimal(s.get("hook_score")),decimal(s.get("score"))));}catch(Exception e){log.warn("Unavailable highlight source");}
+                try{Files.write(path,store.get(str(s.get("object_key"))));files.add(new HighlightEdit.Source(path,str(s.get("focus_track")),decimal(s.get("hook_score")),decimal(s.get("score")),(int)HighlightSelection.n(s,"peak_ms")));}catch(Exception e){log.warn("Unavailable highlight source");}
             }
             HighlightEdit.Result edit=HighlightMontage.createEdited(dir,files);
             byte[] bytes=Files.readAllBytes(edit.video());String key="highlights/"+id+"/clip.mp4";

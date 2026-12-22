@@ -6,7 +6,9 @@ import java.util.*;
 /** Small, validated metadata for the actual capture. No participant IDs or media here. */
 final class HighlightEdit {
     record Point(int ms,int x,int y){}
-    record Source(Path path,String track,double hook,double score){}
+    record Source(Path path,String track,double hook,double score,int peakMs){
+        Source(Path path,String track,double hook,double score){this(path,track,hook,score,0);}
+    }
     record Shot(Source source,int ms,boolean replay){}
     record Result(Path video,String focusTrack){}
     static final int TOTAL=30000,SEGMENT=5000,TEASER=1500;
@@ -32,15 +34,20 @@ final class HighlightEdit {
     }
     static List<Shot> plan(List<Source> sources){
         if(sources.isEmpty())return List.of();
-        List<Source> originals=sources.stream().limit(6).toList();
+        List<Source> originals=new ArrayList<>(sources.stream().limit(6).toList());
         Source first=originals.get(0);
-        // Choose an energetic opening (early capture activity rather than
-        // votes spread across lead-in frames). Preserve the complete episode
-        // afterwards: the teaser is a 1.5s cold open, not a chronological cut.
-        Source hook=originals.stream().max(Comparator.comparingDouble(s->s.hook*1.6+s.score*.55)).orElse(first);
+        // Content over bookmarks: strongest measured activity is the opener.
+        Source hook=originals.stream().max(Comparator.comparingDouble(s->s.score+ s.hook*.22)).orElse(first);
         List<Shot> result=new ArrayList<>();int remaining=TOTAL;
-        if(originals.size()>1&&hook!=first&&(hook.hook>first.hook+5||hook.score>first.score+12)){
-            result.add(new Shot(hook,TEASER,false));remaining-=TEASER;
+        if(hook!=first){
+            // Use a short preview only if its lead-in actually matters. Its
+            // length follows the observed peak, never a fixed mark window.
+            int preview=Math.max(1500,Math.min(5000,hook.peakMs+850));
+            if(first.score>=hook.score*.42&&preview<3700&&hook.score>first.score+8){
+                result.add(new Shot(hook,preview,false));remaining-=preview;
+            }else{
+                originals.remove(hook);originals.add(0,hook);
+            }
         }
         int index=0;
         while(remaining>0){

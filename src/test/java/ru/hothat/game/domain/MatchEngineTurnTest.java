@@ -22,6 +22,24 @@ class MatchEngineTurnTest {
     private final TestClock clock = TestClock.start();
     private final MatchEngine engine = new MatchEngine(clock, new PredictableRandom());
 
+    @Test void rapidBurstClosesEmptyHatAndDuplicateIdsDoNotScoreTwice() {
+        String[] words=java.util.stream.IntStream.range(0,80).mapToObj(i->"word"+i).toArray(String[]::new);
+        MatchState state=Matches.started(engine,words);
+        engine.beginTurn(state,ANN);
+        String turn=state.getTurnId();
+        for(int i=0;i<80;i++){
+            String word=state.getCurrentWord();
+            var result=engine.guess(state,turn,"burst-"+i,word);
+            assertThat(result.wordsLeft()).isEqualTo(79-i);
+            assertThat(result.turnScore()).isEqualTo(i+1);
+        }
+        assertThat(state.getPhase()).isEqualTo(MatchPhase.APPEAL);
+        assertThat(state.getLastTurn().guessedWords()).hasSize(80);
+        var duplicate=engine.guess(state,turn,"burst-79",null);
+        assertThat(duplicate.outcome()).isEqualTo(WordResolved.Outcome.REPEATED);
+        assertThat(state.getCurrentTurnScore()).isEqualTo(80);
+    }
+
     @Nested
     @DisplayName("Начало партии")
     class Start {
