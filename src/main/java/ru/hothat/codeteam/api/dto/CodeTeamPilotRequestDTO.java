@@ -12,7 +12,7 @@ import java.util.List;
 /** Ручной пилот: вводятся только согласованные тестовые события двух игроков. */
 @Schema(description = "Запрос на анализ подтверждённых событий реальной команды из двух игроков")
 public record CodeTeamPilotRequestDTO(
-        @Schema(description = "Класс команды: пара, друзья или корпоративная") @NotBlank @Pattern(regexp = "pair|friends|corporate") String teamClass,
+        @Schema(description = "Класс команды: пара, друзья или корпоративная") @NotBlank @Pattern(regexp = "pair|friends|corporate|game") String teamClass,
         @Schema(description = "Два игрока, участвовавших в матче и давших согласие") @NotNull @Size(min = 2, max = 2) List<@Valid Player> players,
         @Schema(description = "Проверенные события матча для краткого AI-анализа") @NotNull @Size(min = 2, max = 30) List<@Valid Evidence> evidence,
         @Schema(description = "True — реальный платный запрос GenAPI, false — бесплатный просмотр промпта") boolean live) {
@@ -34,3 +34,4 @@ public record CodeTeamPilotRequestDTO(
             @Schema(description = "Признак синтетической речи или события, исключаемого из реальных свидетельств") boolean synthetic) {
     }
 }
+

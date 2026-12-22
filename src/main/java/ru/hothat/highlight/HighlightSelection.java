@@ -52,17 +52,9 @@ final class HighlightSelection {
                 adjacent.ifPresent(chosen::add);
             }
         }
-        // Actual sequence within a genuinely contiguous episode, strongest
-        // automatic reaction first among episodes; votes break close ties.
+        // Keep the chosen footage in the original match order. The editor
+        // alone selects a cold open; the remaining story must not jump back.
         chosen.sort(Comparator.comparingLong(HighlightSelection::start));
-        List<List<Map<String,Object>>> groups=new ArrayList<>();
-        for(var p:chosen){
-            var group=groups.isEmpty()?null:groups.get(groups.size()-1);
-            if(group==null||start(p)-end(group.get(group.size()-1))>1400){group=new ArrayList<>();groups.add(group);}
-            group.add(p);
-        }
-        groups.sort(Comparator.comparingDouble((List<Map<String,Object>> group)->
-            group.stream().mapToDouble(p->automatic(p)+Math.min(12,boosts.getOrDefault(p,0.0))).max().orElse(0)).reversed());
-        return groups.stream().flatMap(List::stream).toList();
+        return List.copyOf(chosen);
     }
 }

@@ -38,6 +38,7 @@ public class CloseAppealUseCase {
     private final MatchStore matchStore;
     private final MatchEngine engine;
     private final MatchViewAssembler views;
+    private final ru.hothat.codeteam.usecase.CodeTeamMatchReport codeTeamReports;
 
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     @Transactional
@@ -47,8 +48,10 @@ public class CloseAppealUseCase {
         if (closed.outcome() == AppealClosed.Outcome.SETTLED) {
             session.addTeamScore(closed.teamId(), closed.teamScoreDelta());
             grantRewards(session, closed);
+            codeTeamReports.settled(session.state(), session.state().getLastTurn());
         }
         session.commit();
+        if (closed.matchFinished() && closed.outcome() == AppealClosed.Outcome.SETTLED) codeTeamReports.archiveFinished(roomId);
         // Пока голосование идёт, наград ещё нет — и пустая карта на их месте
         // читалась бы как «начислили ноль», а это разные вещи.
         MatchRewardsView rewards = closed.outcome() == AppealClosed.Outcome.STILL_OPEN
@@ -89,3 +92,4 @@ public class CloseAppealUseCase {
         };
     }
 }
+

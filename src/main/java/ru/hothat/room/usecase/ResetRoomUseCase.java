@@ -5,6 +5,8 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.hothat.config.HotHatUser;
+import ru.hothat.config.ApiException;
+import ru.hothat.room.domain.RoomPhase;
 import ru.hothat.model.room.Room;
 import ru.hothat.model.room.RoomPlayer;
 import ru.hothat.model.room.RoomTeam;
@@ -46,13 +48,34 @@ public class ResetRoomUseCase {
     private final SaverRoom saverRoom;
     private final RoomProjections projections;
     private final RoomMatchState roomMatchState;
+    private final ru.hothat.codeteam.usecase.CodeTeamMatchReport codeTeamReports;
+    private final ru.hothat.rating.usecase.RecordMatchResultUseCase recordMatchResult;
 
     @PreAuthorize("hasRole('USER')")
     @Transactional
     public RoomSetupResponseDTO run(HotHatUser user, String roomId, ResetRoomRequestDTO request) {
-        Room room = roomAuthz.requireHostRoomForWrite(user, roomId);
+        Room room = roomAuthz.requireRoomForWrite(roomId);
         boolean clearTeams = request != null && request.clearTeamsOrDefault();
+        boolean finished = RoomPhase.FINISHED.wireValue().equals(room.getPhase());
+        boolean setup = RoomPhase.SETUP.wireValue().equals(room.getPhase());
+        if (clearTeams) {
+            roomAuthz.requireHost(user, room);
+            if (!setup && !finished) throw ApiException.of("ROOM_RESET_NOT_ALLOWED", 409);
+        } else {
+            roomAuthz.requireMember(user, roomId);
+            if (setup) return new RoomSetupResponseDTO(projections.room(room),
+                    projections.teams(getterRoom.getTeams(roomId)), false, 0);
+            if (!finished) throw ApiException.of("ROOM_RESET_NOT_ALLOWED", 409);
+            boolean played = room.getTeamRosters().values().stream()
+                    .anyMatch(roster -> roster instanceof List<?> members && members.contains(user.uid()));
+            if (!played) throw ApiException.of("ROOM_MEMBER_ONLY", 403);
+        }
 
+        if (finished) {
+            codeTeamReports.archive(room);
+            // Rated result must be committed before the lobby is reset.
+            if (Boolean.TRUE.equals(room.getRanked())) recordMatchResult.run(user, new ru.hothat.rating.api.dto.SubmitMatchResultRequestDTO(roomId));
+        }
         List<RoomTeam> teams = getterRoom.getTeams(roomId);
         int clearedSubmissions = 0;
         if (clearTeams) {
@@ -84,9 +107,16 @@ public class ResetRoomUseCase {
             }
         }
 
+        if (!clearTeams && finished && Boolean.TRUE.equals(room.getRanked())) {
+            // The next manually assembled game is not another ranked queue match.
+            room.setRanked(false);
+            room.setRankedTeamSlots(new java.util.HashMap<>());
+            room.setRankedTeamAssignments(new java.util.HashMap<>());
+        }
         roomMatchState.clear(room, teams.stream().map(RoomTeam::getTeamId).toList());
         saverRoom.save(room);
         return new RoomSetupResponseDTO(projections.room(room), projections.teams(teams),
                 clearTeams, clearedSubmissions);
     }
 }
+

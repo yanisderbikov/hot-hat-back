@@ -35,25 +35,24 @@ final class HighlightEdit {
     static List<Shot> plan(List<Source> sources){
         if(sources.isEmpty())return List.of();
         List<Source> originals=new ArrayList<>(sources.stream().limit(6).toList());
-        Source first=originals.get(0);
-        // Content over bookmarks: strongest measured activity is the opener.
-        Source hook=originals.stream().max(Comparator.comparingDouble(s->s.score+ s.hook*.22)).orElse(first);
-        List<Shot> result=new ArrayList<>();int remaining=TOTAL;
-        if(hook!=first){
-            // Use a short preview only if its lead-in actually matters. Its
-            // length follows the observed peak, never a fixed mark window.
-            int preview=Math.max(1500,Math.min(5000,hook.peakMs+850));
-            if(first.score>=hook.score*.42&&preview<3700&&hook.score>first.score+8){
-                result.add(new Shot(hook,preview,false));remaining-=preview;
-            }else{
-                originals.remove(hook);originals.add(0,hook);
-            }
+        // Sources are chronological. Only the strongest complete shot is
+        // moved to the opening; the other shots keep the match's timeline.
+        Source hook=originals.stream().max(Comparator.comparingDouble(s->s.score+s.hook*.22)).orElseThrow();
+        List<Source> story=new ArrayList<>(originals);story.remove(hook);
+        List<Shot> result=new ArrayList<>();
+        result.add(new Shot(hook,SEGMENT,false));
+        int remaining=TOTAL-SEGMENT;
+        for(Source shot:story){
+            if(remaining<=0)break;
+            int amount=Math.min(remaining,SEGMENT);result.add(new Shot(shot,amount,false));remaining-=amount;
         }
+        // Very short test games have fewer than six pieces. Any necessary
+        // replay cycles follow chronology, and are explicitly marked.
         int index=0;
         while(remaining>0){
             int amount=Math.min(remaining,SEGMENT);
-            result.add(new Shot(originals.get(index%originals.size()),amount,index>=originals.size()));
-            remaining-=amount;index++;
+            result.add(new Shot(originals.get(index++%originals.size()),amount,true));
+            remaining-=amount;
         }
         return result;
     }

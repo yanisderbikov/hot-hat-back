@@ -10,6 +10,10 @@ class HighlightSelectionTest {
         var selected=HighlightSelection.choose(List.of(idle,peak,action),List.of(mark(13000,"a"),mark(14000,"a"),mark(15000,"a")),2);
         assertEquals(List.of(peak,action),selected);
     }
+    @Test void selectedDisconnectedEpisodesAreChronological(){
+        var early=piece(10000,42);var late=piece(90000,98);var mid=piece(45000,71);
+        assertEquals(List.of(early,mid,late),HighlightSelection.choose(List.of(late,mid,early),List.of(),3));
+    }
     @Test void independentSimultaneousVotesCanBreakCloseTie(){
         var a=piece(10000,60);var b=piece(50000,57);
         var marks=List.of(mark(14000,"a"),mark(14500,"a"),mark(53000,"b"),mark(53500,"c"),mark(54000,"d"));
