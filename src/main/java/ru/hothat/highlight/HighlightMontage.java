@@ -36,8 +36,8 @@ final class HighlightMontage {
         return logo;
     }
     private static List<String> videoOptions(String crf,String maxrate,String bufsize){
-        return List.of("-c:v","libx264","-preset","veryfast","-crf",crf,"-maxrate",maxrate,"-bufsize",bufsize,
-                "-pix_fmt","yuv420p","-threads","1");
+        return List.of("-c:v","libx264","-preset","superfast","-crf",crf,"-maxrate",maxrate,"-bufsize",bufsize,
+                "-pix_fmt","yuv420p","-threads","2");
     }
     private static void encodePart(Path dir,Path source,Path part,boolean replay)throws Exception{
         boolean audio=hasAudio(source);
@@ -124,7 +124,10 @@ final class HighlightMontage {
             concat.append("[v").append(i).append("][a").append(i).append("]");
         }
         args.addAll(List.of("-i",logo(dir).toString()));
-        graph.append(concat).append("concat=n=").append(shots.size()).append(":v=1:a=1[scene][sound];[").append(shots.size()).append(":v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto[v]");
+        boolean alreadyBranded=shots.stream().allMatch(shot->shot.source().path().getFileName().toString().endsWith(".branded.mp4"));
+        graph.append(concat).append("concat=n=").append(shots.size()).append(":v=1:a=1[scene][sound];");
+        if(alreadyBranded)graph.append("[scene]null[v]");
+        else graph.append("[").append(shots.size()).append(":v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto[v]");
         Path output=dir.resolve("clip.mp4");
         args.addAll(List.of("-filter_complex",graph.toString(),"-map","[v]","-map","[sound]","-t","30"));
         // One encode instead of six encodes plus a second full-length encode.

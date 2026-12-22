@@ -59,6 +59,7 @@ public class StartMatchUseCase {
     private final RoomLifecyclePort rooms;
     private final WordSubmissionPort wordSubmissions;
     private final Clock clock;
+    private final RematchReadiness rematches;
 
     @PreAuthorize("@gameAuthz.isHost(#roomId)")
     @Transactional
@@ -104,6 +105,7 @@ public class StartMatchUseCase {
             throw ApiException.of("NOT_ENOUGH_WORDS", 409);
         }
 
+        if(request.intent()==MatchStartIntent.REMATCH)rematches.requireUnanimous(session,rosters);
         engine.start(state, order, rosters, names, words);
         for (MatchPlayer player : playing) {
             // Боезапас и обойма выдаются заново: прошлая партия к этой отношения не имеет.
@@ -140,3 +142,4 @@ public class StartMatchUseCase {
                 || player.getLastSeenAt() >= nowMs - RoomLifecyclePort.RoomSeatView.ACTIVE_WINDOW_MS;
     }
 }
+

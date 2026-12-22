@@ -47,7 +47,7 @@ final class HighlightSelection {
             if(chosen.size()<limit&&automatic(p)>=16){
                 var adjacent=ranked.stream().filter(q->distinct(chosen,q)&&
                     (Math.abs(start(q)-end(p))<=1400||Math.abs(start(p)-end(q))<=1400)&&
-                    automatic(q)>=Math.max(12,automatic(p)*.42))
+                    automatic(q)>=Math.max(30,automatic(p)*.78))
                     .max(Comparator.comparingDouble(HighlightSelection::automatic));
                 adjacent.ifPresent(chosen::add);
             }

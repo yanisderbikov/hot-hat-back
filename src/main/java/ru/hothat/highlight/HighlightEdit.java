@@ -34,17 +34,38 @@ final class HighlightEdit {
     }
     static List<Shot> plan(List<Source> sources){
         if(sources.isEmpty())return List.of();
-        List<Source> originals=new ArrayList<>(sources.stream().limit(6).toList());
+        List<Source> originals=new ArrayList<>(sources.stream().limit(8).toList());
         // Sources are chronological. Only the strongest complete shot is
         // moved to the opening; the other shots keep the match's timeline.
         Source hook=originals.stream().max(Comparator.comparingDouble(s->s.score+s.hook*.22)).orElseThrow();
         List<Source> story=new ArrayList<>(originals);story.remove(hook);
         List<Shot> result=new ArrayList<>();
-        result.add(new Shot(hook,SEGMENT,false));
-        int remaining=TOTAL-SEGMENT;
-        for(Source shot:story){
+        // More short reactions when there is enough good footage, instead of
+        // always spending five seconds on every event. Keep late peaks intact.
+        List<Source> sequence=new ArrayList<>();sequence.add(hook);sequence.addAll(story);
+        Map<Source,Integer> durations=new IdentityHashMap<>();
+        if(sequence.size()>6){
+            int base=TOTAL/sequence.size();int extra=TOTAL-base*sequence.size();
+            for(Source source:sequence)durations.put(source,base+(extra-->0?1:0));
+            for(Source source:sequence){
+                int need=Math.min(SEGMENT,Math.max(3000,source.peakMs+650));
+                int current=durations.get(source);
+                if(need<=current)continue;
+                for(Source donor:sequence.stream().sorted(Comparator.comparingDouble(Source::score)).toList()){
+                    if(donor==source)continue;
+                    int floor=Math.min(SEGMENT,Math.max(2850,donor.peakMs+450));
+                    int give=Math.min(need-current,Math.max(0,durations.get(donor)-floor));
+                    durations.put(donor,durations.get(donor)-give);current+=give;
+                    if(current>=need)break;
+                }
+                durations.put(source,current);
+            }
+        }
+        int remaining=TOTAL;
+        for(Source source:sequence){
             if(remaining<=0)break;
-            int amount=Math.min(remaining,SEGMENT);result.add(new Shot(shot,amount,false));remaining-=amount;
+            int amount=Math.min(remaining,durations.getOrDefault(source,SEGMENT));
+            result.add(new Shot(source,amount,false));remaining-=amount;
         }
         // Very short test games have fewer than six pieces. Any necessary
         // replay cycles follow chronology, and are explicitly marked.
