@@ -121,7 +121,7 @@ public class GameHighlights {
         """;
     public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes) {
         registered(u);
-        if(!sid.matches("[0-9a-fA-F-]{36}")||duration<500||duration>7000||!Double.isFinite(score)||bytes.length<100||bytes.length>1_500_000)
+        if(!sid.matches("[0-9a-fA-F-]{36}")||duration<500||duration>7000||!Double.isFinite(score)||bytes.length<100||bytes.length>4_000_000)
             throw bad("HIGHLIGHT_INVALID_SEGMENT",400);
         boolean webm=bytes[0]==0x1a && bytes[1]==0x45 && (bytes[2]&255)==0xdf && (bytes[3]&255)==0xa3;
         boolean mp4=bytes[4]=='f' && bytes[5]=='t' && bytes[6]=='y' && bytes[7]=='p';

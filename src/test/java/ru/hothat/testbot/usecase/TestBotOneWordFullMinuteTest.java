@@ -30,6 +30,8 @@ class TestBotOneWordFullMinuteTest {
         Room room = new Room();
         room.setPhase("active");
         room.setCurrentTeamId("bots-team");
+        room.setExplainerUid("bot1");
+        room.setGuesserUid("bot2");
         room.setTeamRosters(Map.of("bots-team",List.of("bot1","bot2")));
         room.setTestBotIds(List.of("bot1","bot2"));
         room.setTurnStartedAt(Instant.ofEpochMilli(now - 8000));
@@ -45,11 +47,36 @@ class TestBotOneWordFullMinuteTest {
     }
 
     @Test
+    void emptyHatClosesImmediatelyEvenBeforeNextBotTick() {
+        long now = System.currentTimeMillis();
+        Room room = new Room();
+        room.setPhase("active");
+        room.setCurrentTeamId("bots-team");
+        room.setExplainerUid("bot1");
+        room.setGuesserUid("bot2");
+        room.setTestBotIds(List.of("bot1","bot2"));
+        room.setTurnStartedAt(Instant.ofEpochMilli(now - 8000));
+        room.setTurnDurationSeconds(60.0);
+        room.setCurrentTurnScore(1);
+        room.setCurrentWord(null);
+        room.setBag(List.of());
+        room.setTestBotNextActionAt(now + 12000);
+        Map<?,?> result = ReflectionTestUtils.invokeMethod(bots,"advanceTurn",room,human,now);
+        assertEquals("appeal",room.getPhase());
+        assertEquals("turn_ended",result.get("action"));
+        assertEquals(0,room.getWordsLeft());
+        assertEquals(1,room.getCurrentTurnScore());
+        assertEquals(now + 10000,room.getAppealEndsAt());
+    }
+
+    @Test
     void teammateBotCannotGuessOrSkipDuringOwnersTurn() {
         long now = System.currentTimeMillis();
         Room room = new Room();
         room.setPhase("active");
         room.setCurrentTeamId("owner-team");
+        room.setExplainerUid("human");
+        room.setGuesserUid("bot1");
         room.setTeamRosters(Map.of("owner-team",List.of("human","bot1")));
         room.setTestBotIds(List.of("bot1"));
         room.setTurnStartedAt(Instant.ofEpochMilli(now - 8000));
@@ -58,9 +85,10 @@ class TestBotOneWordFullMinuteTest {
         room.setCurrentWord("слово");
         room.setBag(List.of("следующее слово"));
         Map<?,?> result=ReflectionTestUtils.invokeMethod(bots,"playActiveTurn",room,human,now);
-        assertEquals("owner_controls_words",result.get("action"));
+        assertEquals("human_controls_words",result.get("action"));
         assertEquals("слово",room.getCurrentWord());
         assertEquals(0,room.getCurrentTurnScore());
         assertEquals(List.of("следующее слово"),room.getBag());
     }
 }
+

@@ -378,6 +378,11 @@ public class TestBotsServiceImpl implements TestBotsService {
     }
 
     private Map<String, Object> advanceTurn(Room room, HotHatUser user, long now) {
+        if ("active".equals(room.getPhase()) && exhausted(room)) {
+            applyAppealPatch(room, now);
+            saverRoom.save(room);
+            return step(room, "turn_ended", 10000);
+        }
         long due = room.getTestBotNextActionAt();
         if (due == 0) {
             long waitMs = delay();
@@ -463,7 +468,16 @@ public class TestBotsServiceImpl implements TestBotsService {
         return step(room, "turn_started", waitMs);
     }
 
+    private static boolean exhausted(Room room) {
+        return (room.getCurrentWord() == null || room.getCurrentWord().isBlank()) && room.getBag().isEmpty();
+    }
+
     private Map<String, Object> playActiveTurn(Room room, HotHatUser user, long now) {
+        if (exhausted(room)) {
+            applyAppealPatch(room, now);
+            saverRoom.save(room);
+            return step(room, "turn_ended", 10000);
+        }
         long deadline = GameRules.currentTurnDeadline(room);
         if (deadline > 0 && now >= deadline) {
             applyAppealPatch(room, now);
@@ -487,7 +501,7 @@ public class TestBotsServiceImpl implements TestBotsService {
         // A bot is allowed to guess at most one word, but MUST NOT shorten
         // the normal 60-second turn. Keep the clock running until deadline.
         // This is test-only: the ordinary multiplayer engine is untouched.
-        if (room.getCurrentTurnScore() >= 1) {
+        if (room.getCurrentTurnScore() >= 1 || room.getCurrentWord() == null || room.getCurrentWord().isBlank()) {
             long remaining = deadline > 0 ? deadline - now : 1000;
             return step(room, "bot_one_word_waiting_for_full_turn",
                     Math.max(500, Math.min(3000, remaining)));
@@ -517,6 +531,13 @@ public class TestBotsServiceImpl implements TestBotsService {
             room.setBag(bag);
             room.setCurrentWord(null);
             room.setWordsLeft(bag.size());
+            // Exhaustion takes precedence over the deliberately long bot turn.
+            // Keep the normal appeal interval (a disputed word may re-enter the hat).
+            if (bag.isEmpty()) {
+                applyAppealPatch(room, now);
+                saverRoom.save(room);
+                return step(room, "turn_ended", 10000);
+            }
             room.setTestBotNextActionAt(now + 1000);
             saverRoom.save(room);
             return step(room, "guessed_one_word_waiting", 1000);
