@@ -64,7 +64,7 @@ final class HighlightMontage {
         }
         try{return new HighlightEdit.Result(assembleOnce(dir,shots),timeline);}
         catch(IOException e){
-            if(inputs.getFirst().takeMs()>0){
+            if(inputs.get(0).takeMs()>0){
                 // Discard only an unreadable source. Do not revert a planned
                 // dialogue edit to arbitrary fixed-length cuts.
                 var valid=new ArrayList<HighlightEdit.Source>();

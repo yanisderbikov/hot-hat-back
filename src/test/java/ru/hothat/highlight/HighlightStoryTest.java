@@ -16,7 +16,7 @@ class HighlightStoryTest {
         var selected=HighlightStory.edit(List.of(b,earlier,a),List.of());
         assertEquals(List.of(a,b,earlier),selected.stream().map(HighlightStory.Cut::row).toList());
         assertTrue(selected.get(0).opening()&&selected.get(1).opening());
-        assertEquals(6600,selected.getFirst().until());
+        assertEquals(6600,selected.get(0).until());
         assertEquals(0,selected.get(1).from());
     }
     @Test void chooseCoverageOverSameSpeakerAndIgnoreSpam(){
@@ -27,7 +27,7 @@ class HighlightStoryTest {
         }
         for(int i=0;i<5;i++)rows.add(piece(200000+i*9000,2<<i,2+i,i==1?95:56,false,"0".repeat(80)));
         var edit=HighlightStory.edit(rows,votes);
-        assertEquals(4,HighlightStory.info(edit.getFirst().row()).kind());
+        assertEquals(4,HighlightStory.info(edit.get(0).row()).kind());
         assertTrue(edit.stream().map(c->HighlightStory.info(c.row()).kind()).distinct().count()>=5);
         var times=edit.stream().skip(1).map(c->HighlightStory.start(c.row())).toList();
         assertEquals(times.stream().sorted().toList(),times);
