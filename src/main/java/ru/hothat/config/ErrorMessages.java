@@ -131,6 +131,15 @@ public final class ErrorMessages {
             Map.entry("BAN_TARGET_NOT_FOUND", "Аккаунт для блокировки не найден."),
             Map.entry("BAN_SELF_FORBIDDEN", "Себя заблокировать нельзя."),
             Map.entry("RECORDING_NOT_READY", "Файл записи ещё не готов."),
+            Map.entry("HIGHLIGHT_PLAYER_ONLY", "Клипы доступны участникам игры."),
+            Map.entry("HIGHLIGHT_NOT_FOUND", "Клип не найден."),
+            Map.entry("HIGHLIGHT_WRONG_GAME", "Игра уже сменилась."),
+            Map.entry("HIGHLIGHT_STORAGE_UNAVAILABLE", "Хранилище клипов временно недоступно."),
+            Map.entry("HIGHLIGHT_GAME_NOT_ACTIVE", "Игра уже не активна."),
+            Map.entry("HIGHLIGHT_INVALID_SEGMENT", "Не удалось принять фрагмент клипа."),
+            Map.entry("HIGHLIGHT_CAPTURE_LEASE", "Запись передана другому участнику."),
+            Map.entry("HIGHLIGHT_NOT_READY", "Клип ещё обрабатывается."),
+            Map.entry("HIGHLIGHT_ENCODER_BUSY", "Монтаж занят. Попробуйте немного позже."),
             Map.entry("S3_MEDIA_STORAGE_NOT_CONFIGURED", "Файловое хранилище не настроено."),
             // Ниже — коды, которые бросают ещё старые сервисы, но наружу их
             // теперь показывают адреса /api/v2: каждый из них назван в
@@ -368,3 +377,4 @@ public final class ErrorMessages {
         return code != null && code.startsWith("LOADOUT_REQUIRED:") ? "LOADOUT_REQUIRED" : code;
     }
 }
+
