@@ -65,7 +65,7 @@ final class HighlightMontage {
         Path list = dir.resolve("concat.txt");
         Files.writeString(list,String.join("\n",parts.stream().map(p->"file '"+p.getFileName()+"'").toList())+"\n");
         Path output=dir.resolve("clip.mp4");
-        run(dir,"-f","concat","-safe","0","-i",list.toString(),"-vf","fps=20,trim=duration=30,setpts=PTS-STARTPTS","-af","atrim=duration=30,asetpts=PTS-STARTPTS","-t","30","-c:v","libx264","-preset","veryfast","-crf","27","-maxrate","900k","-bufsize","1800k","-pix_fmt","yuv420p","-threads","1","-c:a","aac","-b:a","64k","-movflags","+faststart",output.toString());
+        run(dir,"-f","concat","-safe","0","-i",list.toString(),"-vf","fps=20,tpad=stop_mode=clone:stop_duration=1,trim=duration=30,setpts=PTS-STARTPTS","-af","atrim=duration=30,asetpts=PTS-STARTPTS","-t","30","-c:v","libx264","-preset","veryfast","-crf","27","-maxrate","900k","-bufsize","1800k","-pix_fmt","yuv420p","-threads","1","-c:a","aac","-b:a","64k","-movflags","+faststart",output.toString());
         return output;
     }
     static Path vertical(Path dir, Path source) throws Exception {

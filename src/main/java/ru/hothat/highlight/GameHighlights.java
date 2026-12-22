@@ -61,9 +61,9 @@ public class GameHighlights {
                 db.update("INSERT INTO hh_highlight_game(id,room_id,game_number,room_name,host_uid,test_room) VALUES(?,?,?,?,?,?) ON CONFLICT(room_id,game_number) DO NOTHING",
                         uuid(),roomId,game,str(room.getName()),str(room.getCreatedBy()),Boolean.TRUE.equals(room.getIsTestRoom()));
                 found=db.queryForList("SELECT * FROM hh_highlight_game WHERE room_id=? AND game_number=?",roomId,game);
-                for(RoomPlayer p:rooms.getPlayers(roomId)) addPlayer(str(found.getFirst().get("id")),p);
+                for(RoomPlayer p:rooms.getPlayers(roomId)) addPlayer(str(found.get(0).get("id")),p);
             }
-            Map<String,Object> g=found.getFirst(); String id=str(g.get("id"));
+            Map<String,Object> g=found.get(0); String id=str(g.get("id"));
             addPlayer(id,player);
             if(consent==null && user.owner() && Boolean.TRUE.equals(room.getIsTestRoom())) consent=true;
             if(consent!=null && LIVE.contains(room.getPhase())) db.update("UPDATE hh_highlight_player SET consent=? WHERE game_id=? AND uid=?",consent,id,user.uid());
@@ -168,7 +168,7 @@ public class GameHighlights {
                     ORDER BY created_at LIMIT 1
                     """,String.class);
                 if(candidates.isEmpty())return;
-                id=candidates.getFirst();
+                id=candidates.get(0);
                 int claimed=db.update("UPDATE hh_highlight_game SET status='processing',attempts=attempts+1,last_seen=now() WHERE id=? AND (status='capture' OR (status='processing' AND last_seen<now()-interval '15 minutes'))",id);
                 if(claimed==0){id=null;return;}
             }
