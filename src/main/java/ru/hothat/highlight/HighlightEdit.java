@@ -6,7 +6,8 @@ import java.util.*;
 /** Small, validated metadata for the actual capture. No participant IDs or media here. */
 final class HighlightEdit {
     record Point(int ms,int x,int y){}
-    record Source(Path path,String track,double hook,double score,int peakMs){
+    record Source(Path path,String track,double hook,double score,int peakMs,int fromMs,int takeMs){
+        Source(Path path,String track,double hook,double score,int peakMs){this(path,track,hook,score,peakMs,0,0);}
         Source(Path path,String track,double hook,double score){this(path,track,hook,score,0);}
     }
     record Shot(Source source,int ms,boolean replay){}
@@ -32,8 +33,29 @@ final class HighlightEdit {
     private static String serialize(List<Point> p){
         return String.join(";",p.stream().map(a->a.ms+":"+a.x+":"+a.y).toList());
     }
+    private static List<Shot> conform(List<Source> sources){
+        // The edit already contains the opener and the complete dialogue.
+        // Distribute the small duration difference over the whole sequence.
+        List<Source> order=new ArrayList<>(sources);
+        int raw=order.stream().mapToInt(Source::takeMs).sum();
+        int next=0;
+        while(raw<27500&&order.size()<20){
+            Source s=sources.get(next++%sources.size());
+            if(raw>=24500&&Math.abs(raw+s.takeMs-TOTAL)>TOTAL-raw)break;
+            order.add(s);raw+=s.takeMs;
+        }
+        int elapsed=0,offset=0;
+        List<Shot> result=new ArrayList<>();
+        for(int i=0;i<order.size();i++){
+            Source s=order.get(i);elapsed+=s.takeMs;
+            int until=raw==TOTAL?elapsed:(int)Math.round(Math.round(900.0*elapsed/raw)*1000.0/30);
+            result.add(new Shot(s,until-offset,i>=sources.size()));offset=until;
+        }
+        return result;
+    }
     static List<Shot> plan(List<Source> sources){
         if(sources.isEmpty())return List.of();
+        if(sources.stream().allMatch(s->s.takeMs>0))return conform(sources);
         List<Source> originals=new ArrayList<>(sources.stream().limit(8).toList());
         // Sources are chronological. Only the strongest complete shot is
         // moved to the opening; the other shots keep the match's timeline.
@@ -84,11 +106,13 @@ final class HighlightEdit {
         for(Shot shot:shots){
             List<Point> p=points(shot.source.track,7000,22);
             Point initial=p.isEmpty()?CENTER:p.get(0);
+            int from=shot.source.fromMs,span=shot.source.takeMs>0?shot.source.takeMs:shot.ms;
+            for(Point point:p)if(point.ms<=from)initial=point;
             output.add(new Point(offset,initial.x,initial.y));
             Point last=initial;
             for(Point point:p){
-                if(point.ms==0||point.ms>=shot.ms)continue;
-                output.add(new Point(offset+point.ms,point.x,point.y));last=point;
+                if(point.ms<=from||point.ms>=from+span)continue;
+                output.add(new Point(offset+(int)Math.round((point.ms-from)*shot.ms/(double)span),point.x,point.y));last=point;
             }
             // Hold focus through the end of each shot. In particular, do not
             // interpolate across a hard editorial cut into another team.
@@ -98,7 +122,7 @@ final class HighlightEdit {
         return serialize(output);
     }
     static String cropExpression(String track,boolean x){
-        List<Point> p=points(track,TOTAL,180);
+        List<Point> p=points(track,TOTAL,500);
         if(p.isEmpty())return x?"(iw-ow)/2":"(ih-oh)/2";
         int crop=x?480:360,max=x?1920-crop:1080-crop;
         // Fixed 4:3 crop follows the actual recorded inset/seat. Build a

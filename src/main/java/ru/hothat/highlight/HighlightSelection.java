@@ -18,6 +18,13 @@ final class HighlightSelection {
     static double voteBoost(int distinct){return distinct<=0?0:distinct==1?4:Math.min(25,7+distinct*4);}
     private record Cluster(long first,long last,Set<String> voters) {}
     static List<Map<String,Object>> choose(List<Map<String,Object>> ranked,List<Map<String,Object>> marks,int limit){
+        var boosts=boosts(ranked,marks);
+        Comparator<Map<String,Object>> byRank=Comparator.comparingDouble((Map<String,Object> p)->
+            automatic(p)+boosts.getOrDefault(p,0.0)).reversed().thenComparingLong(HighlightSelection::start);
+        var ordered=ranked.stream().sorted(byRank).toList();
+        return legacy(ordered,ranked,limit);
+    }
+    static Map<Map<String,Object>,Double> boosts(List<Map<String,Object>> ranked,List<Map<String,Object>> marks){
         List<Cluster> votes=new ArrayList<>();
         for(Map<String,Object> m:marks.stream().sorted(Comparator.comparingDouble(p->n(p,"at_ms"))).toList()){
             long t=(long)n(m,"at_ms");String uid=String.valueOf(m.get("uid"));
@@ -34,9 +41,9 @@ final class HighlightSelection {
                 .max(Comparator.comparingDouble(p->automatic(p)-Math.abs(peak(p)-v.first)/850.0));
             best.ifPresent(p->boosts.merge(p,voteBoost(v.voters.size()),Math::max));
         }
-        Comparator<Map<String,Object>> byRank=Comparator.comparingDouble((Map<String,Object> p)->
-            automatic(p)+boosts.getOrDefault(p,0.0)).reversed().thenComparingLong(HighlightSelection::start);
-        var ordered=ranked.stream().sorted(byRank).toList();
+        return boosts;
+    }
+    private static List<Map<String,Object>> legacy(List<Map<String,Object>> ordered,List<Map<String,Object>> ranked,int limit){
         List<Map<String,Object>> chosen=new ArrayList<>();
         for(var p:ordered){
             if(chosen.size()>=limit)break;

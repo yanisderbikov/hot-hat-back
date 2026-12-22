@@ -7,7 +7,8 @@ import java.util.concurrent.TimeUnit;
 
 /** Verify the actual encoded sound before the edit, not just the canvas metadata. */
 final class HighlightAudioEvidence {
-    record Evidence(double score, int peakMs, double voicedFraction, double rhythmicFraction) {
+    record Evidence(double score, int peakMs, double voicedFraction, double rhythmicFraction,String cells) {
+        Evidence(double score,int peakMs,double voicedFraction,double rhythmicFraction){this(score,peakMs,voicedFraction,rhythmicFraction,"");}
         double combine(double client) {
             // The client observes individual microphones. Encoded audio also
             // contains public SFX: never identify those as laughter by volume.
@@ -30,12 +31,14 @@ final class HighlightAudioEvidence {
     }
     static Evidence analyze(byte[] bytes) {
         ShortBuffer pcm=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+        StringBuilder envelope=new StringBuilder();
         final int block=400;
         double max=0,sum=0,previous=0;int active=0,n=0,peak=0,lastOnset=-100,quiet=0,rhythm=0,surprise=0;
         while(pcm.remaining()>=block){
             double sumSq=0;for(int i=0;i<block;i++){double x=pcm.get()/32768.0;sumSq+=x*x;}
             double rms=Math.sqrt(sumSq/block);
             boolean sound=rms>.009;
+            if(n<140)envelope.append(rms>.006?'1':'0');
             double loud=Math.min(1,Math.max(0,(20*Math.log10(Math.max(.0001,rms))+41)/29));
             if(sound){active++;sum+=loud;}
             if(sound&&rms>Math.max(.014,previous*1.6)&&n-lastOnset>=2){
@@ -48,9 +51,9 @@ final class HighlightAudioEvidence {
             if(value>max){max=value;peak=n*50;}
             previous=previous*.56+rms*.44;n++;
         }
-        if(n==0||active==0)return new Evidence(0,0,0,0);
+        if(n==0||active==0)return new Evidence(0,0,0,0,envelope.toString());
         double coverage=active/(double)n,beat=Math.min(1,rhythm/7.0);
         double score=Math.min(100,Math.min(1,max)*39+sum/n*30+coverage*19+beat*10+Math.min(5,surprise*2));
-        return new Evidence(score,peak,coverage,beat);
+        return new Evidence(score,peak,coverage,beat,envelope.toString());
     }
 }

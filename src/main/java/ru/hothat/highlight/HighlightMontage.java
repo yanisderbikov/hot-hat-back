@@ -59,11 +59,20 @@ final class HighlightMontage {
         String timeline=HighlightEdit.timeline(shots);
         // Preserve the cheap, high-quality H264/AAC remux path. The short
         // cold-open teaser starts on the independent segment's first frame.
-        if(inputs.size()>=MAX_SEGMENTS&&shots.stream().allMatch(x->x.source().path().getFileName().toString().endsWith(".branded.mp4"))){
+        if(shots.stream().allMatch(x->!x.replay()&&x.source().fromMs()==0&&(x.source().takeMs()==0||x.source().takeMs()==x.ms())&&x.source().path().getFileName().toString().endsWith(".branded.mp4"))){
             try{return new HighlightEdit.Result(remux(dir,shots),timeline);}catch(IOException ignored){}
         }
         try{return new HighlightEdit.Result(assembleOnce(dir,shots),timeline);}
         catch(IOException e){
+            if(inputs.getFirst().takeMs()>0){
+                // Discard only an unreadable source. Do not revert a planned
+                // dialogue edit to arbitrary fixed-length cuts.
+                var valid=new ArrayList<HighlightEdit.Source>();
+                for(var source:inputs)try{if(probe(source.path(),"stream=codec_type").contains("video"))valid.add(source);}catch(Exception ignored){}
+                if(valid.isEmpty()||valid.size()==inputs.size())throw e;
+                var retry=HighlightEdit.plan(valid);
+                return new HighlightEdit.Result(assembleOnce(dir,retry),HighlightEdit.timeline(retry));
+            }
             // Corrupt/incompatible inputs can make the one-pass filter fail.
             // The resilient old pass still returns gameplay, not an empty file.
             return new HighlightEdit.Result(assembleFallback(dir,inputs.stream().map(HighlightEdit.Source::path).toList()),"");
@@ -111,14 +120,25 @@ final class HighlightMontage {
         Map<Path,Boolean> audioTracks=new HashMap<>();
         for(int i=0;i<shots.size();i++){
             HighlightEdit.Shot shot=shots.get(i);Path source=shot.source().path();String length=HighlightEdit.seconds(shot.ms());
-            // Repeat actual moving footage for extremely short games, not a still image.
-            args.addAll(List.of("-threads","1","-protocol_whitelist","file,pipe","-stream_loop","-1","-i",source.toString()));
-            String v="["+i+":v]scale="+WIDTH+":"+HEIGHT+":force_original_aspect_ratio=decrease:flags=bilinear,pad="+WIDTH+":"+HEIGHT+":(ow-iw)/2:(oh-ih)/2,fps="+FPS+",setsar=1,tpad=stop_mode=clone:stop_duration=5,trim=duration="+length+",setpts=PTS-STARTPTS";
+            boolean planned=shot.source().takeMs()>0;
+            String from=HighlightEdit.seconds(shot.source().fromMs());
+            String take=planned?HighlightEdit.seconds(shot.source().takeMs()):length;
+            double speed=planned?(double)shot.source().takeMs()/shot.ms():1;
+            args.addAll(List.of("-threads","1","-protocol_whitelist","file,pipe"));
+            if(!planned)args.addAll(List.of("-stream_loop","-1"));
+            args.addAll(List.of("-i",source.toString()));
+            String trim="start="+from+":duration="+take;
+            String v="["+i+":v]trim="+trim+",setpts=(PTS-STARTPTS)/"+speed+",scale="+WIDTH+":"+HEIGHT+":force_original_aspect_ratio=decrease:flags=bilinear,pad="+WIDTH+":"+HEIGHT+":(ow-iw)/2:(oh-ih)/2,fps="+FPS+",setsar=1,tpad=stop_mode=clone:stop_duration=5,trim=duration="+length+",setpts=PTS-STARTPTS";
             if(shot.replay()&&Files.isRegularFile(Path.of(FONT)))v+=",drawtext=fontfile="+FONT+":text=ПОВТОР:fontsize=32:fontcolor=white:box=1:boxcolor=black@0.65:boxborderw=10:x=32:y=32";
             graph.append(v).append("[v").append(i).append("];");
             Boolean audio=audioTracks.get(source);
             if(audio==null){audio=hasAudio(source);audioTracks.put(source,audio);}
-            if(audio)graph.append("[").append(i).append(":a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=").append(length).append(",asetpts=PTS-STARTPTS");
+            if(audio){
+                graph.append("[").append(i).append(":a]atrim=").append(trim).append(",asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo");
+                while(speed<.5){graph.append(",atempo=0.5");speed*=2;}
+                if(speed!=1)graph.append(",atempo=").append(speed);
+                graph.append(",apad,atrim=duration=").append(length).append(",afade=t=in:d=0.005,afade=t=out:d=0.008:st=").append(HighlightEdit.seconds(shot.ms()-8)).append(",asetpts=PTS-STARTPTS");
+            }
             else graph.append("anullsrc=r=48000:cl=stereo,atrim=duration=").append(length).append(",asetpts=PTS-STARTPTS");
             graph.append("[a").append(i).append("];");
             concat.append("[v").append(i).append("][a").append(i).append("]");
@@ -126,8 +146,8 @@ final class HighlightMontage {
         args.addAll(List.of("-i",logo(dir).toString()));
         boolean alreadyBranded=shots.stream().allMatch(shot->shot.source().path().getFileName().toString().endsWith(".branded.mp4"));
         graph.append(concat).append("concat=n=").append(shots.size()).append(":v=1:a=1[scene][sound];");
-        if(alreadyBranded)graph.append("[scene]null[v]");
-        else graph.append("[").append(shots.size()).append(":v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto[v]");
+        if(alreadyBranded)graph.append("[scene]fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30[v]");
+        else graph.append("[").append(shots.size()).append(":v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto,fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30[v]");
         Path output=dir.resolve("clip.mp4");
         args.addAll(List.of("-filter_complex",graph.toString(),"-map","[v]","-map","[sound]","-t","30"));
         // One encode instead of six encodes plus a second full-length encode.
@@ -159,7 +179,7 @@ final class HighlightMontage {
         Files.writeString(list,String.join("\n",parts.stream().map(p->"file '"+p.getFileName()+"'\nduration 5").toList())+"\n");
         Path output=dir.resolve("clip.mp4");
         List<String> args=new ArrayList<>(List.of("-f","concat","-safe","0","-i",list.toString(),"-i",logo(dir).toString(),
-                "-filter_complex","[0:v]fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30,setpts=PTS-STARTPTS[scene];[1:v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto[v]",
+                "-filter_complex","[0:v]fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30,setpts=PTS-STARTPTS[scene];[1:v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto,fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30[v]",
                 "-map","[v]","-map","0:a:0","-af","aresample=48000,apad,atrim=duration=30,asetpts=PTS-STARTPTS","-t","30"));
         args.addAll(videoOptions("22","5000k","10000k"));
         args.addAll(List.of("-c:a","aac","-b:a","128k","-movflags","+faststart",output.toString()));

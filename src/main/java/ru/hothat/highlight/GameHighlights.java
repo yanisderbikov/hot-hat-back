@@ -131,6 +131,9 @@ public class GameHighlights {
     public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes,boolean branded){segment(u,id,sid,start,duration,score,bytes,branded,0,"");}
     public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes,boolean branded,double hookScore,String focusTrack) {segment(u,id,sid,start,duration,score,bytes,branded,hookScore,focusTrack,0);}
     public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes,boolean branded,double hookScore,String focusTrack,int peakMs) {
+        segment(u,id,sid,start,duration,score,bytes,branded,hookScore,focusTrack,peakMs,"");
+    }
+    public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes,boolean branded,double hookScore,String focusTrack,int peakMs,String story) {
         registered(u);
         if(!sid.matches("[0-9a-fA-F-]{36}")||duration<500||duration>7000||!Double.isFinite(score)||bytes.length<100||bytes.length>4_000_000)
             throw bad("HIGHLIGHT_INVALID_SEGMENT",400);
@@ -150,9 +153,8 @@ public class GameHighlights {
             double hook=Double.isFinite(hookScore)?Math.max(0,Math.min(100,hookScore)):0;
             String focus=HighlightEdit.sanitize(focusTrack,duration);
             int peak=Math.max(0,Math.min(duration,peakMs));
-            Long marks=db.queryForObject("SELECT count(DISTINCT uid) FROM hh_highlight_mark WHERE game_id=? AND at_ms BETWEEN ? AND ?",Long.class,id,start+peak-HighlightSelection.AFTER,start+peak+HighlightSelection.BEFORE);
-            List<Map<String,Object>> ranked=db.queryForList(SCORED,id);
-            if(ranked.size()>=16 && base+hook*.12+(marks!=null&&marks>0?4:0)<((Number)ranked.get(15).get("rank")).doubleValue()) return;
+            String features=HighlightStory.clean(story,duration,"");
+            boolean action=!features.isBlank()&&Integer.parseInt(features.split(":")[0])>=4;
             // Inspect the actual audio while the match is still running, so
             // finalization only downloads the selected footage. The per-player
             // score remains primary; public SFX alone cannot claim to be laughter.
@@ -164,16 +166,28 @@ public class GameHighlights {
                 Files.write(input,bytes);
                 var evidence=HighlightAudioEvidence.inspect(input);
                 audioScore=evidence.score();
-                double original=base;base=evidence.combine(base);hook=Math.min(base,hook*.7+audioScore*.3);
+                double original=base;
+                features=HighlightStory.clean(features,duration,evidence.cells());
+                if(!evidence.cells().isEmpty()){
+                    base=Math.max(action?base*.83:0,Math.min(100,evidence.combine(base)*.65+base*.35));
+                    hook=Math.min(base,hook*.78+audioScore*.22);
+                }
                 if(original<22&&audioScore>30)peak=Math.max(0,Math.min(duration,evidence.peakMs()));
             }catch(Exception e){log.warn("Highlight audio verification unavailable");}
             finally{if(probeDir!=null){try(var paths=Files.walk(probeDir)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}catch(Exception ignored){}}}
             String key="highlights/"+id+"/parts/"+sid+(branded&&mp4?".branded.mp4":"");
+            List<Map<String,Object>> ranked=db.queryForList(SCORED,id);
+            if(ranked.size()>=16){
+                var candidate=Map.<String,Object>of("start_ms",start,"duration_ms",duration,"rank",base+hook*.12,"story",features);
+                var pool=new ArrayList<>(ranked);pool.add(candidate);
+                if(!HighlightStory.retain(pool).contains(candidate))return;
+            }
             store.put(key,bytes,webm?"video/webm":"video/mp4");
-            try {db.update("INSERT INTO hh_highlight_segment(game_id,segment_id,start_ms,duration_ms,score,object_key,hook_score,focus_track,peak_ms,audio_score) VALUES(?,?,?,?,?,?,?,?,?,?)",id,sid,start,duration,base,key,hook,focus,peak,audioScore);}
+            try {db.update("INSERT INTO hh_highlight_segment(game_id,segment_id,start_ms,duration_ms,score,object_key,hook_score,focus_track,peak_ms,audio_score,story) VALUES(?,?,?,?,?,?,?,?,?,?,?)",id,sid,start,duration,base,key,hook,focus,peak,audioScore,features);}
             catch(RuntimeException e){safeDelete(key);throw e;}
             ranked=db.queryForList(SCORED,id);
-            for(Map<String,Object> excess:ranked.stream().skip(16).toList()) {
+            var keep=HighlightStory.retain(ranked);
+            for(Map<String,Object> excess:ranked)if(!keep.contains(excess)){
                 db.update("DELETE FROM hh_highlight_segment WHERE game_id=? AND segment_id=?",id,excess.get("segment_id"));safeDelete(str(excess.get("object_key")));
             }
         }
@@ -204,22 +218,19 @@ public class GameHighlights {
             List<Map<String,Object>> ranked=db.queryForList(SCORED,id);
             if(ranked.isEmpty()){db.update("UPDATE hh_highlight_game SET status='failed',failure='NO_FOOTAGE' WHERE id=?",id);return;}
             List<Map<String,Object>> marks=db.queryForList("SELECT uid,at_ms FROM hh_highlight_mark WHERE game_id=? ORDER BY at_ms",id);
-            // Verified audio scores have already been stored during play.
-            // Only the 6–8 chosen sources are downloaded now.
-            int count=ranked.stream().filter(r->decimal(r.get("score"))>=30&&decimal(r.get("audio_score"))>=25).count()>=8?8:
-                ranked.stream().filter(r->decimal(r.get("score"))>=25&&decimal(r.get("audio_score"))>=20).count()>=7?7:6;
-            List<Map<String,Object>> chosen=HighlightSelection.choose(ranked,marks,count);
+            var chosen=HighlightStory.edit(ranked,marks);
             dir=Files.createTempDirectory("hh-highlight-");
             final Path work=dir;
             var pool=java.util.concurrent.Executors.newFixedThreadPool(3);
             List<java.util.concurrent.Future<HighlightEdit.Source>> pending=new ArrayList<>();
             int index=0;
-            for(Map<String,Object> row:chosen){
+            for(var cut:chosen){
+                var row=cut.row();
                 final int number=index++;
                 pending.add(pool.submit(()->{
                     Path path=work.resolve("source-"+number+(str(row.get("object_key")).endsWith(".branded.mp4")?".branded.mp4":".webm"));
                     try{Files.write(path,store.get(str(row.get("object_key"))));
-                        return new HighlightEdit.Source(path,str(row.get("focus_track")),decimal(row.get("hook_score")),decimal(row.get("score")),(int)HighlightSelection.n(row,"peak_ms"));
+                        return new HighlightEdit.Source(path,str(row.get("focus_track")),decimal(row.get("hook_score")),decimal(row.get("score")),(int)HighlightSelection.n(row,"peak_ms"),cut.from(),cut.until()-cut.from());
                     }catch(Exception e){log.warn("Unavailable highlight source");return null;}
                 }));
             }
