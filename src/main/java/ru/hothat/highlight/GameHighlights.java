@@ -352,7 +352,8 @@ public class GameHighlights {
         Map<String,Object> g=db.queryForList("SELECT * FROM hh_highlight_game WHERE share_token=? AND status='ready'",token).stream().findFirst().orElseThrow(()->bad("HIGHLIGHT_NOT_FOUND",404));
         // Public responses deliberately omit room, roster, user IDs and saved counts.
         String key=str(g.get("output_key"));
-        int number=((Number)g.get("game_number")).intValue();\n        return Map.of("duration",30,"game_number",number,"cover",coverUrl(key),"video",store.presignGet(key,Duration.ofHours(1),"video/mp4","inline","private,max-age=300"),"download",store.presignGet(key,Duration.ofHours(1),"video/mp4",HighlightTitle.disposition(number,List.of(),false),"private,max-age=300"));
+        int number=((Number)g.get("game_number")).intValue();
+        return Map.of("duration",30,"game_number",number,"cover",coverUrl(key),"video",store.presignGet(key,Duration.ofHours(1),"video/mp4","inline","private,max-age=300"),"download",store.presignGet(key,Duration.ofHours(1),"video/mp4",HighlightTitle.disposition(number,List.of(),false),"private,max-age=300"));
     }
     public byte[] portrait(HotHatUser u,String id) throws Exception {
         Map<String,Object> g=authorized(u,id);
