@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class LiveAvatarSocketHandler extends TextWebSocketHandler {
     private static final int MAX_WATCHED = 32;
     private static final int MAX_FRAME_CHARS = 90_000;
-    private static final int MIN_FRAME_INTERVAL_MS = 150;
+    private static final int MIN_FRAME_INTERVAL_MS = 65;
     private static final long FRAME_TTL_MS = 5_000L;
     private static final String WEBP = "data:image/webp;base64,";
     private static final String PNG = "data:image/png;base64,";
@@ -130,8 +130,19 @@ public class LiveAvatarSocketHandler extends TextWebSocketHandler {
     }
 
     private void publish(String uid, Object frame) {
+        // Serialize once, even in a full room. Concurrent sends to the
+        // same WebSocket are still protected by the per-session monitor.
+        TextMessage payload = null;
         for (Client viewer : connected.values()) {
-            if (viewer.watching.contains(uid)) send(viewer.session, frame);
+            if (!viewer.watching.contains(uid) || !viewer.session.isOpen()) continue;
+            try {
+                if (payload == null) payload = new TextMessage(mapper.writeValueAsString(frame));
+                synchronized (viewer.session) {
+                    if (viewer.session.isOpen()) viewer.session.sendMessage(payload);
+                }
+            } catch (IOException | IllegalStateException e) {
+                log.debug("Avatar viewer closed during fanout: {}", e.toString());
+            }
         }
     }
 
