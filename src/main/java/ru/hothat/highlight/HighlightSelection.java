@@ -12,6 +12,10 @@ final class HighlightSelection {
     private static boolean distinct(List<Map<String,Object>> chosen,Map<String,Object> row){
         return chosen.stream().noneMatch(p->Math.abs(start(p)-start(row))<4000);
     }
+    private static double importance(Map<String,Object> row){
+        Object rank=row.get("rank"),score=row.get("score");
+        return rank instanceof Number n?n.doubleValue():score instanceof Number n?n.doubleValue():0;
+    }
     private record Episode(long first,long last,Set<String> voters) {}
     static List<Map<String,Object>> choose(List<Map<String,Object>> ranked,List<Map<String,Object>> marks,int limit){
         List<Episode> episodes=new ArrayList<>();
@@ -47,6 +51,16 @@ final class HighlightSelection {
             }
         }
         chosen.sort(Comparator.comparingLong(HighlightSelection::start));
-        return chosen;
+        // Chronology belongs inside each episode, not between episodes.
+        // Start with the group containing the strongest vote/action, retain
+        // pre-roll and aftermath in their original order.
+        List<List<Map<String,Object>>> groups=new ArrayList<>();
+        for(Map<String,Object> piece:chosen){
+            List<Map<String,Object>> current=groups.isEmpty()?null:groups.get(groups.size()-1);
+            if(current==null||start(piece)-end(current.get(current.size()-1))>1500){current=new ArrayList<>();groups.add(current);}
+            current.add(piece);
+        }
+        groups.sort(Comparator.comparingDouble((List<Map<String,Object>> group)->group.stream().mapToDouble(HighlightSelection::importance).max().orElse(0)).reversed());
+        return groups.stream().flatMap(List::stream).toList();
     }
 }

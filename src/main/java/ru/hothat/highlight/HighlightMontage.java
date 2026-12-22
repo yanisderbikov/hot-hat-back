@@ -51,14 +51,23 @@ final class HighlightMontage {
         run(dir,args.toArray(String[]::new));
     }
     static Path create(Path dir,List<Path> inputs)throws Exception {
+        return createEdited(dir,inputs.stream().map(p->new HighlightEdit.Source(p,"",0,0)).toList()).video();
+    }
+    static HighlightEdit.Result createEdited(Path dir,List<HighlightEdit.Source> inputs)throws Exception {
         if(inputs.isEmpty())throw new IOException("No decodable gameplay footage");
-        // When the browser already encoded compatible H.264/AAC Full HD
-        // with the HOT-HAT logo, splice packets without a second encode.
-        if(inputs.size()>=MAX_SEGMENTS&&inputs.stream().limit(MAX_SEGMENTS).allMatch(p->p.getFileName().toString().endsWith(".branded.mp4"))){
-            try{return remux(dir,inputs.stream().limit(MAX_SEGMENTS).toList());}catch(IOException ignored){}
+        List<HighlightEdit.Shot> shots=HighlightEdit.plan(inputs);
+        String timeline=HighlightEdit.timeline(shots);
+        // Preserve the cheap, high-quality H264/AAC remux path. The short
+        // cold-open teaser starts on the independent segment's first frame.
+        if(inputs.size()>=MAX_SEGMENTS&&shots.stream().allMatch(x->x.source().path().getFileName().toString().endsWith(".branded.mp4"))){
+            try{return new HighlightEdit.Result(remux(dir,shots),timeline);}catch(IOException ignored){}
         }
-        try{return assembleOnce(dir,inputs);}
-        catch(IOException e){return assembleFallback(dir,inputs);}
+        try{return new HighlightEdit.Result(assembleOnce(dir,shots),timeline);}
+        catch(IOException e){
+            // Corrupt/incompatible inputs can make the one-pass filter fail.
+            // The resilient old pass still returns gameplay, not an empty file.
+            return new HighlightEdit.Result(assembleFallback(dir,inputs.stream().map(HighlightEdit.Source::path).toList()),"");
+        }
     }
     private static String probe(Path source,String entries)throws Exception {
         Process p=new ProcessBuilder("ffprobe","-v","error","-protocol_whitelist","file,pipe","-show_entries",entries,"-of","default=noprint_wrappers=1",source.toString()).redirectErrorStream(true).start();
@@ -67,19 +76,26 @@ final class HighlightMontage {
         if(p.exitValue()!=0)throw new IOException("Probe failed");
         return out;
     }
-    private static Path remux(Path dir,List<Path> inputs)throws Exception {
+    private static Path remux(Path dir,List<HighlightEdit.Shot> shots)throws Exception {
         String signature=null;StringBuilder list=new StringBuilder();
-        for(Path source:inputs){
-            String spec=probe(source,"stream=codec_name,profile,width,height,pix_fmt,sample_rate,channels,time_base");
+        Map<Path,String> signatures=new HashMap<>();Map<Path,Double> durations=new HashMap<>();
+        for(HighlightEdit.Shot shot:shots){
+            Path source=shot.source().path();
+            String spec=signatures.get(source);
+            if(spec==null){spec=probe(source,"stream=codec_name,profile,width,height,pix_fmt,sample_rate,channels,time_base");signatures.put(source,spec);}
             if(!spec.contains("codec_name=h264")||!spec.contains("codec_name=aac")||!spec.contains("width=1920")||!spec.contains("height=1080")||!spec.contains("pix_fmt=yuv420p"))
                 throw new IOException("Incompatible media");
             if(signature!=null&&!signature.equals(spec))throw new IOException("Different formats");
             signature=spec;
-            String duration=probe(source,"format=duration");
-            double seconds;
-            try{seconds=Double.parseDouble(duration.trim().substring("duration=".length()));}catch(Exception e){throw new IOException("Invalid duration");}
-            if(seconds<4.99)throw new IOException("Short source");
-            list.append("file '").append(source.getFileName()).append("'\ninpoint 0\noutpoint 5\nduration 5\n");
+            Double seconds=durations.get(source);
+            if(seconds==null){
+                String duration=probe(source,"format=duration");
+                try{seconds=Double.parseDouble(duration.trim().substring("duration=".length()));}catch(Exception e){throw new IOException("Invalid duration");}
+                durations.put(source,seconds);
+            }
+            if(seconds<shot.ms()/1000.0-.01)throw new IOException("Short source");
+            String length=HighlightEdit.seconds(shot.ms());
+            list.append("file '").append(source.getFileName()).append("'\ninpoint 0\noutpoint ").append(length).append("\nduration ").append(length).append("\n");
         }
         Path playlist=dir.resolve("fast-concat.txt");Files.writeString(playlist,list);
         Path output=dir.resolve("clip.mp4");
@@ -89,27 +105,26 @@ final class HighlightMontage {
         catch(NumberFormatException e){throw new IOException("Invalid output duration");}
         return output;
     }
-    private static Path assembleOnce(Path dir,List<Path> inputs)throws Exception {
-        List<Path> sources=inputs.stream().limit(MAX_SEGMENTS).toList();
+    private static Path assembleOnce(Path dir,List<HighlightEdit.Shot> shots)throws Exception {
         List<String> args=new ArrayList<>();
         StringBuilder graph=new StringBuilder(), concat=new StringBuilder();
         Map<Path,Boolean> audioTracks=new HashMap<>();
-        for(int i=0;i<MAX_SEGMENTS;i++){
-            Path source=sources.get(i%sources.size());
+        for(int i=0;i<shots.size();i++){
+            HighlightEdit.Shot shot=shots.get(i);Path source=shot.source().path();String length=HighlightEdit.seconds(shot.ms());
             // Repeat actual moving footage for extremely short games, not a still image.
             args.addAll(List.of("-threads","1","-protocol_whitelist","file,pipe","-stream_loop","-1","-i",source.toString()));
-            String v="["+i+":v]scale="+WIDTH+":"+HEIGHT+":force_original_aspect_ratio=decrease:flags=bilinear,pad="+WIDTH+":"+HEIGHT+":(ow-iw)/2:(oh-ih)/2,fps="+FPS+",setsar=1,tpad=stop_mode=clone:stop_duration=5,trim=duration=5,setpts=PTS-STARTPTS";
-            if(i>=sources.size()&&Files.isRegularFile(Path.of(FONT)))v+=",drawtext=fontfile="+FONT+":text=ПОВТОР:fontsize=32:fontcolor=white:box=1:boxcolor=black@0.65:boxborderw=10:x=32:y=32";
+            String v="["+i+":v]scale="+WIDTH+":"+HEIGHT+":force_original_aspect_ratio=decrease:flags=bilinear,pad="+WIDTH+":"+HEIGHT+":(ow-iw)/2:(oh-ih)/2,fps="+FPS+",setsar=1,tpad=stop_mode=clone:stop_duration=5,trim=duration="+length+",setpts=PTS-STARTPTS";
+            if(shot.replay()&&Files.isRegularFile(Path.of(FONT)))v+=",drawtext=fontfile="+FONT+":text=ПОВТОР:fontsize=32:fontcolor=white:box=1:boxcolor=black@0.65:boxborderw=10:x=32:y=32";
             graph.append(v).append("[v").append(i).append("];");
             Boolean audio=audioTracks.get(source);
             if(audio==null){audio=hasAudio(source);audioTracks.put(source,audio);}
-            if(audio)graph.append("[").append(i).append(":a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=5,asetpts=PTS-STARTPTS");
-            else graph.append("anullsrc=r=48000:cl=stereo,atrim=duration=5,asetpts=PTS-STARTPTS");
+            if(audio)graph.append("[").append(i).append(":a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=").append(length).append(",asetpts=PTS-STARTPTS");
+            else graph.append("anullsrc=r=48000:cl=stereo,atrim=duration=").append(length).append(",asetpts=PTS-STARTPTS");
             graph.append("[a").append(i).append("];");
             concat.append("[v").append(i).append("][a").append(i).append("]");
         }
         args.addAll(List.of("-i",logo(dir).toString()));
-        graph.append(concat).append("concat=n=6:v=1:a=1[scene][sound];[6:v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto[v]");
+        graph.append(concat).append("concat=n=").append(shots.size()).append(":v=1:a=1[scene][sound];[").append(shots.size()).append(":v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto[v]");
         Path output=dir.resolve("clip.mp4");
         args.addAll(List.of("-filter_complex",graph.toString(),"-map","[v]","-map","[sound]","-t","30"));
         // One encode instead of six encodes plus a second full-length encode.
@@ -148,13 +163,24 @@ final class HighlightMontage {
         run(dir,args.toArray(String[]::new));
         return output;
     }
-    static Path vertical(Path dir,Path source)throws Exception {
+    static Path vertical(Path dir,Path source)throws Exception {return vertical(dir,source,"");}
+    static Path vertical(Path dir,Path source,String focusTrack)throws Exception {
         Path out=dir.resolve("portrait.mp4");
-        // No crop of the GAME: all teams, word, timer and arsenal remain visible.
-        List<String> args=new ArrayList<>(List.of("-threads","1","-i",source.toString(),"-filter_complex",
-                "[0:v]split=2[bg][fg];[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=18:3,scale=1080:1920,eq=brightness=-0.12:saturation=0.72[b];[fg]scale=1080:-2:flags=lanczos[f];[b][f]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30[v]",
+        boolean tracked=!HighlightEdit.points(focusTrack,HighlightEdit.TOTAL,180).isEmpty();
+        String crop=tracked?"crop=480:360:x='"+HighlightEdit.cropExpression(focusTrack,true)+"':y='"+HighlightEdit.cropExpression(focusTrack,false)+"'":
+                "crop=960:720:(iw-ow)/2:(ih-oh)/2";
+        // Editorial two-plan portrait: the complete original live game remains
+        // visible below the reaction, including the word, timer, camp and
+        // diversions. The top image follows the recorded safe camera geometry.
+        // Allow room at the edges and bottom for a social app's own controls.
+        String graph="[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,split=3[bg][wide][detail];"
+                +"[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=18:3,scale=1080:1920,eq=brightness=-0.30:saturation=0.68[b];"
+                +"[wide]scale=1024:576:flags=lanczos[w];[detail]"+crop+",scale=1024:768:flags=lanczos[d];"
+                +"[b]drawbox=x=24:y=134:w=1032:h=776:color=0xefd39c:t=4,drawbox=x=24:y=958:w=1032:h=584:color=0xefd39c:t=4[frame];"
+                +"[frame][d]overlay=28:138[front];[front][w]overlay=28:962[scene];[1:v]scale=96:-1[brand];[scene][brand]overlay=(W-w)/2:18,setsar=1,fps=30[v]";
+        List<String> args=new ArrayList<>(List.of("-threads","1","-i",source.toString(),"-i",logo(dir).toString(),"-filter_complex",graph,
                 "-map","[v]","-map","0:a:0","-t","30"));
-        args.addAll(videoOptions("22","4500k","9000k"));
+        args.addAll(videoOptions("22","5500k","11000k"));
         args.addAll(List.of("-c:a","aac","-b:a","128k","-movflags","+faststart",out.toString()));
         run(dir,args.toArray(String[]::new));return out;
     }

@@ -1,0 +1,95 @@
+package ru.hothat.highlight;
+
+import java.nio.file.Path;
+import java.util.*;
+
+/** Small, validated metadata for the actual capture. No participant IDs or media here. */
+final class HighlightEdit {
+    record Point(int ms,int x,int y){}
+    record Source(Path path,String track,double hook,double score){}
+    record Shot(Source source,int ms,boolean replay){}
+    record Result(Path video,String focusTrack){}
+    static final int TOTAL=30000,SEGMENT=5000,TEASER=1500;
+    private static final Point CENTER=new Point(0,960,540);
+    static List<Point> points(String raw,int maxTime,int maxSamples){
+        if(raw==null||raw.length()>12000)return List.of();
+        List<Point> result=new ArrayList<>();
+        int last=-1;
+        for(String row:raw.split(";")){
+            if(result.size()>=maxSamples)break;
+            if(!row.matches("\\d{1,5}:\\d{1,4}:\\d{1,4}"))continue;
+            String[] p=row.split(":");int t=Integer.parseInt(p[0]),x=Integer.parseInt(p[1]),y=Integer.parseInt(p[2]);
+            if(t<0||t>maxTime||t<=last||x<0||x>1920||y<0||y>1080)continue;
+            result.add(new Point(t,x,y));last=t;
+        }
+        return result;
+    }
+    static String sanitize(String raw,int duration){
+        return serialize(points(raw,Math.min(7000,duration),22));
+    }
+    private static String serialize(List<Point> p){
+        return String.join(";",p.stream().map(a->a.ms+":"+a.x+":"+a.y).toList());
+    }
+    static List<Shot> plan(List<Source> sources){
+        if(sources.isEmpty())return List.of();
+        List<Source> originals=sources.stream().limit(6).toList();
+        Source first=originals.get(0);
+        // Choose an energetic opening (early capture activity rather than
+        // votes spread across lead-in frames). Preserve the complete episode
+        // afterwards: the teaser is a 1.5s cold open, not a chronological cut.
+        Source hook=originals.stream().max(Comparator.comparingDouble(s->s.hook*1.6+s.score*.55)).orElse(first);
+        List<Shot> result=new ArrayList<>();int remaining=TOTAL;
+        if(originals.size()>1&&hook!=first&&(hook.hook>first.hook+5||hook.score>first.score+12)){
+            result.add(new Shot(hook,TEASER,false));remaining-=TEASER;
+        }
+        int index=0;
+        while(remaining>0){
+            int amount=Math.min(remaining,SEGMENT);
+            result.add(new Shot(originals.get(index%originals.size()),amount,index>=originals.size()));
+            remaining-=amount;index++;
+        }
+        return result;
+    }
+    static String timeline(List<Shot> shots){
+        List<Point> output=new ArrayList<>();int offset=0;
+        boolean any=shots.stream().anyMatch(s->!points(s.source.track,7000,22).isEmpty());
+        if(!any)return "";
+        for(Shot shot:shots){
+            List<Point> p=points(shot.source.track,7000,22);
+            Point initial=p.isEmpty()?CENTER:p.get(0);
+            output.add(new Point(offset,initial.x,initial.y));
+            Point last=initial;
+            for(Point point:p){
+                if(point.ms==0||point.ms>=shot.ms)continue;
+                output.add(new Point(offset+point.ms,point.x,point.y));last=point;
+            }
+            // Hold focus through the end of each shot. In particular, do not
+            // interpolate across a hard editorial cut into another team.
+            if(shot.ms>1)output.add(new Point(offset+shot.ms-1,last.x,last.y));
+            offset+=shot.ms;
+        }
+        return serialize(output);
+    }
+    static String cropExpression(String track,boolean x){
+        List<Point> p=points(track,TOTAL,180);
+        if(p.isEmpty())return x?"(iw-ow)/2":"(ih-oh)/2";
+        int crop=x?480:360,max=x?1920-crop:1080-crop;
+        // Fixed 4:3 crop follows the actual recorded inset/seat. Build a
+        // balanced expression tree so a busy 30s clip cannot exceed FFmpeg's
+        // expression parser recursion limit. A large move is a camera cut;
+        // a small move eases over at most 230ms.
+        String initial=Integer.toString(value(p.get(0),x,crop,max)),last=Integer.toString(value(p.get(p.size()-1),x,crop,max));
+        if(p.size()==1)return initial;
+        return "if(lt(t,"+seconds(p.get(0).ms)+"),"+initial+",if(lt(t,"+seconds(p.get(p.size()-1).ms)+"),"+range(p,0,p.size()-1,x,crop,max)+","+last+"))";
+    }
+    private static String range(List<Point> p,int lo,int hi,boolean x,int crop,int max){
+        if(hi-lo>1){int mid=(lo+hi)/2;return "if(lt(t,"+seconds(p.get(mid).ms)+"),"+range(p,lo,mid,x,crop,max)+","+range(p,mid,hi,x,crop,max)+")";}
+        Point a=p.get(lo),b=p.get(hi);int start=value(a,x,crop,max),end=value(b,x,crop,max);
+        double dist=Math.hypot(a.x-b.x,a.y-b.y);int span=Math.min(230,b.ms-a.ms),onset=b.ms-span;
+        if(start==end||dist>180||span<30)return Integer.toString(start);
+        String progress="(t-"+seconds(onset)+")/"+seconds(span);
+        return "if(lt(t,"+seconds(onset)+"),"+start+","+start+"+("+ (end-start)+")*("+progress+")*("+progress+")*(3-2*("+progress+")))";
+    }
+    private static int value(Point p,boolean x,int crop,int max){return Math.max(0,Math.min(max,(x?p.x:p.y)-crop/2));}
+    static String seconds(int ms){return String.format(Locale.ROOT,"%.3f",ms/1000.0);}
+}

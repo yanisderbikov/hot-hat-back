@@ -16,4 +16,12 @@ class HighlightSelectionTest {
         var selected=HighlightSelection.choose(ranked,List.of(mark(13000,"a"),mark(14000,"a"),mark(58000,"b"),mark(59000,"c")),4);
         assertTrue(selected.contains(piece(50000)));assertTrue(selected.contains(piece(55000)));assertTrue(selected.contains(piece(60000)));
     }
+    @Test void strongestEpisodeFirstWithoutBreakingItsChronology(){
+        var weak=Map.<String,Object>of("start_ms",1000L,"duration_ms",5000,"rank",5);
+        var lead=Map.<String,Object>of("start_ms",50000L,"duration_ms",5000,"rank",12);
+        var peak=Map.<String,Object>of("start_ms",55000L,"duration_ms",5000,"rank",190);
+        var trail=Map.<String,Object>of("start_ms",60000L,"duration_ms",5000,"rank",30);
+        var selected=HighlightSelection.choose(List.of(peak,trail,lead,weak),List.of(),4);
+        assertEquals(List.of(lead,peak,trail,weak),selected);
+    }
 }
