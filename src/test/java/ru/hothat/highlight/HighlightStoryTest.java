@@ -33,6 +33,14 @@ class HighlightStoryTest {
         assertEquals(times.stream().sorted().toList(),times);
         for(var cut:edit)if(HighlightStory.info(cut.row()).kind()==1)assertTrue(cut.until()>=3800);
     }
+    @Test void continuousNoiseCannotMonopolizeTheReel(){
+        var rows=new ArrayList<Map<String,Object>>();
+        for(int i=0;i<3;i++)rows.add(piece(i*6600,3,1,77,i>0,"1".repeat(i==2?125:132)+(i==2?"0000000":"")));
+        for(int i=0;i<12;i++)rows.add(piece(40000+i*12000,i%2==0?1:9,i%4+1,61,false,"1".repeat(79)+"000000"));
+        var edit=HighlightStory.edit(rows,List.of());
+        assertTrue(edit.size()>=6);
+        assertFalse(edit.stream().anyMatch(c->HighlightStory.start(c.row())<20000));
+    }
     @Test void damagedMetadataUsesVerifiedAudio(){
         assertEquals("0:0:0:0:1100",HighlightStory.clean("12:1:1:0:bad",500,"1100"));
         assertEquals("",HighlightStory.clean("5:1:1:0:1",6600,""));

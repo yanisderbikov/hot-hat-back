@@ -57,9 +57,9 @@ final class HighlightMontage {
         if(inputs.isEmpty())throw new IOException("No decodable gameplay footage");
         List<HighlightEdit.Shot> shots=HighlightEdit.plan(inputs);
         String timeline=HighlightEdit.timeline(shots);
-        // Preserve the cheap, high-quality H264/AAC remux path. The short
-        // cold-open teaser starts on the independent segment's first frame.
-        if(shots.stream().allMatch(x->!x.replay()&&x.source().fromMs()==0&&(x.source().takeMs()==0||x.source().takeMs()==x.ms())&&x.source().path().getFileName().toString().endsWith(".branded.mp4"))){
+        // Most hardware-encoded clips can keep their original H264 frames.
+        // Fit complete shots by retiming timestamps and only encoding audio.
+        if(shots.stream().allMatch(x->!x.replay()&&x.source().fromMs()==0&&x.source().path().getFileName().toString().endsWith(".branded.mp4"))){
             try{return new HighlightEdit.Result(remux(dir,shots),timeline);}catch(IOException ignored){}
         }
         try{return new HighlightEdit.Result(assembleOnce(dir,shots),timeline);}
@@ -86,6 +86,8 @@ final class HighlightMontage {
         return out;
     }
     private static Path remux(Path dir,List<HighlightEdit.Shot> shots)throws Exception {
+        int total=shots.stream().mapToInt(shot->shot.source().takeMs()>0?shot.source().takeMs():shot.ms()).sum();
+        if(Math.abs(total-30000)>1750)throw new IOException("Large speed change");
         String signature=null;StringBuilder list=new StringBuilder();
         Map<Path,String> signatures=new HashMap<>();Map<Path,Double> durations=new HashMap<>();
         for(HighlightEdit.Shot shot:shots){
@@ -102,13 +104,20 @@ final class HighlightMontage {
                 try{seconds=Double.parseDouble(duration.trim().substring("duration=".length()));}catch(Exception e){throw new IOException("Invalid duration");}
                 durations.put(source,seconds);
             }
-            if(seconds<shot.ms()/1000.0-.01)throw new IOException("Short source");
-            String length=HighlightEdit.seconds(shot.ms());
+            int take=shot.source().takeMs()>0?shot.source().takeMs():shot.ms();
+            if(seconds<take/1000.0-.095)throw new IOException("Short source");
+            String length=HighlightEdit.seconds(take);
             list.append("file '").append(source.getFileName()).append("'\ninpoint 0\noutpoint ").append(length).append("\nduration ").append(length).append("\n");
         }
         Path playlist=dir.resolve("fast-concat.txt");Files.writeString(playlist,list);
         Path output=dir.resolve("clip.mp4");
-        run(dir,"-f","concat","-safe","0","-i",playlist.toString(),"-map","0:v:0","-map","0:a:0","-c","copy","-t","30","-movflags","+faststart",output.toString());
+        if(total==30000){
+            run(dir,"-f","concat","-safe","0","-i",playlist.toString(),"-map","0:v:0","-map","0:a:0","-c","copy","-t","30","-movflags","+faststart",output.toString());
+        }else{
+            run(dir,"-f","concat","-safe","0","-itsscale:v",Double.toString(30000.0/total),"-i",playlist.toString(),
+                    "-map","0:v:0","-map","0:a:0","-c:v","copy","-af","aresample=async=1:first_pts=0,atempo="+(total/30000.0)+",apad,atrim=duration=30",
+                    "-c:a","aac","-b:a","128k","-t","30","-movflags","+faststart",output.toString());
+        }
         String duration=probe(output,"format=duration");
         try{if(Math.abs(Double.parseDouble(duration.trim().substring("duration=".length()))-30)>.05)throw new IOException("Duration mismatch");}
         catch(NumberFormatException e){throw new IOException("Invalid output duration");}
@@ -151,7 +160,9 @@ final class HighlightMontage {
         Path output=dir.resolve("clip.mp4");
         args.addAll(List.of("-filter_complex",graph.toString(),"-map","[v]","-map","[sound]","-t","30"));
         // One encode instead of six encodes plus a second full-length encode.
-        args.addAll(videoOptions("21","5500k","11000k"));
+        var options=new ArrayList<>(videoOptions("21","5500k","11000k"));
+        if(shots.get(0).source().takeMs()>0)Collections.replaceAll(options,"superfast","ultrafast");
+        args.addAll(options);
         args.addAll(List.of("-c:a","aac","-b:a","128k","-movflags","+faststart",output.toString()));
         run(dir,args.toArray(String[]::new));return output;
     }

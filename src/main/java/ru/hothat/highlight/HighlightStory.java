@@ -47,11 +47,16 @@ final class HighlightStory {
             var best=pool.stream().max(Comparator.comparingDouble(row->{
                 Info tag=tags.get(row);
                 double value=n(row,"rank");
-                if(!seen.contains(tag.activity())&&tag.kind>0)value+=32;
+                if(!seen.contains(tag.activity())&&tag.kind>0)value+=45;
+                // Keep room for complete, concise exchanges. Long linked
+                // chains otherwise occupy all 16 slots before we can edit.
+                if(!tag.continuation&&!tag.speakingAtEnd()&&length(row)<5300)value+=8;
+                if(tag.continuation||tag.speakingAtEnd())value-=4;
+                if(tag.kind==0&&n(row,"score")<12)value-=16;
                 if(!teams.contains(tag.team))value+=15;
-                if(!times.contains(start(row)/25000))value+=7;
+                if(!times.contains(start(row)/25000))value+=11;
                 for(var old:kept){
-                    if(near(row,old)&&tags.get(old).continuation||near(old,row)&&tag.continuation)value+=45;
+                    if(near(row,old)&&tags.get(old).continuation||near(old,row)&&tag.continuation)value+=24;
                 }
                 return value;
             })).orElseThrow();
@@ -133,12 +138,15 @@ final class HighlightStory {
                 Scene s=scenes.get(i);
                 long team=1L<<s.team,who=1L<<s.subject;
                 value+=(s.quality-40)*s.ms/4300.0+Integer.bitCount(s.kind&~kinds)*20;
-                if(s.broken)value-=160;
+                if(s.broken)value-=225;
+                value-=Math.max(0,s.ms-6300)*.011+Math.max(0,s.ms-9150)*.015;
+                if(s.ms>=1900&&s.ms<=5450)value+=9;
+                if(s.kind==0&&s.quality<16)value-=26;
                 if(s.team>0&&(team&teams)==0)value+=14;
                 if(s.subject>0&&(who&subjects)==0)value+=7;
                 if(previous!=null){
-                    if(s.kind==previous.kind)value-=12;
-                    if(s.team>0&&s.team==previous.team)value-=8;
+                    if(s.kind==previous.kind)value-=7;
+                    if(s.team>0&&s.team==previous.team)value-=6;
                     if(s.subject>0&&s.subject==previous.subject)value-=6;
                     if(Math.abs(s.time-previous.time)<8500)value-=6;
                     if(((s.kind^previous.kind)&2)!=0)value+=5;
@@ -146,6 +154,8 @@ final class HighlightStory {
                 previous=s;kinds|=s.kind;teams|=team;subjects|=who;
                 i=rest==0?-1:Integer.numberOfTrailingZeros(rest);rest&=rest-1;
             }
+            int episodes=Integer.bitCount(set);
+            value+=Math.min(7,episodes)*9-Math.max(0,episodes-9)*9;
             if(value>best){best=value;chosen=set;first=opener;}
         }
         List<Cut> result=new ArrayList<>();
