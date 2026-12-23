@@ -27,8 +27,8 @@ class HighlightMontageTest {
         var photo=dir.resolve("award.jpg");
         var shots=HighlightMontage.plan(java.util.Collections.nCopies(6,source),photo);
         assertEquals(30000,shots.stream().mapToInt(HighlightEdit.Shot::ms).sum());
-        assertEquals(1600,shots.getLast().ms());
-        assertEquals(photo,shots.getLast().source().path());
+        assertEquals(1600,shots.get(shots.size()-1).ms());
+        assertEquals(photo,shots.get(shots.size()-1).source().path());
         assertTrue(shots.subList(0,6).stream().allMatch(s->s.source().equals(source)));
         assertTrue(HighlightMontage.plan(List.of(source),null).stream().noneMatch(s->s.source().path().equals(photo)));
     }

@@ -302,7 +302,7 @@ public class GameHighlights {
             }
             Path photo=null;
             if(!photos.isEmpty())try{
-                photo=Files.write(work.resolve("awards.jpg"),store.get(photos.getFirst()));
+                photo=Files.write(work.resolve("awards.jpg"),store.get(photos.get(0)));
             }catch(Exception e){log.warn("No award still available for {}",id);}
             List<HighlightEdit.Source> files=new ArrayList<>();
             try{for(var job:pending){try{var source=job.get(12,java.util.concurrent.TimeUnit.SECONDS);if(source!=null)files.add(source);}catch(Exception e){job.cancel(true);}}}
