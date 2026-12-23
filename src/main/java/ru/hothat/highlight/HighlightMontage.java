@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit;
 /** CPU-bounded Full HD montage, preserving the actual recorded game scene. */
 final class HighlightMontage {
     static final int LENGTH=30, SEGMENT=5, MAX_SEGMENTS=6, WIDTH=1920, HEIGHT=1080, FPS=30;
+    private static final String PHOTO_AT=HighlightEdit.seconds(HighlightEdit.TOTAL-HighlightFinale.MS);
     private static final String FONT="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
 
     static void run(Path dir,String... args)throws Exception {
@@ -86,24 +87,47 @@ final class HighlightMontage {
         return createEdited(dir,inputs.stream().map(p->new HighlightEdit.Source(p,"",0,0)).toList()).video();
     }
     static HighlightEdit.Result createEdited(Path dir,List<HighlightEdit.Source> inputs)throws Exception {
+        return createEdited(dir,inputs,null);
+    }
+    // Reserve exactly 48 output frames. Keep each selected speech interval
+    // complete and distribute the small speed change over the whole game.
+    static List<HighlightEdit.Shot> plan(List<HighlightEdit.Source> inputs,Path photo){
+        var shots=HighlightEdit.plan(inputs);
+        if(photo==null||shots.isEmpty())return shots;
+        List<HighlightEdit.Shot> result=new ArrayList<>();
+        int frames=(HighlightEdit.TOTAL-HighlightFinale.MS)*FPS/1000;
+        int elapsed=0,prior=0;
+        for(var shot:shots){
+            elapsed+=shot.ms();
+            int end=(int)Math.round(Math.round(frames*(double)elapsed/HighlightEdit.TOTAL)*1000.0/FPS);
+            var s=shot.source();
+            if(s.takeMs()==0)s=new HighlightEdit.Source(s.path(),s.track(),s.hook(),s.score(),s.peakMs(),s.fromMs(),shot.ms());
+            result.add(new HighlightEdit.Shot(s,end-prior,shot.replay()));
+            prior=end;
+        }
+        var still=new HighlightEdit.Source(photo,"",0,0,0,0,HighlightFinale.MS);
+        result.add(new HighlightEdit.Shot(still,HighlightFinale.MS,false));
+        return result;
+    }
+    static HighlightEdit.Result createEdited(Path dir,List<HighlightEdit.Source> inputs,Path photo)throws Exception {
         if(inputs.isEmpty())throw new IOException("No decodable gameplay footage");
-        List<HighlightEdit.Shot> shots=HighlightEdit.plan(inputs);
+        List<HighlightEdit.Shot> shots=plan(inputs,photo);
         String timeline=HighlightEdit.timeline(shots);
         // Most hardware-encoded clips can keep their original H264 frames.
         // Fit complete shots by retiming timestamps and only encoding audio.
-        if(shots.stream().allMatch(x->!x.replay()&&x.source().fromMs()==0&&x.source().path().getFileName().toString().endsWith(".branded.mp4"))){
+        if(photo==null&&shots.stream().allMatch(x->!x.replay()&&x.source().fromMs()==0&&x.source().path().getFileName().toString().endsWith(".branded.mp4"))){
             try{return new HighlightEdit.Result(remux(dir,shots),timeline);}catch(IOException ignored){}
         }
-        try{return new HighlightEdit.Result(assembleOnce(dir,shots),timeline);}
+        try{return new HighlightEdit.Result(assembleOnce(dir,shots,photo),timeline);}
         catch(IOException e){
-            if(inputs.get(0).takeMs()>0){
+            if(photo!=null||inputs.get(0).takeMs()>0){
                 // Discard only an unreadable source. Do not revert a planned
                 // dialogue edit to arbitrary fixed-length cuts.
                 var valid=new ArrayList<HighlightEdit.Source>();
                 for(var source:inputs)try{if(probe(source.path(),"stream=codec_type").contains("video"))valid.add(source);}catch(Exception ignored){}
                 if(valid.isEmpty()||valid.size()==inputs.size())throw e;
-                var retry=HighlightEdit.plan(valid);
-                return new HighlightEdit.Result(assembleOnce(dir,retry),HighlightEdit.timeline(retry));
+                var retry=plan(valid,photo);
+                return new HighlightEdit.Result(assembleOnce(dir,retry,photo),HighlightEdit.timeline(retry));
             }
             // Corrupt/incompatible inputs can make the one-pass filter fail.
             // The resilient old pass still returns gameplay, not an empty file.
@@ -155,12 +179,22 @@ final class HighlightMontage {
         catch(NumberFormatException e){throw new IOException("Invalid output duration");}
         return output;
     }
-    private static Path assembleOnce(Path dir,List<HighlightEdit.Shot> shots)throws Exception {
+    private static Path assembleOnce(Path dir,List<HighlightEdit.Shot> shots,Path photo)throws Exception {
         List<String> args=new ArrayList<>();
         StringBuilder graph=new StringBuilder(), concat=new StringBuilder();
         Map<Path,Boolean> audioTracks=new HashMap<>();
         for(int i=0;i<shots.size();i++){
             HighlightEdit.Shot shot=shots.get(i);Path source=shot.source().path();String length=HighlightEdit.seconds(shot.ms());
+            if(source.equals(photo)){
+                // Decode one JPEG, clone it on the frame grid. Never run the
+                // gameplay crop, repeat label or a second watermark on it.
+                args.addAll(List.of("-threads","1","-f","image2","-pattern_type","none","-framerate","30","-c:v","mjpeg","-i",source.toString()));
+                graph.append("[").append(i).append(":v]format=yuv420p,setsar=1,tpad=stop_mode=clone:stop=")
+                     .append(shot.ms()*FPS/1000-1).append(",setpts=PTS-STARTPTS[v").append(i).append("];")
+                     .append("anullsrc=r=48000:cl=stereo,atrim=duration=").append(length).append("[a").append(i).append("];");
+                concat.append("[v").append(i).append("][a").append(i).append("]");
+                continue;
+            }
             boolean planned=shot.source().takeMs()>0;
             String from=HighlightEdit.seconds(shot.source().fromMs());
             String take=planned?HighlightEdit.seconds(shot.source().takeMs()):length;
@@ -185,10 +219,11 @@ final class HighlightMontage {
             concat.append("[v").append(i).append("][a").append(i).append("]");
         }
         args.addAll(List.of("-i",logo(dir).toString()));
-        boolean alreadyBranded=shots.stream().allMatch(shot->shot.source().path().getFileName().toString().endsWith(".branded.mp4"));
+        boolean finale=photo!=null;
+        boolean alreadyBranded=shots.stream().limit(shots.size()-(finale?1:0)).allMatch(shot->shot.source().path().getFileName().toString().endsWith(".branded.mp4"));
         graph.append(concat).append("concat=n=").append(shots.size()).append(":v=1:a=1[scene][sound];");
         if(alreadyBranded)graph.append("[scene]fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30[v]");
-        else graph.append("[").append(shots.size()).append(":v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto,fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30[v]");
+        else graph.append("[").append(shots.size()).append(":v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto"+(finale?":enable='lt(t,"+PHOTO_AT+")'":"")+",fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30[v]");
         Path output=dir.resolve("clip.mp4");
         // Decode the selected sources only once for both outputs.
         String masterGraph=graph.toString();
@@ -246,6 +281,9 @@ final class HighlightMontage {
     }
     static Path vertical(Path dir,Path source)throws Exception {return vertical(dir,source,"");}
     static Path vertical(Path dir,Path source,String focusTrack)throws Exception {
+        return vertical(dir,source,focusTrack,false);
+    }
+    static Path vertical(Path dir,Path source,String focusTrack,boolean finale)throws Exception {
         Path out=dir.resolve("portrait.mp4");
         boolean tracked=!HighlightEdit.points(focusTrack,HighlightEdit.TOTAL,180).isEmpty();
         String crop=tracked?"crop=480:360:x='"+HighlightEdit.cropExpression(focusTrack,true)+"':y='"+HighlightEdit.cropExpression(focusTrack,false)+"'":
@@ -254,11 +292,17 @@ final class HighlightMontage {
         // visible below the reaction, including the word, timer, camp and
         // diversions. The top image follows the recorded safe camera geometry.
         // Allow room at the edges and bottom for a social app's own controls.
-        String graph="[0:v:0]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,split=3[bg][wide][detail];"
+        // At the awards replace the moving close-up and game inset with one
+        // complete stage, so the last camera position cannot crop a winner.
+        String until=finale?":enable='lt(t,"+PHOTO_AT+")'":"";
+        String graph="[0:v:0]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+                +(finale?"split=4[bg][wide][detail][photo];[photo]scale=1080:608:flags=fast_bilinear,setsar=1[stage];":"split=3[bg][wide][detail];")
                 +"[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=18:3,scale=1080:1920,eq=brightness=-0.30:saturation=0.68[b];"
                 +"[wide]scale=1024:576:flags=lanczos[w];[detail]"+crop+",scale=1024:768:flags=lanczos[d];"
-                +"[b]drawbox=x=24:y=134:w=1032:h=776:color=0xefd39c:t=4,drawbox=x=24:y=958:w=1032:h=584:color=0xefd39c:t=4[frame];"
-                +"[frame][d]overlay=28:138[front];[front][w]overlay=28:962[scene];[1:v]scale=96:-1[brand];[scene][brand]overlay=(W-w)/2:18,setsar=1,fps=30[v]";
+                +"[b]drawbox=x=24:y=134:w=1032:h=776:color=0xefd39c:t=4"+until+",drawbox=x=24:y=958:w=1032:h=584:color=0xefd39c:t=4"+until+"[frame];"
+                +"[frame][d]overlay=28:138"+until+"[front];[front][w]overlay=28:962"+until
+                +(finale?"[game];[game][stage]overlay=0:656:enable='gte(t,"+PHOTO_AT+")'":"")
+                +"[scene];[1:v]scale=96:-1[brand];[scene][brand]overlay=(W-w)/2:18,setsar=1,fps=30[v]";
         List<String> args=new ArrayList<>(List.of("-threads","1","-i",source.toString(),"-i",logo(dir).toString(),"-filter_complex",graph,
                 "-map","[v]","-map","0:a:0","-t","30"));
         args.addAll(videoOptions("22","5500k","11000k"));

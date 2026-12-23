@@ -30,7 +30,11 @@ public class HighlightController {
         return HighlightDevice.mobile(request.getHeader("User-Agent"), request.getHeader("Sec-CH-UA-Mobile"));
     }
     @Schema(description="Завершение участия в записи")
-    public record Finish(@Schema(description="Игрок покидает комнату") boolean leaving){}
+    public record Finish(@Schema(description="Игрок покидает комнату") boolean leaving,
+                         @Schema(description="Финальный кадр награждения, JPEG 1920×1080 в Base64") String awards,
+                         @Schema(description="Участники, чьи камеры вошли в кадр") List<String> awardUids) {
+        public Finish(boolean leaving){this(leaving,null,null);}
+    }
     @Operation(summary="Создать или обновить участие в клипе")
     @PostMapping("/room/{roomId}/{game}/session")
     public Map<String,Object> session(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор игровой комнаты") @PathVariable String roomId,@Parameter(description="Номер игры в комнате") @PathVariable int game,@RequestBody Session body, HttpServletRequest request){
@@ -43,7 +47,10 @@ public class HighlightController {
     @PostMapping("/{id}/finish")
     public ResponseEntity<Void> finish(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id,@RequestBody Finish body, HttpServletRequest request){
         // An older installed app may still send finish on page exit.
-        if(!mobile(request))highlights.finish(user,id,body.leaving());
+        if(!mobile(request)){
+            if(body.awards()==null || body.leaving())highlights.finish(user,id,body.leaving());
+            else highlights.finish(user,id,false,body.awards(),body.awardUids());
+        }
         return ResponseEntity.noContent().build();
     }
     @Operation(summary="Принять короткий фрагмент")

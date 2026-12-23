@@ -142,6 +142,29 @@ public class GameHighlights {
         db.update("INSERT INTO hh_highlight_mark(game_id,uid,at_ms,bucket) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",id,u.uid(),now,now/3000);
     }
     public void finish(HotHatUser u,String id,boolean leaving) {
+        finish(u,id,leaving,null,null);
+    }
+
+    private void storeFinale(String id,String uid,String awards,List<String> cameraUids) {
+        if(awards==null||cameraUids==null||cameraUids.size()>10)return;
+        byte[] bytes=HighlightFinale.jpeg(awards);
+        if(bytes==null)return;
+        // A revocation can race the desktop's last heartbeat. Fail closed.
+        var allowed=db.queryForList("SELECT uid FROM hh_highlight_player WHERE game_id=? AND consent AND NOT bot",String.class,id);
+        if(!allowed.containsAll(cameraUids))return;
+        String key="highlights/"+id+"/tmp/"+uuid()+".jpg";
+        store.put(key,bytes,"image/jpeg");
+        try {
+            int stored=db.update("""
+                INSERT INTO hh_highlight_segment(game_id,segment_id,start_ms,duration_ms,score,object_key)
+                SELECT id,?,0,?,0,? FROM hh_highlight_game WHERE id=? AND status='capture' AND recorder_uid=?
+                ON CONFLICT(game_id,segment_id) DO NOTHING
+                """,HighlightFinale.SEGMENT,HighlightFinale.MS,key,id,uid);
+            if(stored==0)safeDelete(key);
+        }catch(RuntimeException failure){safeDelete(key);throw failure;}
+    }
+
+    public void finish(HotHatUser u,String id,boolean leaving,String awards,List<String> cameraUids) {
         Map<String,Object> g=authorized(u,id);
         if(!member(id,u.uid())) throw bad("HIGHLIGHT_PLAYER_ONLY",403);
         Optional<Room> r=rooms.getById(str(g.get("room_id")));
@@ -151,7 +174,12 @@ public class GameHighlights {
             // The elected recorder calls finish only after flushing its segments.
             // Other clients cannot prematurely close the upload window.
             if(u.uid().equals(g.get("recorder_uid"))) {
-                db.update("UPDATE hh_highlight_game SET ready_after=now() WHERE id=? AND status='capture'",id);
+                if(!leaving && awards!=null && "capture".equals(g.get("status")) && r.isPresent()
+                    && "finished".equals(r.get().getPhase()) && Objects.equals(r.get().getGameNumber(),((Number)g.get("game_number")).intValue())){
+                    try{storeFinale(id,u.uid(),awards,cameraUids);}
+                    catch(Exception e){log.warn("Optional award still unavailable for {}",id);}
+                }
+                db.update("UPDATE hh_highlight_game SET ready_after=now() WHERE id=? AND status='capture' AND recorder_uid=?",id,u.uid());
                 tick();
             }
         } else if(leaving) {
@@ -162,7 +190,7 @@ public class GameHighlights {
         SELECT s.*, (s.score + s.hook_score * 0.12 + COALESCE((SELECT
             CASE WHEN count(DISTINCT m.uid)=0 THEN 0 ELSE 4 END FROM hh_highlight_mark m
         WHERE m.game_id=s.game_id AND m.at_ms BETWEEN s.start_ms+s.peak_ms-3500 AND s.start_ms+s.peak_ms+12000),0)) AS rank
-        FROM hh_highlight_segment s WHERE s.game_id=? ORDER BY rank DESC, s.start_ms DESC
+        FROM hh_highlight_segment s WHERE s.game_id=? AND s.segment_id<>'awards' ORDER BY rank DESC, s.start_ms DESC
         """;
     public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes) {segment(u,id,sid,start,duration,score,bytes,false);}
     public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes,boolean branded){segment(u,id,sid,start,duration,score,bytes,branded,0,"");}
@@ -256,6 +284,7 @@ public class GameHighlights {
             if(ranked.isEmpty()){db.update("UPDATE hh_highlight_game SET status='failed',failure='NO_FOOTAGE' WHERE id=?",id);return;}
             List<Map<String,Object>> marks=db.queryForList("SELECT uid,at_ms FROM hh_highlight_mark WHERE game_id=? ORDER BY at_ms",id);
             var chosen=HighlightStory.edit(ranked,marks);
+            var photos=db.queryForList("SELECT object_key FROM hh_highlight_segment WHERE game_id=? AND segment_id=?",String.class,id,HighlightFinale.SEGMENT);
             dir=Files.createTempDirectory("hh-highlight-");
             final Path work=dir;
             var pool=java.util.concurrent.Executors.newFixedThreadPool(3);
@@ -271,11 +300,23 @@ public class GameHighlights {
                     }catch(Exception e){log.warn("Unavailable highlight source");return null;}
                 }));
             }
+            Path photo=null;
+            if(!photos.isEmpty())try{
+                photo=Files.write(work.resolve("awards.jpg"),store.get(photos.getFirst()));
+            }catch(Exception e){log.warn("No award still available for {}",id);}
             List<HighlightEdit.Source> files=new ArrayList<>();
             try{for(var job:pending){try{var source=job.get(12,java.util.concurrent.TimeUnit.SECONDS);if(source!=null)files.add(source);}catch(Exception e){job.cancel(true);}}}
             finally{pool.shutdownNow();}
-            HighlightEdit.Result edit=HighlightMontage.createEdited(dir,files);
-            String base="highlights/"+id+"/";
+            HighlightEdit.Result edit;
+            if(photo!=null)try {
+                edit=HighlightMontage.createEdited(dir,files,photo);
+            }catch(Exception e){
+                log.warn("Retrying montage without optional final photo for {}",id);
+                Files.deleteIfExists(dir.resolve("screening.mp4"));
+                photo=null;
+                edit=HighlightMontage.createEdited(dir,files);
+            }else edit=HighlightMontage.createEdited(dir,files);
+            String base="highlights/"+id+(photo==null?"/":"/podium/");
             // Overlap the temporary preview with upload. Publishing the
             // master and enabling all controls is independent of its success.
             var previewJob=preparePreview(id,dir,edit.video());
@@ -293,6 +334,7 @@ public class GameHighlights {
                 // The worker must finish using the temporary input before cleanup.
                 previewJob.handle((data,error)->null).join();
             }
+            photos.forEach(this::safeDelete);
             for(Map<String,Object> s:ranked)safeDelete(str(s.get("object_key")));
             db.update("DELETE FROM hh_highlight_segment WHERE game_id=?",id);
         } catch(Exception e) {
@@ -369,7 +411,7 @@ public class GameHighlights {
         if(!"ready".equals(g.get("status")))throw bad("HIGHLIGHT_NOT_READY",409);
         if(!encoder.tryAcquire())throw bad("HIGHLIGHT_ENCODER_BUSY",429);
         Path dir=null;
-        try {dir=Files.createTempDirectory("hh-portrait-");Path in=dir.resolve("input.mp4");Files.write(in,store.get(str(g.get("output_key"))));Path movie=HighlightMontage.vertical(dir,in,str(g.get("focus_track")));
+        try {dir=Files.createTempDirectory("hh-portrait-");Path in=dir.resolve("input.mp4");Files.write(in,store.get(str(g.get("output_key"))));Path movie=HighlightMontage.vertical(dir,in,str(g.get("focus_track")),str(g.get("output_key")).contains("/podium/"));
             try{movie=HighlightMontage.cover(dir,movie,((Number)g.get("game_number")).intValue(),true);}
             catch(Exception e){log.warn("Portrait cover unavailable for {}",id,e);}
             return Files.readAllBytes(movie);}

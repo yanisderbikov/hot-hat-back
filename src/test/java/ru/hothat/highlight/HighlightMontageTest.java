@@ -22,6 +22,45 @@ class HighlightMontageTest {
         Path portrait=HighlightMontage.vertical(dir,output);
         verify(portrait,1080,1920);
     }
+    @Test void awardPhotoFollowsCompleteDialogueAndNeverEntersRanking(){
+        var source=new HighlightEdit.Source(dir.resolve("game.webm"),"0:500:210",5,40,600,100,5100);
+        var photo=dir.resolve("award.jpg");
+        var shots=HighlightMontage.plan(java.util.Collections.nCopies(6,source),photo);
+        assertEquals(30000,shots.stream().mapToInt(HighlightEdit.Shot::ms).sum());
+        assertEquals(1600,shots.getLast().ms());
+        assertEquals(photo,shots.getLast().source().path());
+        assertTrue(shots.subList(0,6).stream().allMatch(s->s.source().equals(source)));
+        assertTrue(HighlightMontage.plan(List.of(source),null).stream().noneMatch(s->s.source().path().equals(photo)));
+    }
+    @Test void rejectsInvalidOrOversizePhotosBeforeDecoding() throws Exception {
+        assertNull(HighlightFinale.jpeg(null));
+        assertNull(HighlightFinale.jpeg("!".repeat(400)));
+        assertNull(HighlightFinale.jpeg("A".repeat(1_000_001)));
+        for(int w:new int[]{80,1920}){
+            var bytes=new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(w,1080,1),"jpg",bytes);
+            byte[] actual=HighlightFinale.jpeg(java.util.Base64.getEncoder().encodeToString(bytes.toByteArray()));
+            if(w==1920)assertArrayEquals(bytes.toByteArray(),actual);else assertNull(actual);
+        }
+    }
+    @Test void awardIsTheClosingImageInTheMasterPreviewAndPortrait()throws Exception {
+        try{assumeTrue(new ProcessBuilder("ffmpeg","-version").start().waitFor(5,TimeUnit.SECONDS));}
+        catch(java.io.IOException e){assumeTrue(false,"FFmpeg not installed");}
+        Path still=dir.resolve("awards.jpg"),video=dir.resolve("game.webm");
+        HighlightMontage.run(dir,"-f","lavfi","-i","color=red:size=1920x1080","-frames:v","1","-threads","1",still.toString());
+        HighlightMontage.run(dir,"-f","lavfi","-i","color=blue:size=320x180","-t","5","-c:v","libvpx","-threads","1",video.toString());
+        var source=new HighlightEdit.Source(video,"0:400:400",10,50,100,0,5000);
+        var edit=HighlightMontage.createEdited(dir,java.util.Collections.nCopies(6,source),still);
+        Path portrait=HighlightMontage.vertical(dir,edit.video(),edit.focusTrack(),true);
+        for(Path movie:List.of(edit.video(),dir.resolve("screening.mp4"),portrait)){
+            boolean tall=movie.equals(portrait),screen=movie.getFileName().toString().equals("screening.mp4");
+            verify(movie,tall?1080:screen?768:1920,tall?1920:screen?432:1080);
+            Path frame=dir.resolve("last.png");
+            HighlightMontage.run(dir,"-ss","29.92","-i",movie.toString(),"-frames:v","1","-vf","crop=16:16","-threads","1",frame.toString());
+            var color=new java.awt.Color(javax.imageio.ImageIO.read(frame.toFile()).getRGB(8,8));
+            assertTrue(color.getRed()>220&&color.getBlue()<30);
+        }
+    }
     private static void verify(Path file,int width,int height)throws Exception {
         Process p=new ProcessBuilder("ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=width,height,r_frame_rate:format=duration","-of","default=noprint_wrappers=1",file.toString()).redirectErrorStream(true).start();
         assertTrue(p.waitFor(10,TimeUnit.SECONDS));
