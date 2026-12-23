@@ -60,7 +60,7 @@ public class SessionIssuer {
                 nickname,
                 nickname,
                 account.guest() ? AccountKind.GUEST : AccountKind.USER,
-                account.admin());
+                account.admin(), account.owner());
     }
 
     private SessionTokensView tokens(IdentityStore.Account account, String refreshToken) {

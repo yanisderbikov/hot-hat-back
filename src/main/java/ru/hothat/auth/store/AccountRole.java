@@ -36,9 +36,10 @@ import java.util.UUID;
 @Builder
 class AccountRole {
 
-    /** ADMIN | OWNER — набор закрыт ограничением базы. */
+    /** ADMIN | OWNER | DELEGATE — набор закрыт ограничением базы. */
     static final String ADMIN = "ADMIN";
     static final String OWNER = "OWNER";
+    static final String DELEGATE = "DELEGATE";
 
     @Id
     @Column(name = "player_id", nullable = false, updatable = false)

@@ -302,7 +302,7 @@ public class IdentityStore {
             granted.add(ROLE_OWNER);
             granted.add(ROLE_ADMIN);
         }
-        if (granted.contains("DELEGATE") && granted.contains(ROLE_ADMIN)) granted.add(ROLE_OWNER);
+        if (granted.contains(AccountRole.DELEGATE) && granted.contains(ROLE_ADMIN)) granted.add(ROLE_OWNER);
         return granted;
     }
 
@@ -503,7 +503,7 @@ public class IdentityStore {
                 // случайного гостя в администратора.
                 !guest && effective.contains(ROLE_ADMIN),
                 !guest && (effective.contains(ROLE_OWNER) ||
-                        (effective.contains(ROLE_ADMIN) && effective.contains("DELEGATE"))));
+                        (effective.contains(ROLE_ADMIN) && effective.contains(AccountRole.DELEGATE))));
     }
 
     private Set<String> rolesOf(UUID playerId) {
@@ -511,7 +511,7 @@ public class IdentityStore {
         for (AccountRole role : roles.findByPlayerId(playerId)) {
             granted.add(role.getRole());
         }
-        if (granted.contains("DELEGATE") && granted.contains(ROLE_ADMIN)) granted.add(ROLE_OWNER);
+        if (granted.contains(AccountRole.DELEGATE) && granted.contains(ROLE_ADMIN)) granted.add(ROLE_OWNER);
         return granted;
     }
 

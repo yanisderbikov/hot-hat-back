@@ -22,9 +22,9 @@ interface AccountRoles extends JpaRepository<AccountRole, AccountRoleId> {
     List<AccountRole> findByPlayerIdIn(Collection<UUID> playerIds);
 
     /**
-     * Кому выдано это право. Владелец у сервиса ровно один — это держит
+     * Кому выдано это право. Основной владелец у сервиса один — это держит
      * частичный уникальный индекс {@code ux_account_role_single_owner}, —
-     * поэтому список здесь либо пуст, либо из одной строки.
+     * поэтому только для OWNER возвращается не более одной строки.
      */
     List<AccountRole> findByRole(String role);
 }

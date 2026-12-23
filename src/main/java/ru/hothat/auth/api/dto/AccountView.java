@@ -43,5 +43,8 @@ public record AccountView(
          * администраторов лежит в настройках сервера и наружу не отдаётся.
          */
         @Schema(description = "Открыта ли консоль администратора", example = "false")
-        boolean admin) {
+        boolean admin,
+
+        @Schema(description = "Доступны ли функции владельца сервиса", example = "false")
+        boolean owner) {
 }

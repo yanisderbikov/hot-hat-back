@@ -11,6 +11,10 @@ import ru.hothat.common.validation.RoomId;
 import ru.hothat.config.HotHatUser;
 import ru.hothat.room.usecase.RoomAccessGuard;
 
+import ru.hothat.model.room.RoomPlayer;
+import ru.hothat.repository.GetterRoom;
+
+import java.util.List;
 import java.util.Map;
 
 /** SCRUM-77. Trusted owner identity for the existing LiveKit coordinator.
@@ -26,12 +30,18 @@ import java.util.Map;
 public class CampBannerOwnerController {
     private final AccountPort accounts;
     private final RoomAccessGuard access;
+    private final GetterRoom rooms;
 
     @GetMapping
-    public Map<String, String> owner(@AuthenticationPrincipal HotHatUser user,
+    public Map<String, Object> owner(@AuthenticationPrincipal HotHatUser user,
                                      @PathVariable @RoomId String roomId) {
         access.requireRoom(roomId);
         access.requireSeat(user, roomId);
-        return Map.of("uid", accounts.ownerUid().orElse(""));
+        // Keep uid for existing clients. Never publish delegated identities outside their room.
+        List<String> seated = rooms.getPlayers(roomId).stream().map(RoomPlayer::getUid).toList();
+        List<String> owners = accounts.accounts(seated).values().stream()
+                .filter(account -> !account.guest() && account.owner())
+                .map(AccountPort.Account::uid).toList();
+        return Map.of("uid", accounts.ownerUid().orElse(""), "uids", owners);
     }
 }
