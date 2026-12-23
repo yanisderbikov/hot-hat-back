@@ -77,7 +77,8 @@ public class GameHighlights {
     private Map<String,Object> authorized(HotHatUser u,String id) {
         registered(u); Map<String,Object> g=row(id); if(!u.owner()&&!member(id,u.uid())) throw bad("HIGHLIGHT_PLAYER_ONLY",403); return g;
     }
-    public Map<String,Object> session(HotHatUser user,String roomId,int game,Boolean consent,boolean capture) {
+    public Map<String,Object> session(HotHatUser user,String roomId,int game,Boolean consent,boolean capture,boolean viewerOnly) {
+        capture=capture&&!viewerOnly;
         registered(user);
         Room room=guard.requireRoom(roomId);
         RoomPlayer player=guard.requireMember(user,roomId);
@@ -86,6 +87,9 @@ public class GameHighlights {
         synchronized(lock) {
             List<Map<String,Object>> found=db.queryForList("SELECT * FROM hh_highlight_game WHERE room_id=? AND game_number=?",roomId,game);
             if(found.isEmpty()) {
+                // The first eligible desktop opens the shared session. Phone-only
+                // games must not leave a failed NO_FOOTAGE item in the archive.
+                if(!capture)return Map.of("status","no_recorder","capture",false);
                 if(!LIVE.contains(room.getPhase())) throw bad("HIGHLIGHT_GAME_NOT_ACTIVE",409);
                 db.update("INSERT INTO hh_highlight_game(id,room_id,game_number,room_name,host_uid,test_room) VALUES(?,?,?,?,?,?) ON CONFLICT(room_id,game_number) DO NOTHING",
                         uuid(),roomId,game,str(room.getName()),str(room.getCreatedBy()),Boolean.TRUE.equals(room.getIsTestRoom()));
@@ -94,10 +98,16 @@ public class GameHighlights {
             }
             Map<String,Object> g=found.get(0); String id=str(g.get("id"));
             addPlayer(id,player);
-            if(consent==null && user.owner() && Boolean.TRUE.equals(room.getIsTestRoom())) consent=true;
+            boolean live=LIVE.contains(room.getPhase());
+            if(!viewerOnly && user.owner() && Boolean.TRUE.equals(room.getIsTestRoom()) && live) {
+                if(consent==null)consent=true;
+                if(capture)db.update("UPDATE hh_highlight_player SET auto_test_profile=true WHERE game_id=? AND uid=? AND NOT auto_test_profile",id,user.uid());
+            }
             if(consent!=null && LIVE.contains(room.getPhase())) db.update("UPDATE hh_highlight_player SET consent=? WHERE game_id=? AND uid=?",consent,id,user.uid());
-            if("capture".equals(g.get("status"))) {
-                if(!LIVE.contains(room.getPhase())) {
+            // A phone can participate without touching a desktop's lease, even
+            // when both devices are signed into the same account.
+            if(!viewerOnly && "capture".equals(g.get("status"))) {
+                if(!live) {
                     db.update("UPDATE hh_highlight_game SET ready_after=COALESCE(ready_after,now()+interval '10 seconds') WHERE id=?",id);
                 } else {
                     db.update("UPDATE hh_highlight_game SET last_seen=now() WHERE id=? AND status='capture'",id);
@@ -105,13 +115,12 @@ public class GameHighlights {
                     if(capture) db.update("""
                         UPDATE hh_highlight_game SET recorder_uid=?,lease_until=now()+interval '18 seconds'
                         WHERE id=? AND status='capture' AND ready_after IS NULL
-                        AND (recorder_uid=? OR (lease_until IS NULL OR lease_until<now())
-                            AND (host_uid=? OR created_at<now()-interval '4 seconds'))
-                        """,user.uid(),id,user.uid(),user.uid());
+                        AND (recorder_uid=? OR lease_until IS NULL OR lease_until<now())
+                        """,user.uid(),id,user.uid());
                 }
             }
             g=row(id);
-            boolean recorder="capture".equals(g.get("status"))&&user.uid().equals(g.get("recorder_uid"))&&g.get("ready_after")==null;
+            boolean recorder=capture&&"capture".equals(g.get("status"))&&user.uid().equals(g.get("recorder_uid"))&&g.get("ready_after")==null;
             Map<String,Object> result=new LinkedHashMap<>();
             result.put("id",id); result.put("status",g.get("status")); result.put("capture",recorder);
             result.put("now",System.currentTimeMillis());
@@ -137,7 +146,7 @@ public class GameHighlights {
         if(!member(id,u.uid())) throw bad("HIGHLIGHT_PLAYER_ONLY",403);
         Optional<Room> r=rooms.getById(str(g.get("room_id")));
         boolean ended=r.isEmpty()||!LIVE.contains(r.get().getPhase())|| !Objects.equals(r.get().getGameNumber(),((Number)g.get("game_number")).intValue());
-        if(ended || leaving && Boolean.TRUE.equals(g.get("test_room")) && u.owner()) {
+        if(ended || leaving && Boolean.TRUE.equals(g.get("test_room")) && u.owner() && u.uid().equals(g.get("recorder_uid"))) {
             db.update("UPDATE hh_highlight_game SET ready_after=COALESCE(ready_after,now()+interval '12 seconds') WHERE id=? AND status='capture'",id);
             // The elected recorder calls finish only after flushing its segments.
             // Other clients cannot prematurely close the upload window.
@@ -332,7 +341,7 @@ public class GameHighlights {
         registered(u); if(archive&&!u.owner())throw bad("OWNER_ONLY",403);
         List<Map<String,Object>> games=archive
             ?db.queryForList("SELECT * FROM hh_highlight_game ORDER BY created_at DESC LIMIT 30 OFFSET ?",Math.max(0,offset))
-            :db.queryForList("SELECT g.* FROM hh_highlight_game g WHERE EXISTS(SELECT 1 FROM hh_highlight_save s WHERE s.game_id=g.id AND s.uid=?) OR (g.test_room AND ? AND EXISTS(SELECT 1 FROM hh_highlight_player p WHERE p.game_id=g.id AND p.uid=?)) ORDER BY g.created_at DESC LIMIT 30 OFFSET ?",u.uid(),u.owner(),u.uid(),Math.max(0,offset));
+            :db.queryForList("SELECT g.* FROM hh_highlight_game g WHERE EXISTS(SELECT 1 FROM hh_highlight_save s WHERE s.game_id=g.id AND s.uid=?) OR (g.test_room AND ? AND EXISTS(SELECT 1 FROM hh_highlight_player p WHERE p.game_id=g.id AND p.uid=? AND p.auto_test_profile)) ORDER BY g.created_at DESC LIMIT 30 OFFSET ?",u.uid(),u.owner(),u.uid(),Math.max(0,offset));
         return games.stream().map(g->dto(g,u,false)).toList();
     }
     public Map<String,Object> save(HotHatUser u,String id) {

@@ -1,5 +1,6 @@
 package ru.hothat.highlight;
 
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -23,21 +24,32 @@ import java.util.*;
 public class HighlightController {
     private final GameHighlights highlights;
     @Schema(description="Участие в автоматической записи клипа")
-    public record Session(@Schema(description="Согласие на включение камеры и микрофона") Boolean consent,@Schema(description="Клиент может записывать фрагменты") boolean capture){}
+    public record Session(@Schema(description="Согласие на включение камеры и микрофона") Boolean consent,@Schema(description="Клиент может записывать фрагменты") boolean capture,
+                          @Schema(description="Только доступ к общему клипу") boolean viewerOnly){}
+    private static boolean mobile(HttpServletRequest request) {
+        return HighlightDevice.mobile(request.getHeader("User-Agent"), request.getHeader("Sec-CH-UA-Mobile"));
+    }
     @Schema(description="Завершение участия в записи")
     public record Finish(@Schema(description="Игрок покидает комнату") boolean leaving){}
     @Operation(summary="Создать или обновить участие в клипе")
     @PostMapping("/room/{roomId}/{game}/session")
-    public Map<String,Object> session(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор игровой комнаты") @PathVariable String roomId,@Parameter(description="Номер игры в комнате") @PathVariable int game,@RequestBody Session body){return highlights.session(user,roomId,game,body.consent(),body.capture());}
+    public Map<String,Object> session(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор игровой комнаты") @PathVariable String roomId,@Parameter(description="Номер игры в комнате") @PathVariable int game,@RequestBody Session body, HttpServletRequest request){
+        return highlights.session(user,roomId,game,body.consent(),body.capture(),body.viewerOnly()||mobile(request));
+    }
     @Operation(summary="Отметить интересный момент")
     @PostMapping("/{id}/mark")
     public ResponseEntity<Void> mark(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id){highlights.mark(user,id);return ResponseEntity.noContent().build();}
     @Operation(summary="Завершить участие в клипе")
     @PostMapping("/{id}/finish")
-    public ResponseEntity<Void> finish(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id,@RequestBody Finish body){highlights.finish(user,id,body.leaving());return ResponseEntity.noContent().build();}
+    public ResponseEntity<Void> finish(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id,@RequestBody Finish body, HttpServletRequest request){
+        // An older installed app may still send finish on page exit.
+        if(!mobile(request))highlights.finish(user,id,body.leaving());
+        return ResponseEntity.noContent().build();
+    }
     @Operation(summary="Принять короткий фрагмент")
     @PostMapping(value="/{id}/segments",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ResponseEntity<Void> segment(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id,@Parameter(description="UUID фрагмента") @RequestParam String sid,@Parameter(description="Начало фрагмента, Unix timestamp мс") @RequestParam long start,@Parameter(description="Длительность фрагмента, мс") @RequestParam int duration,@Parameter(description="Оценка событий и реакции") @RequestParam double score,@Parameter(description="Самостоятельно воспроизводимый WebM или MP4") @RequestParam MultipartFile file,@RequestParam(defaultValue="false") boolean branded,@RequestParam(defaultValue="0") double hookScore,@RequestParam(defaultValue="") String focusTrack,@RequestParam(defaultValue="0") int peakMs,@RequestParam(defaultValue="") String story) throws Exception {
+    public ResponseEntity<Void> segment(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id,@Parameter(description="UUID фрагмента") @RequestParam String sid,@Parameter(description="Начало фрагмента, Unix timestamp мс") @RequestParam long start,@Parameter(description="Длительность фрагмента, мс") @RequestParam int duration,@Parameter(description="Оценка событий и реакции") @RequestParam double score,@Parameter(description="Самостоятельно воспроизводимый WebM или MP4") @RequestParam MultipartFile file,@RequestParam(defaultValue="false") boolean branded,@RequestParam(defaultValue="0") double hookScore,@RequestParam(defaultValue="") String focusTrack,@RequestParam(defaultValue="0") int peakMs,@RequestParam(defaultValue="") String story, HttpServletRequest request) throws Exception {
+        if(mobile(request))throw ApiException.of("HIGHLIGHT_DESKTOP_ONLY",403);
         if(file.getSize()>4_000_000)throw ApiException.of("HIGHLIGHT_INVALID_SEGMENT",400);
         highlights.segment(user,id,sid,start,duration,score,file.getBytes(),branded,hookScore,focusTrack,peakMs,story);return ResponseEntity.noContent().build();
     }
