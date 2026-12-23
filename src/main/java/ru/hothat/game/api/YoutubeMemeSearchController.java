@@ -36,8 +36,7 @@ import java.util.regex.Pattern;
 @RestController
 @Validated
 @RequiredArgsConstructor
-@RequestMapping("/api/v2/game/{roomId}/youtube-memes")
-@PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+@io.swagger.v3.oas.annotations.security.SecurityRequirement(name = "Bearer")
 public class YoutubeMemeSearchController {
 
     private static final Pattern VIDEO_ID = Pattern.compile("^[a-zA-Z0-9_-]{11}$");
@@ -54,13 +53,23 @@ public class YoutubeMemeSearchController {
     public record VideoResult(String id, String title, Long durationMs, String thumbnail, boolean embedRestricted) {}
     private record CachedSearch(long until, List<VideoResult> items, boolean hasMore) {}
 
-    @GetMapping("/search")
+    @GetMapping("/api/v2/game/{roomId}/youtube-memes/search")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public ResponseEntity<Map<String, Object>> search(
             @PathVariable @RoomId String roomId,
             @RequestParam("q") @Size(min = 1, max = 100) String text,
             @RequestParam(value = "offset", defaultValue = "0") @jakarta.validation.constraints.Min(0) @jakarta.validation.constraints.Max(60) int offset,
             @org.springframework.security.core.annotation.AuthenticationPrincipal
                     ru.hothat.config.HotHatUser user) {
+        return searchForArsenal(text, offset, user);
+    }
+
+    @GetMapping("/api/v2/media/segments/search")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<Map<String, Object>> searchForArsenal(
+            @RequestParam("q") @Size(min = 1, max = 100) String text,
+            @RequestParam(value = "offset", defaultValue = "0") @jakarta.validation.constraints.Min(0) @jakarta.validation.constraints.Max(60) int offset,
+            @org.springframework.security.core.annotation.AuthenticationPrincipal ru.hothat.config.HotHatUser user) {
         String query = text.strip();
         if (query.isBlank()) return ResponseEntity.badRequest().build();
         long now = System.currentTimeMillis();

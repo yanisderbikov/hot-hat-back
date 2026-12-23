@@ -17,10 +17,12 @@ import java.util.Set;
 public class MemeLibraryDirectory implements MemeLibraryPort {
 
     private final MemeStore memes;
+    private final ru.hothat.media.usecase.SegmentLibrary segments;
     private final MemeFileUrls urls;
 
     @Override
     public Optional<PlayableMeme> find(String memeId) {
+        if (memeId != null && memeId.startsWith("meme-cut-")) return segments.playable(memeId);
         return memes.find(memeId).filter(MemeStore.Card::active).map(this::view);
     }
 

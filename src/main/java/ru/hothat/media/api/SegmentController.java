@@ -1,0 +1,45 @@
+package ru.hothat.media.api;
+
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.*;
+import ru.hothat.config.HotHatUser;
+import ru.hothat.media.usecase.SegmentLibrary;
+import java.util.List;
+import java.util.Map;
+
+@RestController
+@RequiredArgsConstructor
+@Validated
+@SecurityRequirement(name="Bearer")
+@RequestMapping("/api/v2/media/segments")
+public class SegmentController {
+    private final SegmentLibrary library;
+    public record Save(@NotBlank @Pattern(regexp="[A-Za-z0-9_-]{11}") String videoId,
+                       @Min(0) @Max(7200000) int startMs, @Min(400) @Max(10000) int durationMs,
+                       @NotBlank @Size(max=72) String title) {}
+    public record Pick(@NotBlank @Pattern(regexp="meme-cut-[A-Za-z0-9_-]{11}-[0-9]{1,7}-[0-9]{3,5}") String id,
+                       @NotNull @Size(max=72) String title, @NotNull Boolean enabled) {}
+
+    @GetMapping
+    public List<SegmentLibrary.Card> list(@AuthenticationPrincipal HotHatUser user,
+            @RequestParam(defaultValue="false") boolean mine, @RequestParam(defaultValue="") @Size(max=100) String q,
+            @RequestParam(defaultValue="0") @Min(0) int offset) {
+        return library.list(user.uid(),mine,q,offset);
+    }
+
+    @PostMapping
+    public Map<String,String> save(@AuthenticationPrincipal HotHatUser user, @Valid @RequestBody Save request) {
+        return Map.of("id",library.save(user.uid(),request.videoId(),request.startMs(),request.durationMs(),request.title()));
+    }
+
+    @PostMapping("/pick")
+    public Map<String,Boolean> pick(@AuthenticationPrincipal HotHatUser user,@Valid @RequestBody Pick request) {
+        library.pick(user.uid(),request.id(),request.title(),request.enabled());
+        return Map.of("picked",request.enabled());
+    }
+}
