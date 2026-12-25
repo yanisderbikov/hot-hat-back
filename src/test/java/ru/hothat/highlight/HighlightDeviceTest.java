@@ -35,12 +35,30 @@ class HighlightDeviceTest {
         verify(service,never()).finish(owner,"clip",true);
     }
 
+    @Test void noSessionOrStorageAccessUnlessHostOptedInForThisTest() {
+        RoomAccessGuard guard=mock(RoomAccessGuard.class);
+        Room room=Room.builder().gameNumber(2).phase("active").isTestRoom(true).build();
+        when(guard.requireRoom("room")).thenReturn(room);
+        when(guard.requireMember(owner,"room")).thenReturn(mock(RoomPlayer.class));
+        ObjectStore store=mock(ObjectStore.class);
+        JdbcTemplate db=mock(JdbcTemplate.class);
+        GameHighlights service=new GameHighlights(db,store,mock(GetterRoom.class),guard);
+        try {
+            for(boolean viewerOnly:new boolean[]{false,true}) {
+                var result=service.session(owner,"room",2,null,true,viewerOnly);
+                assertEquals("disabled",result.get("status"));
+                assertEquals(false,result.get("capture"));
+                assertFalse(result.containsKey("id"));
+                room.setTestClipGameNumber(1);
+            }
+            verifyNoInteractions(db,store);
+        } finally { service.shutdown(); }
+    }
+
     @Test void phoneOnlyTestNeverInsertsAnEmptyClipEvenWhenCaptureIsRequested() {
         RoomAccessGuard guard=mock(RoomAccessGuard.class);
-        Room room=mock(Room.class);
-        when(room.getGameNumber()).thenReturn(2);
-        when(room.getPhase()).thenReturn("active");
-        when(room.getIsTestRoom()).thenReturn(true);
+        Room room=Room.builder().gameNumber(2).phase("active")
+                .isTestRoom(true).testClipGameNumber(2).build();
         when(guard.requireRoom("room")).thenReturn(room);
         when(guard.requireMember(owner,"room")).thenReturn(mock(RoomPlayer.class));
         ObjectStore store=mock(ObjectStore.class);
