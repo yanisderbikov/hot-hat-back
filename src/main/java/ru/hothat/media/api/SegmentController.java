@@ -11,6 +11,8 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import ru.hothat.config.HotHatUser;
 import ru.hothat.media.usecase.SegmentLibrary;
+import ru.hothat.media.usecase.RecentSegmentSearches;
+import io.swagger.v3.oas.annotations.media.Schema;
 import ru.hothat.media.usecase.SegmentShotHistory;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +25,23 @@ import java.util.Map;
 public class SegmentController {
     private final SegmentLibrary library;
     private final SegmentShotHistory history;
+    private final RecentSegmentSearches searches;
+
+    public record SegmentSearchTerm(
+            @Schema(description="Поисковый запрос. Пустая строка очищает историю.")
+            @NotNull @Size(max=100) String term) {}
+
+    @Operation(operationId="recentSegmentSearches", summary="Мои последние запросы интернет-мемов")
+    @GetMapping("/recent-searches")
+    public List<String> recent(@AuthenticationPrincipal HotHatUser user) {
+        return searches.list(user.uid());
+    }
+
+    @Operation(operationId="rememberSegmentSearch", summary="Запомнить запрос или очистить мою историю")
+    @PostMapping("/recent-searches")
+    public List<String> remember(@AuthenticationPrincipal HotHatUser user, @Valid @RequestBody SegmentSearchTerm query) {
+        return searches.remember(user.uid(),query.term());
+    }
 
     @Operation(operationId="segmentShotHistory",summary="История отправленных интернет-мемов")
     @GetMapping("/history")
