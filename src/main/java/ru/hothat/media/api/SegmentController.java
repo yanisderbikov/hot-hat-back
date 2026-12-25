@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.*;
 import ru.hothat.config.HotHatUser;
 import ru.hothat.media.usecase.SegmentLibrary;
 import ru.hothat.media.usecase.RecentSegmentSearches;
+import ru.hothat.media.usecase.RecentSegmentSearches.RecentMemeVideo;
 import io.swagger.v3.oas.annotations.media.Schema;
 import ru.hothat.media.usecase.SegmentShotHistory;
 import java.util.List;
@@ -29,23 +30,27 @@ public class SegmentController {
 
     @Schema(description="Личная история поиска интернет-мемов")
     public record SegmentSearchList(
-            @Schema(description="До двенадцати запросов, начиная с последнего") List<String> terms) {}
+            @Schema(description="До двенадцати запросов, начиная с последнего") List<String> terms,
+            @Schema(description="Недавние видео с последней выбранной позицией") List<RecentMemeVideo> videos) {}
 
     @Schema(description="Запись или очистка истории поиска интернет-мемов")
     public record SegmentSearchTerm(
             @Schema(description="Поисковый запрос. Пустая строка очищает историю.")
-            @NotNull @Size(max=100) String term) {}
+            @NotNull @Size(max=100) String term,
+            @Schema(description="Видео из выдачи или выбранный фрагмент")
+            @Size(max=3) List<@NotNull @Valid RecentMemeVideo> videos) {}
 
     @Operation(operationId="recentSegmentSearches", summary="Мои последние запросы интернет-мемов")
     @GetMapping("/recent-searches")
     public SegmentSearchList recent(@AuthenticationPrincipal HotHatUser user) {
-        return new SegmentSearchList(searches.list(user.uid()));
+        return new SegmentSearchList(searches.list(user.uid()),searches.videos(user.uid()));
     }
 
     @Operation(operationId="rememberSegmentSearch", summary="Запомнить запрос или очистить мою историю")
     @PostMapping("/recent-searches")
     public SegmentSearchList remember(@AuthenticationPrincipal HotHatUser user, @Valid @RequestBody SegmentSearchTerm query) {
-        return new SegmentSearchList(searches.remember(user.uid(),query.term()));
+        return new SegmentSearchList(searches.remember(user.uid(),query.term(),query.videos()),
+                searches.videos(user.uid()));
     }
 
     @Operation(operationId="segmentShotHistory",summary="История отправленных интернет-мемов")
@@ -62,8 +67,8 @@ public class SegmentController {
     public record Save(@NotBlank @Pattern(regexp="[A-Za-z0-9_-]{11}") String videoId,
                        @Min(0) @Max(7200000) int startMs, @Min(400) @Max(10000) int durationMs,
                        @NotBlank @Size(max=72) String title) {}
-    public record Pick(@NotBlank @Pattern(regexp="meme-cut-[A-Za-z0-9_-]{11}-[0-9]{1,7}-[0-9]{3,5}") String id,
-                       @NotNull @Size(max=72) String title, @NotNull Boolean enabled) {}
+    public record Pick(@NotBlank @Pattern(regexp="[A-Za-z0-9_-]{1,180}") String id,
+                       @NotNull @Size(max=120) String title, @NotNull Boolean enabled) {}
 
     @GetMapping
     public List<SegmentLibrary.Card> list(@AuthenticationPrincipal HotHatUser user,
@@ -79,6 +84,8 @@ public class SegmentController {
 
     @PostMapping("/pick")
     public Map<String,Boolean> pick(@AuthenticationPrincipal HotHatUser user,@Valid @RequestBody Pick request) {
+        if (request.id().startsWith("meme-cut-") && request.title().length()>72)
+            throw ru.hothat.config.ApiException.of("INVALID_SEGMENT",400);
         library.pick(user.uid(),request.id(),request.title(),request.enabled());
         return Map.of("picked",request.enabled());
     }

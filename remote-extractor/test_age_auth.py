@@ -144,6 +144,7 @@ class AgeVerifiedSessionTests(unittest.TestCase):
             self.assertNotIn("secret-url", str(output.call_args_list))
             self.assertIn("YOUTUBE_AGE_CONFIRMATION_REQUIRED", str(output.call_args_list))
 
+@patch.object(clip_server, "WINDOWS_ENABLED", False)
 class SharedClipTests(unittest.TestCase):
     def test_duplicate_waits_and_cache_hits_do_not_need_free_encoder(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -177,6 +178,7 @@ class SharedClipTests(unittest.TestCase):
             self.assertEqual(clip_server.prepare("abcdefghijk", 1), b"ok")
 
 class PlayerPathTest(unittest.TestCase):
+    @patch.object(clip_server, "WINDOWS_ENABLED", False)
     def test_single_request_with_provisioned_session_and_duration(self):
         def run(args, **kwargs):
             self.assertIn("--cookies", args)
@@ -198,6 +200,29 @@ class PlayerPathTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"YOUTUBE_BOT_CONFIRMATION_REQUIRED"):
                 clip_server.prepare("shotTest002",0)
             runner.assert_called_once()
+
+
+class WindowTests(unittest.TestCase):
+    def test_nearby_positions_share_one_copy_and_keep_milliseconds(self):
+        with patch.object(clip_server, "WINDOWS_ENABLED", True), \
+             patch.dict(clip_server._WINDOWS, {}, clear=True), patch.dict(clip_server._CACHE, {}, clear=True), \
+             patch.object(clip_server, "prepare_uncached", return_value=b"source") as download, \
+             patch.object(clip_server, "cut_window", side_effect=lambda data, pos, ms: str(pos).encode()):
+            for pos in (0, 7750, 13750, 7750):
+                self.assertEqual(str(pos).encode(),clip_server.prepare("windowId001", pos/1000))
+            download.assert_called_once_with("windowId001",0,True,window=True)
+            self.assertEqual(b"4000",clip_server.prepare("windowId001",600.25))
+            self.assertEqual(2,download.call_count)
+
+    def test_window_uses_copy_not_transcoding(self):
+        def run(args, **kwargs):
+            self.assertIn("*0.000-28.000", args)
+            self.assertNotIn("--force-keyframes-at-cuts",args)
+            self.assertNotIn("--downloader-args",args)
+            Path(args[args.index("--output")+1].replace("%(ext)s","mp4")).write_bytes(b"v"*2500)
+            return CompletedProcess(args,0,"")
+        with patch.object(clip_server.subprocess,"run",side_effect=run):
+            self.assertEqual(2500,len(clip_server.prepare_uncached("windowId001",0,window=True)))
 
 
 if __name__ == "__main__":

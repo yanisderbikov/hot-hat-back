@@ -29,7 +29,8 @@ public class SegmentLibrary {
     private final Semaphore encoder = new Semaphore(1);
     private final java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.CompletableFuture<String>>
             saves = new java.util.concurrent.ConcurrentHashMap<>();
-    public record Card(String id, String title, String videoId, int startMs, int durationMs, boolean picked, String url) {}
+    public record Card(String id, String title, String videoId, int startMs, int durationMs, boolean picked,
+            String url, String thumbnail, String ownerName, boolean mine, String language) {}
 
     @EventListener(ApplicationReadyEvent.class)
     public void verify() {
@@ -52,30 +53,53 @@ public class SegmentLibrary {
             .stream().findFirst();
     }
 
+    private String signed(String key) {
+        return key == null ? null : store.presignGet(key,Duration.ofHours(2),null,null,"private, max-age=3600");
+    }
+
     public List<Card> list(String uid, boolean mine, String q, int offset) {
         return db.query("""
-            select s.id,coalesce(p.alias,s.title),s.video_id,s.start_ms,s.duration_ms,p.uid is not null
-            from v2.video_segment s left join v2.segment_pick p on p.segment_id=s.id and p.uid=?
-            where (not ? or p.uid is not null) and
-             strpos(lower(s.title || ' ' || coalesce(p.alias,'')),lower(?))>0
-            order by case when ? then p.added_at end desc,s.created_at desc,s.id limit 24 offset ?
-            """,(rs,i) -> new Card(rs.getString(1),rs.getString(2),rs.getString(3),rs.getInt(4),
-                rs.getInt(5),rs.getBoolean(6),url(rs.getString(1))),uid,mine,q.strip(),mine,offset);
+            select * from (
+                select distinct on (c.content_key) c.*, p.uid is not null as picked,
+                       coalesce(p.alias,c.title) as display_title,p.added_at
+                from v2.meme_catalog c left join v2.catalog_pick p on p.media_id=c.id and p.uid=?
+                where (not ? or p.uid is not null)
+                order by c.content_key,(p.uid is not null) desc,p.added_at desc,
+                         (c.video_id is not null) desc,c.created_at desc,c.id
+            ) d where strpos(lower(concat_ws(' ',title,display_title,nickname,video_id)),lower(?))>0
+            order by case when ? then added_at end desc,created_at desc,id limit 24 offset ?
+            """,(rs,i) -> {
+                String key=rs.getString("storage_key"), video=rs.getString("video_id");
+                String base="/assets/memes/bmw-drugoy-ne-znayu";
+                return new Card(rs.getString("id"),rs.getString("display_title"),video,rs.getInt("start_ms"),
+                    rs.getInt("duration_ms"),rs.getBoolean("picked"),
+                    key==null ? base+".mp4" : video==null ? signed(key) : url(rs.getString("id")),
+                    key==null ? base+".webp" : signed(rs.getString("poster_key")),
+                    rs.getString("nickname"),uid.equals(rs.getString("owner_uid")),rs.getString("language"));
+            },uid,mine,q.strip(),mine,offset);
     }
 
     public void pick(String uid,String id,String title,boolean enabled) {
-        if (!enabled) {
-            db.update("delete from v2.segment_pick where uid=? and segment_id=?",uid,id);
-            return;
-        }
         tx.executeWithoutResult(status -> {
             db.queryForObject("select pg_advisory_xact_lock(hashtext(?))",Object.class,"picks:"+uid);
-            if (db.queryForObject("select count(*) from v2.segment_pick where uid=? and segment_id<>?",
-                    Integer.class,uid,id) >= 24) throw ApiException.of("PICKS_FULL",409);
-            int count = db.update("""
+            // Remove duplicate references too, otherwise un-starring reveals another starred copy.
+            for (String table : List.of("segment_pick","upload_pick")) {
+                String column=table.equals("segment_pick") ? "segment_id" : "media_id";
+                db.update("""
+                    delete from v2.%s where uid=? and %s in (
+                        select c.id from v2.meme_catalog c join v2.meme_catalog target using(content_key)
+                        where target.id=? and (not ? or c.id<>?))
+                    """.formatted(table,column),uid,id,enabled,id);
+            }
+            if (!enabled) return;
+            int count = id.startsWith("meme-cut-") ? db.update("""
                 insert into v2.segment_pick(uid,segment_id,alias)
                 select ?,id,coalesce(nullif(?,''),title) from v2.video_segment where id=?
                 on conflict(uid,segment_id) do update set alias=excluded.alias
+                """,uid,title.strip(),id) : db.update("""
+                insert into v2.upload_pick(uid,media_id,alias)
+                select ?,id,coalesce(nullif(?,''),title) from v2.meme_catalog where id=? and video_id is null
+                on conflict(uid,media_id) do update set alias=excluded.alias
                 """,uid,title.strip(),id);
             if (count==0) throw ApiException.of("SEGMENT_NOT_FOUND",404);
         });
@@ -115,7 +139,7 @@ public class SegmentLibrary {
                         insert into v2.video_segment(id,video_id,start_ms,duration_ms,title,author,source_ms)
                         values(?,?,?,?,?,?,?) on conflict do nothing
                         """,id,video,start,duration,title.strip(),uid,SegmentShotHistory.duration(video));
-                    // Enforce the personal limit before any S3 write. Both rows roll back on storage failure.
+                    // Both rows roll back on storage failure.
                     pick(uid,id,title,true);
                     if (created == 1) store.put("segments/" + id + ".mp4",bytes,"video/mp4");
                 });

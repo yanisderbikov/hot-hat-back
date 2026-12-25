@@ -23,6 +23,12 @@ CACHE_MAX_BYTES = 24 * 1024 * 1024
 CACHE_TTL_SECONDS = 240
 _CACHE = OrderedDict()
 _PENDING = {}
+# The shared source is only a short piece of media. Never retain signed links or credentials.
+_WINDOWS = OrderedDict()
+_LOADING = {}
+WINDOW_MS = 28000
+WINDOW_MEMORY = 36 * 1024 * 1024
+WINDOWS_ENABLED = os.environ.get("HOT_HAT_CLIP_WINDOWS", "1") != "0"
 _LENGTHS = OrderedDict()
 _LAST_PLAYER = float('-inf')
 _CACHE_LOCK = threading.Lock()
@@ -138,7 +144,7 @@ def _is_bot_gate(log):
     return ("not a bot" in message and ("sign in" in message or
             "confirm" in message))
 
-def prepare_uncached(video_id, start_seconds, session_first=False):
+def prepare_uncached(video_id, start_seconds, session_first=False, window=False):
     if not ID.fullmatch(str(video_id)):
         raise ValueError("invalid YouTube ID")
     start = float(start_seconds)
@@ -154,14 +160,15 @@ def prepare_uncached(video_id, start_seconds, session_first=False):
             "--no-progress", "--no-part", "--socket-timeout", "10",
             "--retries", "1", "--fragment-retries", "1",
             "--concurrent-fragments", "1", "--js-runtimes", "node",
-            "--download-sections", "*%.3f-%.3f" % (start, start + 10),
-            "--force-keyframes-at-cuts", "--no-simulate",
+            "--download-sections", "*%.3f-%.3f" % (start, start + (WINDOW_MS / 1000 if window else 10)),
+            # Source windows use stream copy. Only the ten seconds actually requested are encoded.
+            *([] if window else ["--force-keyframes-at-cuts"]), "--no-simulate",
             "--print-to-file", "before_dl:%(duration)s", str(Path(temp) / "duration.txt"),
             # Keep exact cuts. Preserve the explicit fast and opt-out modes.
             *(["--downloader-args", "ffmpeg_o:-preset ultrafast" if
                os.environ.get("HOT_HAT_CLIP_FAST_ENCODING") == "1" else
                "ffmpeg_o:-preset veryfast -crf 21"]
-              if os.environ.get("HOT_HAT_CLIP_FAST_ENCODING") != "0" else []),
+              if not window and os.environ.get("HOT_HAT_CLIP_FAST_ENCODING") != "0" else []),
             "--format", "b[ext=mp4][height<=480]/b[height<=480]/bv*[height<=480]+ba/b",
             "--merge-output-format", "mp4", "--recode-video", "mp4",
             "--limit-rate", "2M",
@@ -219,8 +226,79 @@ def prepare_uncached(video_id, start_seconds, session_first=False):
             pass  # Missing optional source length must not invalidate a valid cut.
         return clip
 
+def cut_window(data, offset_ms, min_ms):
+    # An MP4 edit list hides the keyframe preroll. Accurate decoding seeks relative to
+    # the presentation timeline; stream-copying here would move non-keyframe cuts.
+    with tempfile.TemporaryDirectory(prefix="hat-slice-") as temp:
+        src, out = Path(temp) / "window.mp4", Path(temp) / "selection.mp4"
+        src.write_bytes(data)
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
+                        "-ss", "%.3f" % (offset_ms / 1000), "-i", str(src),
+                        "-map", "0:v:0", "-map", "0:a:0?", "-t", "10",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                        "-pix_fmt", "yuv420p", "-threads", "2", "-c:a", "aac", "-b:a", "128k",
+                        "-movflags", "+faststart", str(out)], timeout=16, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        probe = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                                        "-show_entries", "stream=duration", "-of", "csv=p=0", str(out)],
+                                       stderr=subprocess.DEVNULL, timeout=3)
+        duration_ms = round(float(probe.strip()) * 1000)
+        if not (min_ms - 120 <= duration_ms <= 10120 and 2048 <= out.stat().st_size <= MAX_BYTES):
+            raise ValueError("incomplete window")
+        return out.read_bytes()
+
+
+def from_window(video_id, start_ms):
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        for key, (expires, _) in list(_WINDOWS.items()):
+            if expires <= now:
+                del _WINDOWS[key]
+        def covers(key):
+            return key[0] == video_id and 0 <= start_ms - key[1] <= WINDOW_MS - 10000
+        key = next((k for k in reversed(_WINDOWS) if covers(k)), None)
+        if key:
+            data = _WINDOWS[key][1]
+            _WINDOWS.move_to_end(key)
+            producer = False
+        else:
+            data = None
+            key = next((k for k in _LOADING if covers(k)), None)
+            producer = key is None
+            if producer:
+                key = (video_id, max(0, start_ms - 4000))
+                task = _LOADING[key] = Future()
+            else:
+                task = _LOADING[key]
+    if producer:
+        try:
+            data = prepare_uncached(video_id, key[1] / 1000, True, window=True)
+            with _CACHE_LOCK:
+                _WINDOWS[key] = (time.monotonic() + CACHE_TTL_SECONDS, data)
+                while len(_WINDOWS) > 10 or sum(len(v[1]) for v in _WINDOWS.values()) > WINDOW_MEMORY:
+                    _WINDOWS.popitem(last=False)
+            task.set_result(data)
+        except BaseException as exc:
+            task.set_exception(exc)
+            raise
+        finally:
+            with _CACHE_LOCK:
+                del _LOADING[key]
+    elif data is None:
+        data = task.result()
+    with _CACHE_LOCK:
+        total = _LENGTHS.get(video_id)
+    expected = min(10000, max(400, total - start_ms)) if total else 400
+    clip = cut_window(data, start_ms - key[1], expected)
+    print("CLIP_WINDOW_%s startMs=%s baseMs=%s" %
+          ("NEW" if producer else "HIT", start_ms, key[1]), flush=True)
+    return clip
+
+
 def prepare(video_id, start_seconds):
     global _LAST_PLAYER
+    if not ID.fullmatch(str(video_id)) or not 0 <= float(start_seconds) <= 7200:
+        raise ValueError("invalid clip")
     _LAST_PLAYER = time.monotonic()
     # Reuse an exact 10-second MP4 across different rooms and backend pods.
     # Cache no URLs/tokens/account data; bounded by TTL and total byte size.
@@ -245,7 +323,15 @@ def prepare(video_id, start_seconds):
     if not producer:
         return task.result()
     try:
-        clip = prepare_uncached(video_id, start_seconds, True)
+        try:
+            clip = (from_window(video_id, key[1]) if WINDOWS_ENABLED
+                    else prepare_uncached(video_id, start_seconds, True))
+        except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as exc:
+            if not WINDOWS_ENABLED or (isinstance(exc, RuntimeError) and
+                    not str(exc).startswith("YOUTUBE_IMPORT_UNAVAILABLE")):
+                raise  # Never retry a refusal or an access challenge.
+            print("CLIP_WINDOW_FALLBACK reason=" + type(exc).__name__, flush=True)
+            clip = prepare_uncached(video_id, start_seconds, True)
         with _CACHE_LOCK:
             _CACHE[key] = (time.monotonic() + CACHE_TTL_SECONDS, clip)
             _CACHE.move_to_end(key)

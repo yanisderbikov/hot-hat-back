@@ -35,8 +35,49 @@ class SegmentShotHistoryE2ETest extends E2ETest {
         assertThat(page.at("/terms/11").asText()).isEqualTo("video 1");
         assertThat(page.at("/terms").size()).isEqualTo(12);
         assertThat(api.get(url,b).at("/terms").size()).isZero();
+        for (int ms:List.of(0,7750,13750)) {
+            var video=Map.of("id","shotTest001","title","Ролик","durationMs",31700,"startMs",ms);
+            assertThat(api.post(url,a,Map.of("term","video","videos",List.of(video))).status()).isEqualTo(200);
+        }
+        assertThat(api.get(url,a).at("/videos").size()).isEqualTo(1);
+        assertThat(api.get(url,a).number("/videos/0/startMs")).isEqualTo(13750);
+        assertThat(api.get(url,b).at("/videos").size()).isZero();
         assertThat(api.post(url,a,Map.of("term","")).status()).isEqualTo(200);
         assertThat(api.get(url,a).at("/terms").size()).isZero();
+        assertThat(api.get(url,a).at("/videos").size()).isZero();
+    }
+
+    @Test
+    void catalogDeduplicatesByBytesAndKeepsThePlayersChoice() {
+        var db=new JdbcTemplate(database());
+        var storage=mock(ObjectStore.class);
+        var library=new SegmentLibrary(db,storage,mock(PrepareYoutubeMemeClipUseCase.class),
+                new TransactionTemplate(new DataSourceTransactionManager(database())));
+        for (int i=0;i<3;i++) {
+            var id=java.util.UUID.randomUUID();
+            db.update("""
+                insert into v2.meme(id,slug,title,duration_ms,origin,status,published_at)
+                values(?,?,'UniqueTitle',7000,'builtin','active',now())
+                """,id,"meme-test"+i);
+            db.update("""
+                insert into v2.meme_asset(meme_id,kind,storage_key,content_type,state,uploaded_at,size_bytes)
+                values(?,'video',?,'video/mp4','ready',now(),4500)
+                """,id,"test"+i);
+        }
+        library.pick("viewer","meme-test0","Любимый",true);
+        library.pick("viewer","meme-test1","Второй",true);
+        db.update("""
+            insert into v2.meme_digest select storage_key,stamp,'equal' from v2.meme_catalog
+            where id in ('meme-test0','meme-test1')
+            """);
+        assertThat(library.list("viewer",false,"UniqueTitle",0)).hasSize(2);
+        var mine=library.list("viewer",true,"",0);
+        assertThat(mine).hasSize(1);
+        assertThat(mine.getFirst().picked()).isTrue();
+        assertThat(library.list("other",true,"",0)).isEmpty();
+        library.pick("viewer",mine.getFirst().id(),"",false);
+        assertThat(library.list("viewer",true,"",0)).isEmpty();
+        assertThat(library.list("viewer",false,"UniqueTitle",0)).hasSize(2);
     }
 
     private MatchEvents.SabotageApplied shot(String event, String id, String uid) {
