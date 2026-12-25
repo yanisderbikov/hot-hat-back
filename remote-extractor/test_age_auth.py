@@ -260,6 +260,21 @@ class ResidentWindowTests(unittest.TestCase):
                 clip_server._read_window(yt,"windowId001",0,[],None)
         self.assertEqual(2,client.process_info.call_count)
 
+    def test_public_https_playlists_and_split_tracks_preserve_no_credentials(self):
+        raw = dict(id="windowId001",availability="public",protocol="m3u8_native",
+                   url="https://media.invalid/selected",cookies="test-secret",available_at=125)
+        self.assertIsNotNone(clip_server._public_format(raw))
+        bg = {**raw,"protocol":"https","url":"https://media.invalid/audio"}
+        separate = {**raw,"protocol":"m3u8_native+https","requested_formats":[raw,bg]}
+        pair = clip_server._public_format(separate)
+        self.assertNotIn("test-secret",str(pair))
+        self.assertNotIn("url",pair)
+        self.assertEqual(125,pair["requested_formats"][0]["available_at"])
+        self.assertEqual("https",pair["requested_formats"][1]["protocol"])
+        for changes in [dict(has_drm=True),dict(is_live=True),dict(url="file:///private")]:
+            self.assertIsNone(clip_server._public_format({**separate,
+                              "requested_formats":[raw,{**bg,**changes}]}))
+
     def test_preloaded_workers_route_same_video_and_keep_independent_slot(self):
         from unittest.mock import Mock
         first, second = clip_server._Worker(), clip_server._Worker()

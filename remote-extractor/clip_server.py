@@ -190,8 +190,9 @@ class _Worker:
             reply = json.loads(child.stdout.readline())
             code = reply["code"]
             if code == "OK":
-                print("CLIP_WINDOW_SOURCE reuse=%s reusable=%s resolveMs=%d readMs=%d" %
-                      (reply["reuse"], reply["reusable"], reply["resolve"], reply["read"]), flush=True)
+                print("CLIP_WINDOW_SOURCE kind=%s players=%d/%d reuse=%s reusable=%s resolveMs=%d readMs=%d" %
+                      (reply["kind"], reply["players"], reply["count"], reply["reuse"], reply["reusable"],
+                       reply["resolve"], reply["read"]), flush=True)
                 return
             if code in ("YOUTUBE_AGE_CONFIRMATION_REQUIRED", "YOUTUBE_BOT_CONFIRMATION_REQUIRED",
                         "YOUTUBE_SOURCE_RESTRICTED"):
@@ -231,14 +232,14 @@ class _SilentLog:
     info = warning = error = debug
 
 
-def _public_format(info):
-    # Keep only yt-dlp's selected public media format in this private worker.
-    # Never keep a cookie jar, extractor, callbacks, manifests or auth headers.
-    if (info.get("availability") != "public" or info.get("is_live")
-            or info.get("has_drm") or (info.get("age_limit") or 0) >= 18
-            or info.get("protocol") != "https" or info.get("requested_formats")
-            or not str(info.get("url", "")).startswith("https://")):
+def _track(info):
+    if (info.get("has_drm") or info.get("is_live") or info.get("protocol") not in
+            ("https", "m3u8", "m3u8_native") or not str(info.get("url", "")).startswith("https://")):
         return None
+    return _selected_fields(info)
+
+
+def _selected_fields(info):
     keys = ("id", "title", "extractor", "extractor_key", "duration", "availability",
             "url", "ext", "format_id", "format", "protocol", "vcodec", "acodec",
             "available_at", "height", "width", "audio_ext", "video_ext", "fps")
@@ -248,12 +249,59 @@ def _public_format(info):
     return selected
 
 
+def _public_format(info):
+    # One public VOD, one or two selected tracks. No cookie jar, callbacks,
+    # unselected formats, extractor instance or account headers.
+    if (info.get("availability") != "public" or info.get("is_live")
+            or info.get("has_drm") or (info.get("age_limit") or 0) >= 18):
+        return None
+    tracks = info.get("requested_formats")
+    if not tracks:
+        return _track(info)
+    if len(tracks) != 2:
+        return None
+    pair = [_track(track) for track in tracks]
+    if not all(pair):
+        return None
+    selected = _selected_fields(info)
+    selected.pop("url", None)
+    selected["requested_formats"] = pair
+    return selected
+
+
+def _enable_player_cache():
+    # The pinned release can cache the preprocessed static player between
+    # different videos. Keep it opt-out and bounded on this ephemeral service.
+    if os.environ.get("HOT_HAT_PLAYER_CACHE", "1") == "0":
+        return
+    try:
+        from yt_dlp.extractor.youtube.jsc._builtin.ejs import EJSBaseJCP
+        if hasattr(EJSBaseJCP, "_ENABLE_PREPROCESSED_PLAYER_CACHE"):
+            EJSBaseJCP._ENABLE_PREPROCESSED_PLAYER_CACHE = True
+    except ImportError:
+        pass
+
+
+def _trim_player_cache(client):
+    try:
+        folder = Path(client.cache._get_root_dir()) / "challenge-solver"
+        # Only files for versioned player code. Library components stay intact.
+        files = sorted(folder.glob("player,3A*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for i, path in enumerate(files):
+            if i >= 2 or path.stat().st_size > 16 * 1024 * 1024:
+                path.unlink(missing_ok=True)
+        return min(len(files), 2)
+    except (OSError, AttributeError, TypeError):
+        return 0
+
+
 def _read_window(yt, video_id, start, argv, previous):
     started = time.monotonic()
     parsed = yt.parse_options(argv)
     options = dict(parsed.ydl_opts, logger=_SilentLog(), quiet=True, ignoreerrors=False)
     reuse = previous is not None and previous["id"] == video_id
     with yt.YoutubeDL(options) as client:
+        players = _trim_player_cache(client)
         info = dict(previous) if reuse else client.extract_info(parsed.urls[0], download=False)
         if (not info or info.get("id") != video_id or info.get("extractor_key") != "Youtube"
                 or info.get("_type", "video") != "video" or info.get("has_drm")
@@ -267,7 +315,12 @@ def _read_window(yt, video_id, start, argv, previous):
         # Same FFmpeg section downloader and filter as --download-sections.
         # Use a fresh client and per-request cookie file even for a reused format.
         client.process_info(dict(info, section_start=start, section_end=end))
-    return source, dict(code="OK", reuse=reuse, reusable=source is not None, resolve=round(1000 * (resolved - started)),
+        count = _trim_player_cache(client)
+    kind = ("restricted" if info.get("availability") != "public" or (info.get("age_limit") or 0) >= 18
+            else "separate" if info.get("requested_formats") else "direct" if info.get("protocol") == "https"
+            else "playlist" if info.get("protocol") in ("m3u8", "m3u8_native") else "other")
+    return source, dict(code="OK", reuse=reuse, reusable=source is not None,
+                        resolve=round(1000 * (resolved - started)), kind=kind, players=players, count=count,
                         read=round(1000 * (time.monotonic() - resolved)))
 
 
@@ -277,6 +330,7 @@ def _worker_main():
     os.dup2(2, 1)
     import yt_dlp
     import gc
+    _enable_player_cache()
     source, expires = None, 0
     while True:
         if source and not select.select([sys.stdin], [], [], max(0, expires - time.monotonic()))[0]:
@@ -319,6 +373,7 @@ def prepare_uncached(video_id, start_seconds, session_first=False, window=False)
             "--no-progress", "--no-part", "--socket-timeout", "10",
             "--retries", "1", "--fragment-retries", "1",
             "--concurrent-fragments", "1", "--js-runtimes", "node",
+            "--extractor-args", "youtube:skip=translated_subs",
             "--download-sections", "*%.3f-%.3f" % (start, start + (WINDOW_MS / 1000 if window else 10)),
             # Source windows use stream copy. Only the ten seconds actually requested are encoded.
             *([] if window else ["--force-keyframes-at-cuts"]), "--no-simulate",
