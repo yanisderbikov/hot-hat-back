@@ -116,6 +116,7 @@ public class PrepareYoutubeMemeClipUseCase {
             try {
                 byte[] data = prepareUncached(videoId, requestedStart);
                 synchronized (shared) {
+                    denied.remove(videoId);
                     clip.result().complete(data);
                     shared.put(key, new SharedClip(clip.result(), System.currentTimeMillis() + SHARED_TTL_MS));
                     trimReadyClips();
@@ -197,7 +198,7 @@ public class PrepareYoutubeMemeClipUseCase {
                 if (AGE_REQUIRED.equals(code))
                     denied.put(videoId, new DeniedClip(code, System.currentTimeMillis() + 10 * 60_000L));
                 if (BOT_REQUIRED.equals(code))
-                    denied.put(videoId, new DeniedClip(code, System.currentTimeMillis() + 60_000L));
+                    denied.put(videoId, new DeniedClip(code, System.currentTimeMillis() + 3_000L));
                 throw ApiException.of(code, 422);
             }
             Path mp4;

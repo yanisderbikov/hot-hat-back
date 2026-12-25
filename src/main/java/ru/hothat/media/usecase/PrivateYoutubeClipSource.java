@@ -1,6 +1,7 @@
 package ru.hothat.media.usecase;
 
 import lombok.extern.slf4j.Slf4j;
+import ru.hothat.config.ApiException;
 
 import java.io.IOException;
 import java.net.URI;
@@ -74,6 +75,17 @@ final class PrivateYoutubeClipSource {
                 .build();
         try {
             HttpResponse<byte[]> response = HTTP.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            if (response.statusCode() == 503 || response.statusCode() == 429) {
+                // A busy extractor is not a failed YouTube login. Let the client retry the same selection.
+                throw ApiException.of("YOUTUBE_IMPORT_BUSY",429);
+            }
+            if (response.statusCode() == 422 && response.body().length < 2048) {
+                String error = new String(response.body(),StandardCharsets.UTF_8);
+                for (String code : new String[]{PrepareYoutubeMemeClipUseCase.BOT_REQUIRED,
+                                               PrepareYoutubeMemeClipUseCase.AGE_REQUIRED}) {
+                    if (error.contains('"' + code + '"')) throw ApiException.of(code,422);
+                }
+            }
             if (response.statusCode() != 200) {
                 log.warn("Private MP4 source refused videoId={} httpStatus={} (local fallback)",
                         videoId, response.statusCode());
@@ -90,6 +102,8 @@ final class PrivateYoutubeClipSource {
             }
             log.info("Prepared clean YouTube meme through private source id={} bytes={}",
                     videoId, bytes.length);
+            response.headers().firstValue("X-Source-Duration-Ms").filter(s -> s.matches("[0-9]{1,10}"))
+                    .ifPresent(s -> SegmentShotHistory.remember(videoId,null,Long.valueOf(s)));
             return bytes;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();

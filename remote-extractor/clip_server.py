@@ -23,6 +23,8 @@ CACHE_MAX_BYTES = 24 * 1024 * 1024
 CACHE_TTL_SECONDS = 240
 _CACHE = OrderedDict()
 _PENDING = {}
+_LENGTHS = OrderedDict()
+_LAST_PLAYER = float('-inf')
 _CACHE_LOCK = threading.Lock()
 _MONITOR_LOCK = threading.Lock()
 _MONITOR = {"state": "NOT_CHECKED", "consecutiveFailures": 0, "lastCheckedUtc": None, "lastSuccessUtc": None, "installedVersion": None, "latestStable": None, "updateAvailable": None, "lastErrorCode": None}
@@ -136,7 +138,7 @@ def _is_bot_gate(log):
     return ("not a bot" in message and ("sign in" in message or
             "confirm" in message))
 
-def prepare_uncached(video_id, start_seconds):
+def prepare_uncached(video_id, start_seconds, session_first=False):
     if not ID.fullmatch(str(video_id)):
         raise ValueError("invalid YouTube ID")
     start = float(start_seconds)
@@ -150,7 +152,8 @@ def prepare_uncached(video_id, start_seconds):
             "--retries", "1", "--fragment-retries", "1",
             "--concurrent-fragments", "1", "--js-runtimes", "node",
             "--download-sections", "*%.3f-%.3f" % (start, start + 10),
-            "--force-keyframes-at-cuts",
+            "--force-keyframes-at-cuts", "--no-simulate",
+            "--print-to-file", "before_dl:%(duration)s", str(Path(temp) / "duration.txt"),
             # Keep exact cuts. Preserve the explicit fast and opt-out modes.
             *(["--downloader-args", "ffmpeg_o:-preset ultrafast" if
                os.environ.get("HOT_HAT_CLIP_FAST_ENCODING") == "1" else
@@ -162,6 +165,10 @@ def prepare_uncached(video_id, start_seconds):
             "--output", str(Path(temp) / "clip.%(ext)s"),
             "https://www.youtube.com/watch?v=" + video_id
         ]
+        # A provisioned session avoids paying for a rejected anonymous run on every seek.
+        session = _authorized_cookie_file(temp) if session_first else None
+        if session:
+            command[-1:-1] = ["--cookies", str(session)]
         finished = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   timeout=70, check=False, text=True)
         # Public extraction remains anonymous and fast. If YouTube rejects
@@ -174,7 +181,7 @@ def prepare_uncached(video_id, start_seconds):
                 challenge = "AGE"
             elif _is_bot_gate(finished.stdout):
                 challenge = "BOT"
-        if challenge:
+        if challenge and not session:
             cookie_file = _authorized_cookie_file(temp, report=True)
             if cookie_file:
                 print("CLIP_%s_AUTH_RETRY videoId=%s" % (challenge, video_id), flush=True)
@@ -198,9 +205,20 @@ def prepare_uncached(video_id, start_seconds):
         clip = clips[0].read_bytes()
         if len(clip) < 2048 or len(clip) > MAX_BYTES:
             raise RuntimeError("YOUTUBE_IMPORT_UNAVAILABLE: invalid mp4 size")
+        try:
+            ms = round(float((Path(temp) / "duration.txt").read_text().strip()) * 1000)
+            if 400 <= ms <= 2_147_483_647:
+                with _CACHE_LOCK:
+                    _LENGTHS[video_id] = ms
+                    if len(_LENGTHS) > 512:
+                        _LENGTHS.popitem(last=False)
+        except (OSError, ValueError, OverflowError):
+            pass  # Missing optional source length must not invalidate a valid cut.
         return clip
 
 def prepare(video_id, start_seconds):
+    global _LAST_PLAYER
+    _LAST_PLAYER = time.monotonic()
     # Reuse an exact 10-second MP4 across different rooms and backend pods.
     # Cache no URLs/tokens/account data; bounded by TTL and total byte size.
     key = (str(video_id), round(float(start_seconds) * 1000))
@@ -224,7 +242,7 @@ def prepare(video_id, start_seconds):
     if not producer:
         return task.result()
     try:
-        clip = prepare_uncached(video_id, start_seconds)
+        clip = prepare_uncached(video_id, start_seconds, True)
         with _CACHE_LOCK:
             _CACHE[key] = (time.monotonic() + CACHE_TTL_SECONDS, clip)
             _CACHE.move_to_end(key)
@@ -247,8 +265,10 @@ class ClipBusy(Exception):
     pass
 
 class Handler(BaseHTTPRequestHandler):
-    def answer(self, status, data, mime="application/json"):
+    def answer(self, status, data, mime="application/json", source_ms=None):
         self.send_response(status)
+        if source_ms:
+            self.send_header("X-Source-Duration-Ms", str(source_ms))
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
@@ -287,15 +307,20 @@ class Handler(BaseHTTPRequestHandler):
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
             print("CLIP_OK videoId=%s start=%s bytes=%s elapsedMs=%s" %
                   (video_id, start, len(clip), elapsed_ms), flush=True)
-            return self.answer(200, clip, "video/mp4")
+            with _CACHE_LOCK:
+                duration = _LENGTHS.get(video_id)
+            return self.answer(200, clip, "video/mp4", duration)
         except ValueError as e:
             return self.answer(400, json.dumps({"error":str(e)}).encode())
         except subprocess.TimeoutExpired:
             return self.answer(504, b'{"error":"extractor timeout"}')
         except Exception as e:
             msg = str(e)
-            print("CLIP_FAILED " + msg[:500], flush=True)
             code = msg.partition(":")[0]
+            if code not in ("YOUTUBE_BOT_CONFIRMATION_REQUIRED", "YOUTUBE_AGE_CONFIRMATION_REQUIRED",
+                            "YOUTUBE_IMPORT_UNAVAILABLE"):
+                code = "YOUTUBE_IMPORT_UNAVAILABLE"
+            print("CLIP_FAILED " + code, flush=True)
             return self.answer(422, json.dumps({"code":code,"error":"source unavailable"}).encode())
 
 def _utc_now():
@@ -366,7 +391,7 @@ def smoke():
         return
     try:
         # Bypass the local cache only, to verify the live authorized import.
-        clip = prepare_uncached(video_id, 0)
+        clip = prepare_uncached(video_id, 0, True)
         print("CLIP_SOURCE_SMOKE_OK id=%s bytes=%s" % (video_id, len(clip)), flush=True)
         _record_monitor(installed, latest, newer)
     except Exception as error:
@@ -381,10 +406,16 @@ def smoke():
         SEM.release()
 
 def monitor_loop():
-    # Run at startup and every 12 hours while the instance is awake.
+    # On a cold wake reserve both slots for player previews and shots.
     # Railway may sleep idle services; the external scheduled monitor handles
     # dependency checks and stale health information independently.
+    time.sleep(120)
     while True:
+        with _CACHE_LOCK:
+            active = bool(_PENDING) or time.monotonic() - _LAST_PLAYER < 120
+        if active:
+            time.sleep(120)
+            continue
         try:
             smoke()
         except Exception:

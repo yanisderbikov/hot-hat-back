@@ -9,6 +9,7 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import ru.hothat.config.HotHatUser;
 import ru.hothat.media.usecase.SegmentLibrary;
+import ru.hothat.media.usecase.SegmentShotHistory;
 import java.util.List;
 import java.util.Map;
 
@@ -19,6 +20,14 @@ import java.util.Map;
 @RequestMapping("/api/v2/media/segments")
 public class SegmentController {
     private final SegmentLibrary library;
+    private final SegmentShotHistory history;
+
+    @GetMapping("/history")
+    public SegmentShotHistory.Page history(@AuthenticationPrincipal HotHatUser user,
+            @RequestParam(defaultValue="false") boolean others, @RequestParam(defaultValue="") @Size(max=100) String q,
+            @RequestParam(defaultValue="0") @Min(0) long before) {
+        return history.list(user,others,q,before);
+    }
     public record Save(@NotBlank @Pattern(regexp="[A-Za-z0-9_-]{11}") String videoId,
                        @Min(0) @Max(7200000) int startMs, @Min(400) @Max(10000) int durationMs,
                        @NotBlank @Size(max=72) String title) {}

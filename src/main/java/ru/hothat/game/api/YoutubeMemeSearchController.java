@@ -147,6 +147,8 @@ public class YoutubeMemeSearchController {
             }
         }
         List<VideoResult> items = List.copyOf(result);
+        items.forEach(item -> ru.hothat.media.usecase.SegmentShotHistory.remember(
+                item.id(), item.title(), item.durationMs()));
         if (cache.size() > 250) cache.clear();
         cache.put(cacheKey, new CachedSearch(now + TTL.toMillis(), items, hasMore));
         return ResponseEntity.ok(Map.of("items", items, "hasMore", hasMore));

@@ -27,6 +27,8 @@ public class SegmentLibrary {
     private final PrepareYoutubeMemeClipUseCase youtube;
     private final TransactionTemplate tx;
     private final Semaphore encoder = new Semaphore(1);
+    private final java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.CompletableFuture<String>>
+            saves = new java.util.concurrent.ConcurrentHashMap<>();
     public record Card(String id, String title, String videoId, int startMs, int durationMs, boolean picked, String url) {}
 
     @EventListener(ApplicationReadyEvent.class)
@@ -39,7 +41,7 @@ public class SegmentLibrary {
                 """, Integer.class));
     }
 
-    private String url(String id) {
+    String url(String id) {
         return store.presignGet("segments/" + id + ".mp4", Duration.ofHours(2),
                 "video/mp4", "inline", "private, max-age=3600");
     }
@@ -83,22 +85,54 @@ public class SegmentLibrary {
         PrepareYoutubeMemeClipUseCase.validate(video, start / 1000d);
         if (duration < 400 || duration > 10000 || title.isBlank()) throw ApiException.of("INVALID_SEGMENT",400);
         if (!store.configured()) throw ApiException.of("STORAGE_NOT_READY",503);
-        if (!encoder.tryAcquire()) throw ApiException.of("YOUTUBE_IMPORT_BUSY",429);
-        try {
-            String id = "meme-cut-" + video + "-" + start + "-" + duration;
-            if (playable(id).isEmpty()) {
-                if (db.queryForObject("select count(*) from v2.video_segment where author=? and created_at>now()-interval '1 day'",
-                        Integer.class,uid)>=48) throw ApiException.of("SEGMENT_DAILY_LIMIT",429);
-                byte[] bytes = cut(youtube.run(video,start/1000d),duration);
-                store.put("segments/" + id + ".mp4",bytes,"video/mp4");
-                db.update("""
-                    insert into v2.video_segment(id,video_id,start_ms,duration_ms,title,author)
-                    values(?,?,?,?,?,?) on conflict do nothing
-                    """,id,video,start,duration,title.strip(),uid);
+        String id = "meme-cut-" + video + "-" + start + "-" + duration;
+        if (exists(id)) {
+            pick(uid,id,title,true);
+            return id;
+        }
+        var pending = new java.util.concurrent.CompletableFuture<String>();
+        var first = saves.putIfAbsent(id,pending);
+        if (first != null) {
+            try {
+                first.join();
+            } catch (java.util.concurrent.CompletionException ex) {
+                if (ex.getCause() instanceof RuntimeException cause) throw cause;
+                throw ex;
             }
             pick(uid,id,title,true);
             return id;
-        } finally { encoder.release(); }
+        }
+        try {
+            if (!encoder.tryAcquire()) throw ApiException.of("YOUTUBE_IMPORT_BUSY",429);
+            try {
+                if (db.queryForObject("select count(*) from v2.video_segment where author=? and created_at>now()-interval '1 day'",
+                        Integer.class,uid)>=48) throw ApiException.of("SEGMENT_DAILY_LIMIT",429);
+                byte[] source = youtube.run(video,start/1000d);
+                byte[] bytes = duration == 10000 ? source : cut(source,duration);
+                tx.executeWithoutResult(status -> {
+                    db.queryForObject("select pg_advisory_xact_lock(hashtext(?))",Object.class,"segment:"+id);
+                    int created = db.update("""
+                        insert into v2.video_segment(id,video_id,start_ms,duration_ms,title,author,source_ms)
+                        values(?,?,?,?,?,?,?) on conflict do nothing
+                        """,id,video,start,duration,title.strip(),uid,SegmentShotHistory.duration(video));
+                    // Enforce the personal limit before any S3 write. Both rows roll back on storage failure.
+                    pick(uid,id,title,true);
+                    if (created == 1) store.put("segments/" + id + ".mp4",bytes,"video/mp4");
+                });
+            } finally { encoder.release(); }
+            pending.complete(id);
+            return id;
+        } catch (RuntimeException | Error error) {
+            pending.completeExceptionally(error);
+            throw error;
+        } finally {
+            saves.remove(id,pending);
+        }
+    }
+
+    private boolean exists(String id) {
+        return Boolean.TRUE.equals(db.queryForObject(
+                "select exists(select 1 from v2.video_segment where id=?)",Boolean.class,id));
     }
 
     // The provider prepares ten seconds. Never store the unused part of a selection.
