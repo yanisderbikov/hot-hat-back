@@ -1,6 +1,8 @@
 package ru.hothat.media.api;
 
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import lombok.RequiredArgsConstructor;
@@ -22,9 +24,14 @@ public class SegmentController {
     private final SegmentLibrary library;
     private final SegmentShotHistory history;
 
+    @Operation(operationId="segmentShotHistory",summary="История отправленных интернет-мемов")
     @GetMapping("/history")
     public SegmentShotHistory.Page history(@AuthenticationPrincipal HotHatUser user,
-            @RequestParam(defaultValue="false") boolean others, @RequestParam(defaultValue="") @Size(max=100) String q,
+            @Parameter(description="Показать только других игроков, доступно владельцу сайта")
+            @RequestParam(defaultValue="false") boolean others,
+            @Parameter(description="Поиск по нику, заголовку или идентификатору видео")
+            @RequestParam(defaultValue="") @Size(max=100) String q,
+            @Parameter(description="Показать выстрелы до этого идентификатора, 0 для первой страницы")
             @RequestParam(defaultValue="0") @Min(0) long before) {
         return history.list(user,others,q,before);
     }

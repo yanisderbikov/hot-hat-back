@@ -1,6 +1,9 @@
 package ru.hothat.e2e;
 
 import org.junit.jupiter.api.Test;
+import java.util.List;
+import java.util.Map;
+import ru.hothat.e2e.support.Player;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -62,4 +65,49 @@ class SegmentShotHistoryE2ETest extends E2ETest {
         assertThat(page.items()).hasSize(2).allMatch(row -> row.picked() && row.startMs()==7520);
         assertThat(history.list(member,false,"",Long.parseLong(page.items().get(0).shotId())).items()).hasSize(1);
     }
+
+    @Test
+    void historyEndpointOnlyIncludesAcceptedShotsOfCaller() {
+        var players=List.of(registerArmed("Anna"),registerArmed("Boris"),registerArmed("Vera"),registerArmed("Gleb"));
+        Player host=players.get(0);
+        String room=api.post("/api/v2/room",host.token(),Map.of(
+                "name","История","capacity",4,"gameMode","sabotage")).text("/room/roomId");
+        String lobby="/api/v2/room/"+room,game="/api/v2/game/"+room;
+        for (Player guest:players.subList(1,4))
+            assertThat(api.put(lobby+"/players/me",guest.token(),Map.of()).status()).isEqualTo(200);
+        String red=api.post(lobby+"/teams",host.token(),Map.of("name","Красные")).text("/team/teamId");
+        String blue=api.post(lobby+"/teams",host.token(),Map.of("name","Синие")).text("/team/teamId");
+        for (int i=0;i<4;i++) {
+            String token=players.get(i).token();
+            assertThat(api.put(lobby+"/teams/"+(i<2?red:blue)+"/members/me",token,null).status()).isEqualTo(200);
+        }
+        for(int i=0;i<4;i++)
+            assertThat(api.put(game+"/word-submissions/me",players.get(i).token(),Map.of("words",WORDS.get(i))).status()).isEqualTo(200);
+        var started=api.post(game,host.token(),Map.of("intent","FIRST_GAME"));
+        assertThat(started.status()).as(started.raw()).isEqualTo(201);
+        String active=started.text("/match/currentTeamId");
+        String uid=started.at("/match/rosters/"+active).get(0).asText();
+        Player speaker=players.stream().filter(p->p.uid().equals(uid)).findFirst().orElseThrow();
+        Player shooter=players.get(active.equals(red)?2:0);
+        assertThat(api.post(game+"/turn",speaker.token(),null).status()).isEqualTo(201);
+        String url="/api/v2/media/segments/history";
+        var payload=Map.of("type","meme","memeId","yt:otherTest01:7520:10000");
+        assertThat(api.post(game+"/sabotages",speaker.token(),payload).status()).isEqualTo(403);
+        var shot=api.post(game+"/sabotages",shooter.token(),payload);
+        assertThat(shot.status()).as(shot.raw()).isEqualTo(201);
+        var page=api.get(url,shooter.token());
+        assertThat(page.status()).as(page.raw()).isEqualTo(200);
+        assertThat(page.at("/items").size()).isEqualTo(1);
+        assertThat(page.number("/items/0/startMs")).isEqualTo(7520);
+        assertThat(page.number("/items/0/durationMs")).isEqualTo(10000);
+        assertThat(api.get(url,speaker.token()).at("/items").size()).isZero();
+        assertThat(api.get(url+"?others=true",shooter.token()).status()).isEqualTo(403);
+    }
+
+    private static final List<List<String>> WORDS = List.of(
+            List.of("Абажур", "Водопад", "Кофемолка", "Полынья", "Скрипка"),
+            List.of("Батискаф", "Гербарий", "Дюна", "Ересь", "Жёлудь"),
+            List.of("Заноза", "Изразец", "Кальян", "Лебёдка", "Мельница"),
+            List.of("Наковальня", "Оазис", "Пряжка", "Ржавчина", "Сургуч"));
+
 }

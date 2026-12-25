@@ -12,6 +12,18 @@ public final class ErrorMessages {
     }
 
     public static final Map<String, String> BY_CODE = Map.ofEntries(
+            Map.entry("YOUTUBE_SOURCE_RESTRICTED", "Источник не разрешает публикацию этого видео."),
+            Map.entry("PICKS_FULL", "В «Моих» уже 24 отрезка. Уберите один и повторите."),
+            Map.entry("SEGMENT_NOT_FOUND", "Этого фрагмента уже нет в общей базе."),
+            Map.entry("INVALID_SEGMENT", "Проверьте название, начало и длину фрагмента."),
+            Map.entry("SEGMENT_CUT_FAILED", "Не удалось вырезать фрагмент. Проверьте выбранное время."),
+            Map.entry("SEGMENT_DAILY_LIMIT", "За сутки можно сохранить до 48 новых фрагментов."),
+            Map.entry("STORAGE_NOT_READY", "Хранилище видео временно недоступно."),
+            Map.entry("YOUTUBE_IMPORT_INTERRUPTED", "Загрузка видео прервана."),
+            Map.entry("YOUTUBE_IMPORT_INVALID_SOURCE", "Проверьте ссылку и время начала видео."),
+            Map.entry("YOUTUBE_IMPORT_NO_MP4", "Источник не вернул видеофайл."),
+            Map.entry("YOUTUBE_IMPORT_SIZE_LIMIT", "Размер фрагмента не подходит для отправки."),
+            Map.entry("YOUTUBE_IMPORT_TIMEOUT", "Время подготовки фрагмента истекло."),
             Map.entry("YOUTUBE_AGE_CONFIRMATION_REQUIRED", "YouTube требует подтверждения возраста. Этот ролик недоступен серверу для чистого MP4."),
             Map.entry("YOUTUBE_BOT_CONFIRMATION_REQUIRED", "YouTube запросил проверку «не бот» у сервера. Чистый MP4 сейчас недоступен."),
             Map.entry("YOUTUBE_IMPORT_UNAVAILABLE", "YouTube не предоставил серверу исходное видео для этого мема."),

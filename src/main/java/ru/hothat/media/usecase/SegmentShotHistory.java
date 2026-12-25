@@ -1,6 +1,7 @@
 package ru.hothat.media.usecase;
 
 import lombok.RequiredArgsConstructor;
+import io.swagger.v3.oas.annotations.media.Schema;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -59,12 +60,28 @@ public class SegmentShotHistory {
 
     static Integer duration(String video) { return source(video).ms(); }
 
-    public record Shot(String shotId, String videoId, String title, int startMs, int durationMs,
-                       Integer sourceMs, long firedAtMs, String nickname, String savedId, boolean picked, String url) {}
-    public record Page(List<Shot> items, boolean hasMore, boolean canSeeOthers) {}
+    @Schema(name="SegmentHistoryShot",description="Отправленный фрагмент и его текущий статус в библиотеке")
+    public record Shot(
+            @Schema(description="Идентификатор выстрела для продолжения списка") String shotId,
+            @Schema(description="Идентификатор исходного видео") String videoId,
+            @Schema(description="Личное название, название в базе или заголовок источника") String title,
+            @Schema(description="Начало фрагмента в исходном ролике в миллисекундах") int startMs,
+            @Schema(description="Длина отправленного фрагмента в миллисекундах") int durationMs,
+            @Schema(description="Длительность исходного видео в миллисекундах, если известна") Integer sourceMs,
+            @Schema(description="Время выстрела в миллисекундах с начала Unix-эпохи") long firedAtMs,
+            @Schema(description="Ник отправителя в момент выстрела") String nickname,
+            @Schema(description="Идентификатор точного совпадения в общей базе, если есть") String savedId,
+            @Schema(description="Добавлен ли этот отрезок в избранное текущего игрока") boolean picked,
+            @Schema(description="Временная ссылка на опубликованный файл, если есть") String url) {}
+
+    @Schema(name="SegmentHistoryPage",description="Страница истории выстрелов интернет-мемами")
+    public record Page(
+            @Schema(description="До 24 выстрелов от новых к старым") List<Shot> items,
+            @Schema(description="Остались ли более ранние выстрелы") boolean hasMore,
+            @Schema(description="Разрешён ли просмотр истории других игроков") boolean canSeeOthers) {}
 
     public Page list(HotHatUser user, boolean others, String q, long before) {
-        if (others && !user.owner()) throw ApiException.of("FORBIDDEN",403);
+        if (others && !user.owner()) throw ApiException.of("OWNER_ONLY",403);
         var rows = db.query("""
             select h.seq,h.video_id,coalesce(p.alias,s.title,h.title),h.start_ms,h.duration_ms,
                    coalesce(h.source_ms,s.source_ms),h.fired_at_ms,h.nickname,s.id,p.uid is not null
