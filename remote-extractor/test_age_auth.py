@@ -225,5 +225,60 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(2500,len(clip_server.prepare_uncached("windowId001",0,window=True)))
 
 
+class ResidentWindowTests(unittest.TestCase):
+    def test_private_worker_only_holds_selected_public_format(self):
+        from unittest.mock import MagicMock
+        yt = MagicMock()
+        yt.parse_options.return_value.ydl_opts = {}
+        yt.parse_options.return_value.urls = ["https://www.youtube.com/watch?v=windowId001"]
+        client = yt.YoutubeDL.return_value.__enter__.return_value
+        raw = dict(id="windowId001", extractor_key="Youtube", availability="public",
+                   duration=200, protocol="https", url="https://media.invalid/selected",
+                   formats=["other"], cookies="private", http_headers={"Authorization":"private",
+                   "Cookie":"private","User-Agent":"test"}, available_at=123)
+        client.extract_info.return_value = raw
+        held, cold = clip_server._read_window(yt, "windowId001", 0, [], None)
+        self.assertFalse(cold["reuse"])
+        self.assertNotIn("private",str(held))
+        self.assertNotIn("formats",held)
+        self.assertEqual(123,held["available_at"])
+        self.assertEqual({"User-Agent":"test"},held["http_headers"])
+        _, seek = clip_server._read_window(yt, "windowId001",87.25,[],held)
+        self.assertTrue(seek["reuse"])
+        self.assertEqual(1,client.extract_info.call_count)
+        self.assertEqual(2,client.process_info.call_count)
+        selected = client.process_info.call_args.args[0]
+        self.assertEqual((87.25,115.25),(selected["section_start"],selected["section_end"]))
+        self.assertNotIn("section_start",held)
+        for flags in [dict(availability="unlisted"),dict(age_limit=18),dict(is_live=True),
+                      dict(has_drm=True),dict(availability="needs_auth"),dict(protocol="file")]:
+            self.assertIsNone(clip_server._public_format({**raw, **flags}))
+        for flags in [dict(availability="private"),dict(availability="subscriber_only"),
+                      dict(id="wrongTest01"),dict(has_drm=True)]:
+            client.extract_info.return_value = {**raw, **flags}
+            with self.assertRaisesRegex(RuntimeError, "YOUTUBE_SOURCE_RESTRICTED"):
+                clip_server._read_window(yt,"windowId001",0,[],None)
+        self.assertEqual(2,client.process_info.call_count)
+
+    def test_preloaded_workers_route_same_video_and_keep_independent_slot(self):
+        from unittest.mock import Mock
+        first, second = clip_server._Worker(), clip_server._Worker()
+        first.request, second.request = Mock(), Mock()
+        with patch.object(clip_server, "_WORKERS", [first,second]):
+            for name in ["windowId001","windowId001","windowId002","windowId001"]:
+                clip_server._resident_window([],name,0)
+        self.assertEqual(3,first.request.call_count)
+        self.assertEqual(1,second.request.call_count)
+        self.assertFalse(first.busy)
+
+    def test_worker_denial_is_final(self):
+        with patch.object(clip_server, "_RESIDENT", True), \
+                patch.object(clip_server, "_resident_window", side_effect=RuntimeError(
+                    "YOUTUBE_SOURCE_RESTRICTED")), patch.object(clip_server.subprocess,"run") as run:
+            with self.assertRaisesRegex(RuntimeError,"YOUTUBE_SOURCE_RESTRICTED"):
+                clip_server.prepare("workerTest1",91.25)
+            run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

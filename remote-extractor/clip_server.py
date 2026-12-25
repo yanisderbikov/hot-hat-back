@@ -5,6 +5,9 @@ import hmac
 import json
 import os
 import re
+import select
+import signal
+import sys
 import subprocess
 import tempfile
 import threading
@@ -23,7 +26,7 @@ CACHE_MAX_BYTES = 24 * 1024 * 1024
 CACHE_TTL_SECONDS = 240
 _CACHE = OrderedDict()
 _PENDING = {}
-# The shared source is only a short piece of media. Never retain signed links or credentials.
+# The serving process caches only short pieces of media. No signed links or credentials.
 _WINDOWS = OrderedDict()
 _LOADING = {}
 WINDOW_MS = 28000
@@ -144,6 +147,162 @@ def _is_bot_gate(log):
     return ("not a bot" in message and ("sign in" in message or
             "confirm" in message))
 
+# Private workers preload the library. The only protocol is a trusted local
+# argument list in and a fixed status code out. No source URL comes back.
+_RESIDENT = os.environ.get("HOT_HAT_CLIP_RESIDENT") == "1"
+_WORKERS = []
+_POOL = threading.Condition()
+
+
+class _Worker:
+    def __init__(self):
+        self.video = None
+        self.busy = False
+        self.process = None
+
+    def start(self):
+        self.process = subprocess.Popen(
+            ["/opt/yt-dlp/bin/python", "-u", str(Path(__file__).resolve()), "--window-worker"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            start_new_session=True, text=True)
+
+    def discard(self):
+        process, self.process = self.process, None
+        self.video = None
+        if process is not None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            process.stdin.close()
+            process.stdout.close()
+
+    def request(self, command, video_id, start):
+        try:
+            if self.process is None:
+                self.start()
+            child = self.process
+            child.stdin.write(json.dumps([video_id, start, command[1:]]) + "\n")
+            child.stdin.flush()
+            if not select.select([child.stdout], [], [], 65)[0]:
+                raise subprocess.TimeoutExpired("clip worker", 65)
+            reply = json.loads(child.stdout.readline())
+            code = reply["code"]
+            if code == "OK":
+                print("CLIP_WINDOW_SOURCE reuse=%s reusable=%s resolveMs=%d readMs=%d" %
+                      (reply["reuse"], reply["reusable"], reply["resolve"], reply["read"]), flush=True)
+                return
+            if code in ("YOUTUBE_AGE_CONFIRMATION_REQUIRED", "YOUTUBE_BOT_CONFIRMATION_REQUIRED",
+                        "YOUTUBE_SOURCE_RESTRICTED"):
+                raise RuntimeError(code)
+            raise RuntimeError("YOUTUBE_IMPORT_UNAVAILABLE")
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+            self.discard()
+            raise RuntimeError("YOUTUBE_IMPORT_UNAVAILABLE") from None
+
+
+def _resident_window(command, video_id, start):
+    # Keep two independent players parallel, serialize competing seeks of one
+    # video so the second reuses the resolution already in progress.
+    with _POOL:
+        def available():
+            affinity = next((w for w in _WORKERS if w.video == video_id), None)
+            if affinity:
+                return None if affinity.busy else affinity
+            return next((w for w in _WORKERS if not w.busy), None)
+        worker = _POOL.wait_for(available, timeout=55)
+        if not worker:
+            raise ClipBusy()
+        worker.busy, worker.video = True, video_id
+        _WORKERS.remove(worker)
+        _WORKERS.append(worker)
+    try:
+        worker.request(command, video_id, start)
+    finally:
+        with _POOL:
+            worker.busy = False
+            _POOL.notify_all()
+
+
+class _SilentLog:
+    def debug(self, *args, **kwargs):
+        pass
+    info = warning = error = debug
+
+
+def _public_format(info):
+    # Keep only yt-dlp's selected public media format in this private worker.
+    # Never keep a cookie jar, extractor, callbacks, manifests or auth headers.
+    if (info.get("availability") != "public" or info.get("is_live")
+            or info.get("has_drm") or (info.get("age_limit") or 0) >= 18
+            or info.get("protocol") != "https" or info.get("requested_formats")
+            or not str(info.get("url", "")).startswith("https://")):
+        return None
+    keys = ("id", "title", "extractor", "extractor_key", "duration", "availability",
+            "url", "ext", "format_id", "format", "protocol", "vcodec", "acodec",
+            "available_at", "height", "width", "audio_ext", "video_ext", "fps")
+    selected = {k: info[k] for k in keys if isinstance(info.get(k), (str, int, float))}
+    selected["http_headers"] = {k: v for k, v in (info.get("http_headers") or {}).items()
+                               if k.lower() in ("user-agent", "accept", "accept-language", "sec-fetch-mode")}
+    return selected
+
+
+def _read_window(yt, video_id, start, argv, previous):
+    started = time.monotonic()
+    parsed = yt.parse_options(argv)
+    options = dict(parsed.ydl_opts, logger=_SilentLog(), quiet=True, ignoreerrors=False)
+    reuse = previous is not None and previous["id"] == video_id
+    with yt.YoutubeDL(options) as client:
+        info = dict(previous) if reuse else client.extract_info(parsed.urls[0], download=False)
+        if (not info or info.get("id") != video_id or info.get("extractor_key") != "Youtube"
+                or info.get("_type", "video") != "video" or info.get("has_drm")
+                or info.get("availability") not in ("public", "unlisted", "needs_auth")):
+            raise RuntimeError("YOUTUBE_SOURCE_RESTRICTED")
+        source = previous if reuse else _public_format(info)
+        resolved = time.monotonic()
+        end = min(start + WINDOW_MS / 1000, float(info.get("duration") or float("inf")))
+        if end <= start:
+            raise ValueError("outside video")
+        # Same FFmpeg section downloader and filter as --download-sections.
+        # Use a fresh client and per-request cookie file even for a reused format.
+        client.process_info(dict(info, section_start=start, section_end=end))
+    return source, dict(code="OK", reuse=reuse, reusable=source is not None, resolve=round(1000 * (resolved - started)),
+                        read=round(1000 * (time.monotonic() - resolved)))
+
+
+def _worker_main():
+    # Isolate all third-party output, including native child-process output.
+    pipe = os.fdopen(os.dup(1), "w", buffering=1)
+    os.dup2(2, 1)
+    import yt_dlp
+    import gc
+    source, expires = None, 0
+    while True:
+        if source and not select.select([sys.stdin], [], [], max(0, expires - time.monotonic()))[0]:
+            source = None
+            gc.collect()
+        line = sys.stdin.readline()
+        if not line:
+            return
+        if time.monotonic() >= expires:
+            source = None
+        try:
+            video_id, start, argv = json.loads(line)
+            source, result = _read_window(yt_dlp, video_id, start, argv, source)
+            if not result["reuse"]:
+                expires = time.monotonic() + 120
+        except Exception as exc:
+            source = None
+            code = ("YOUTUBE_BOT_CONFIRMATION_REQUIRED" if _is_bot_gate(exc)
+                    else "YOUTUBE_AGE_CONFIRMATION_REQUIRED" if _is_age_gate(exc)
+                    else "YOUTUBE_SOURCE_RESTRICTED" if str(exc) == "YOUTUBE_SOURCE_RESTRICTED"
+                    else "YOUTUBE_IMPORT_UNAVAILABLE")
+            result = {"code": code}
+        print(json.dumps(result), file=pipe)
+        gc.collect()
+
+
 def prepare_uncached(video_id, start_seconds, session_first=False, window=False):
     if not ID.fullmatch(str(video_id)):
         raise ValueError("invalid YouTube ID")
@@ -179,8 +338,12 @@ def prepare_uncached(video_id, start_seconds, session_first=False, window=False)
         session = _authorized_cookie_file(temp) if session_first else None
         if session:
             command[-1:-1] = ["--cookies", str(session)]
-        finished = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  timeout=70, check=False, text=True)
+        if _RESIDENT and window and session_first:
+            _resident_window(command, video_id, start)
+            finished = subprocess.CompletedProcess([], 0, "")
+        else:
+            finished = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      timeout=70, check=False, text=True)
         # The optional anonymous-first path can use one normal signed-in request.
         # A challenge on an authenticated request is final.
         challenge = None
@@ -232,6 +395,29 @@ def cut_window(data, offset_ms, min_ms):
     with tempfile.TemporaryDirectory(prefix="hat-slice-") as temp:
         src, out = Path(temp) / "window.mp4", Path(temp) / "selection.mp4"
         src.write_bytes(data)
+        if offset_ms == 0:
+            # First frame of the original video is a clean cut. Preserve its
+            # pixels, and fall back to encoding on a non-browser codec or bad cut.
+            try:
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(src),
+                                "-map", "0:v:0", "-map", "0:a:0?", "-t", "10", "-c", "copy",
+                                "-movflags", "+faststart", str(out)], timeout=4, check=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                streams = json.loads(subprocess.check_output([
+                    "ffprobe", "-v", "error", "-show_entries",
+                    "stream=codec_type,codec_name,pix_fmt,duration,start_time", "-of", "json", str(out)],
+                    stderr=subprocess.DEVNULL, timeout=3))["streams"]
+                video = next(s for s in streams if s["codec_type"] == "video")
+                if (video["codec_name"] == "h264" and video.get("pix_fmt") == "yuv420p"
+                        and abs(float(video["start_time"])) < .05
+                        and all(s["codec_name"] == "aac" for s in streams if s["codec_type"] == "audio")
+                        and min_ms - 100 <= float(video["duration"]) * 1000 <= 10085
+                        and 2048 <= out.stat().st_size <= MAX_BYTES):
+                    print("CLIP_FIRST_COPY", flush=True)
+                    return out.read_bytes()
+            except (ValueError, KeyError, StopIteration, subprocess.SubprocessError, OSError):
+                pass
+            out.unlink(missing_ok=True)
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
                         "-ss", "%.3f" % (offset_ms / 1000), "-i", str(src),
                         "-map", "0:v:0", "-map", "0:a:0?", "-t", "10",
@@ -492,8 +678,15 @@ def smoke():
                 # Reuse the very same authorized sample; never make another external request.
                 cut_window(source, 7750, 10000)
                 seek_ms = round(1000 * (time.monotonic() - ready))
-            print("CLIP_SOURCE_TIMING coldMs=%d localSeekMs=%s" %
-                  (round(1000 * (ready - started)), seek_ms), flush=True)
+            far_ms = None
+            if _RESIDENT and length and length >= 101250 and time.monotonic() - _LAST_PLAYER > 120:
+                # The configured, authorized monitor sample only. Exercise a distant seek too.
+                far = time.monotonic()
+                other = prepare_uncached(video_id, 87.25, True, window=True)
+                cut_window(other, 4000, 10000)
+                far_ms = round(1000 * (time.monotonic() - far))
+            print("CLIP_SOURCE_TIMING coldMs=%d localSeekMs=%s farSeekMs=%s" %
+                  (round(1000 * (ready - started)), seek_ms, far_ms), flush=True)
         else:
             clip = prepare_uncached(video_id, 0, True)
         print("CLIP_SOURCE_SMOKE_OK id=%s bytes=%s" % (video_id, len(clip)), flush=True)
@@ -527,6 +720,14 @@ def monitor_loop():
         time.sleep(12 * 60 * 60)
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--window-worker"]:
+        _worker_main()
+        sys.exit(0)
+    if _RESIDENT and WINDOWS_ENABLED:
+        for _ in range(2):
+            worker = _Worker()
+            worker.start()
+            _WORKERS.append(worker)
     port = int(os.environ.get("PORT", "8080"))
     server = ThreadingHTTPServer(("0.0.0.0",port), Handler)
     # Report metadata at startup even without a video request. The temporary

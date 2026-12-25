@@ -9,5 +9,5 @@ COPY remote-extractor/clip_server.py /app/clip_server.py
 COPY remote-extractor/test_age_auth.py /app/test_age_auth.py
 RUN cd /app && python3 -m unittest -q test_age_auth
 WORKDIR /app
-ENV PYTHONUNBUFFERED=1
+ENV PYTHONUNBUFFERED=1 HOT_HAT_CLIP_RESIDENT=1
 ENTRYPOINT ["python3","/app/clip_server.py"]
