@@ -73,9 +73,9 @@ class SegmentShotHistoryE2ETest extends E2ETest {
         assertThat(library.list("viewer",false,"UniqueTitle",0)).hasSize(2);
         var mine=library.list("viewer",true,"",0);
         assertThat(mine).hasSize(1);
-        assertThat(mine.getFirst().picked()).isTrue();
+        assertThat(mine.get(0).picked()).isTrue();
         assertThat(library.list("other",true,"",0)).isEmpty();
-        library.pick("viewer",mine.getFirst().id(),"",false);
+        library.pick("viewer",mine.get(0).id(),"",false);
         assertThat(library.list("viewer",true,"",0)).isEmpty();
         assertThat(library.list("viewer",false,"UniqueTitle",0)).hasSize(2);
     }

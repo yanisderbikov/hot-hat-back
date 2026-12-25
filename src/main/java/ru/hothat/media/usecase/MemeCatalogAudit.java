@@ -24,11 +24,13 @@ public class MemeCatalogAudit {
     @Scheduled(initialDelay=120000, fixedDelay=300000)
     public void refresh() {
         if (!store.configured() || !running.compareAndSet(false,true)) return;
-        Thread.ofVirtual().name("meme-catalog-audit").start(() -> {
+        Thread worker = new Thread(() -> {
             try { index(); }
             catch (RuntimeException ex) { log.warn("MEME_CATALOG_AUDIT unavailable {}",ex.getClass().getSimpleName()); }
             finally { running.set(false); }
-        });
+        }, "meme-catalog-audit");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     // At most one published clip in memory. No drafts, recordings, source videos or account data.

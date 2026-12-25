@@ -42,7 +42,8 @@ public class RecentSegmentSearches {
             return List.of();
         }
         if (videos!=null && !videos.isEmpty()) {
-            for (RecentMemeVideo v:videos.reversed()) {
+            for (int i=videos.size()-1;i>=0;i--) {
+                RecentMemeVideo v=videos.get(i);
                 db.update("""
                     insert into v2.recent_meme_video as prev(uid,video_id,title,duration_ms,start_ms)
                     values(?,?,?,?,?) on conflict(uid,video_id) do update set seq=default,title=excluded.title,
