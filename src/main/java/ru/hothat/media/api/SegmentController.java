@@ -27,20 +27,25 @@ public class SegmentController {
     private final SegmentShotHistory history;
     private final RecentSegmentSearches searches;
 
+    @Schema(description="Личная история поиска интернет-мемов")
+    public record SegmentSearchList(
+            @Schema(description="До двенадцати запросов, начиная с последнего") List<String> terms) {}
+
+    @Schema(description="Запись или очистка истории поиска интернет-мемов")
     public record SegmentSearchTerm(
             @Schema(description="Поисковый запрос. Пустая строка очищает историю.")
             @NotNull @Size(max=100) String term) {}
 
     @Operation(operationId="recentSegmentSearches", summary="Мои последние запросы интернет-мемов")
     @GetMapping("/recent-searches")
-    public List<String> recent(@AuthenticationPrincipal HotHatUser user) {
-        return searches.list(user.uid());
+    public SegmentSearchList recent(@AuthenticationPrincipal HotHatUser user) {
+        return new SegmentSearchList(searches.list(user.uid()));
     }
 
     @Operation(operationId="rememberSegmentSearch", summary="Запомнить запрос или очистить мою историю")
     @PostMapping("/recent-searches")
-    public List<String> remember(@AuthenticationPrincipal HotHatUser user, @Valid @RequestBody SegmentSearchTerm query) {
-        return searches.remember(user.uid(),query.term());
+    public SegmentSearchList remember(@AuthenticationPrincipal HotHatUser user, @Valid @RequestBody SegmentSearchTerm query) {
+        return new SegmentSearchList(searches.remember(user.uid(),query.term()));
     }
 
     @Operation(operationId="segmentShotHistory",summary="История отправленных интернет-мемов")

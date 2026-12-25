@@ -29,14 +29,14 @@ class SegmentShotHistoryE2ETest extends E2ETest {
         for (int i=0; i<13; ++i)
             assertThat(api.post(url,a,Map.of("term","video " + i)).status()).isEqualTo(200);
         var latest = api.post(url,a,Map.of("term","  VIDEO    5 "));
-        assertThat(latest.at("/0").asText()).isEqualTo("VIDEO 5");
+        assertThat(latest.at("/terms/0").asText()).isEqualTo("VIDEO 5");
         var page = api.get(url,a);
-        assertThat(page.at("/1").asText()).isEqualTo("video 12");
-        assertThat(page.at("/11").asText()).isEqualTo("video 1");
-        assertThat(page.at("").size()).isEqualTo(12);
-        assertThat(api.get(url,b).at("").size()).isZero();
+        assertThat(page.at("/terms/1").asText()).isEqualTo("video 12");
+        assertThat(page.at("/terms/11").asText()).isEqualTo("video 1");
+        assertThat(page.at("/terms").size()).isEqualTo(12);
+        assertThat(api.get(url,b).at("/terms").size()).isZero();
         assertThat(api.post(url,a,Map.of("term","")).status()).isEqualTo(200);
-        assertThat(api.get(url,a).at("").size()).isZero();
+        assertThat(api.get(url,a).at("/terms").size()).isZero();
     }
 
     private MatchEvents.SabotageApplied shot(String event, String id, String uid) {
