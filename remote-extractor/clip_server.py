@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.request
 from collections import OrderedDict
+from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -21,6 +22,7 @@ MAX_BYTES = 24 * 1024 * 1024
 CACHE_MAX_BYTES = 24 * 1024 * 1024
 CACHE_TTL_SECONDS = 240
 _CACHE = OrderedDict()
+_PENDING = {}
 _CACHE_LOCK = threading.Lock()
 _MONITOR_LOCK = threading.Lock()
 _MONITOR = {"state": "NOT_CHECKED", "consecutiveFailures": 0, "lastCheckedUtc": None, "lastSuccessUtc": None, "installedVersion": None, "latestStable": None, "updateAvailable": None, "lastErrorCode": None}
@@ -149,11 +151,11 @@ def prepare_uncached(video_id, start_seconds):
             "--concurrent-fragments", "1", "--js-runtimes", "node",
             "--download-sections", "*%.3f-%.3f" % (start, start + 10),
             "--force-keyframes-at-cuts",
-            # FFmpegFD normally re-encodes selected 10s with its default slow
-            # preset. Use an explicitly selected fast encoding only when
-            # enabled by a Railway variable; retain exact frame cuts.
-            *(["--downloader-args", "ffmpeg_o:-preset ultrafast"]
-              if os.environ.get("HOT_HAT_CLIP_FAST_ENCODING") == "1" else []),
+            # Keep exact cuts. Preserve the explicit fast and opt-out modes.
+            *(["--downloader-args", "ffmpeg_o:-preset ultrafast" if
+               os.environ.get("HOT_HAT_CLIP_FAST_ENCODING") == "1" else
+               "ffmpeg_o:-preset veryfast -crf 21"]
+              if os.environ.get("HOT_HAT_CLIP_FAST_ENCODING") != "0" else []),
             "--format", "b[ext=mp4][height<=480]/b[height<=480]/bv*[height<=480]+ba/b",
             "--merge-output-format", "mp4", "--recode-video", "mp4",
             "--limit-rate", "2M",
@@ -213,15 +215,36 @@ def prepare(video_id, start_seconds):
             print("CLIP_CACHE_HIT videoId=%s startMs=%s bytes=%s" %
                   (video_id, key[1], len(hit[1])), flush=True)
             return hit[1]
-    clip = prepare_uncached(video_id, start_seconds)
-    with _CACHE_LOCK:
-        _CACHE[key] = (time.monotonic() + CACHE_TTL_SECONDS, clip)
-        _CACHE.move_to_end(key)
-        size = sum(len(item[1]) for item in _CACHE.values())
-        while len(_CACHE) > 20 or size > CACHE_MAX_BYTES:
-            _, removed = _CACHE.popitem(last=False)
-            size -= len(removed[1])
-    return clip
+        task = _PENDING.get(key)
+        producer = task is None
+        if producer:
+            if not SEM.acquire(blocking=False):
+                raise ClipBusy()
+            task = _PENDING[key] = Future()
+    if not producer:
+        return task.result()
+    try:
+        clip = prepare_uncached(video_id, start_seconds)
+        with _CACHE_LOCK:
+            _CACHE[key] = (time.monotonic() + CACHE_TTL_SECONDS, clip)
+            _CACHE.move_to_end(key)
+            size = sum(len(item[1]) for item in _CACHE.values())
+            while len(_CACHE) > 20 or size > CACHE_MAX_BYTES:
+                _, removed = _CACHE.popitem(last=False)
+                size -= len(removed[1])
+        task.set_result(clip)
+        return clip
+    except BaseException as error:
+        task.set_exception(error)
+        raise
+    finally:
+        with _CACHE_LOCK:
+            del _PENDING[key]
+            SEM.release()
+
+
+class ClipBusy(Exception):
+    pass
 
 class Handler(BaseHTTPRequestHandler):
     def answer(self, status, data, mime="application/json"):
@@ -256,13 +279,11 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             video_id = payload["videoId"]
             start = payload.get("startSeconds", 0)
-            if not SEM.acquire(blocking=False):
-                return self.answer(503, b'{"error":"busy"}')
+            started_at = time.monotonic()
             try:
-                started_at = time.monotonic()
                 clip = prepare(video_id, start)
-            finally:
-                SEM.release()
+            except ClipBusy:
+                return self.answer(503, b'{"error":"busy"}')
             elapsed_ms = int((time.monotonic() - started_at) * 1000)
             print("CLIP_OK videoId=%s start=%s bytes=%s elapsedMs=%s" %
                   (video_id, start, len(clip), elapsed_ms), flush=True)

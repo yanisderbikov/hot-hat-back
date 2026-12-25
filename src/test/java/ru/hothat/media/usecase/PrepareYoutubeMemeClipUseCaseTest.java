@@ -13,6 +13,21 @@ import java.lang.reflect.Field;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PrepareYoutubeMemeClipUseCaseTest {
+    @Test
+    void keepRecentPreviewsAcrossPlayersWithoutMixingOffsets() {
+        var service = new PrepareYoutubeMemeClipUseCase() {
+            @Override byte[] prepareUncached(String id, double offset) { return new byte[2]; }
+        };
+        var first = service.run("abcdefghijk", 0);
+        var second = service.run("abcdefghijk", .001);
+        assertNotSame(first, second);
+        for (int i = 2; i < 16; i++) service.run("abcdefghijk", i);
+        assertSame(first, service.run("abcdefghijk", 0));
+        service.run("abcdefghijk", 16);
+        assertNotSame(second, service.run("abcdefghijk", .001));
+        assertSame(first, service.run("abcdefghijk", 0));
+    }
+
 
     @Test
     void onlyValidatedVideoIdsMayReachExtractor() {

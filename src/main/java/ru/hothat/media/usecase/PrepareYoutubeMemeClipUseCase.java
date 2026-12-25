@@ -41,9 +41,10 @@ public class PrepareYoutubeMemeClipUseCase {
     private static final long MAX_RESPONSE_BYTES = 24L * 1024 * 1024;
     private static final int PROCESS_TIMEOUT_SECONDS = 75;
     private static final Semaphore PARALLEL = new Semaphore(2, true);
-    private static final long SHARED_TTL_MS = 90_000;
-    private static final int MAX_SHARED_CLIPS = 3;
-    private final Map<String, SharedClip> shared = new LinkedHashMap<>();
+    private static final long SHARED_TTL_MS = 240_000;
+    private static final int MAX_SHARED_CLIPS = 16;
+    private static final long MAX_SHARED_BYTES = 3 * MAX_RESPONSE_BYTES;
+    private final Map<String, SharedClip> shared = new LinkedHashMap<>(16, .75f, true);
     // Back off only the source video which actually failed. A challenge on one
     // ID must not disable other, unrelated or already prepared clips.
     private final ConcurrentHashMap<String, DeniedClip> denied = new ConcurrentHashMap<>();
@@ -93,18 +94,19 @@ public class PrepareYoutubeMemeClipUseCase {
                     throw ApiException.of(refusal.code(), 422);
                 if (refusal != null)
                     denied.remove(videoId, refusal);
-                clip = new SharedClip(new CompletableFuture<>(), now + SHARED_TTL_MS);
+                clip = new SharedClip(new CompletableFuture<>(), Long.MAX_VALUE);
                 shared.put(key, clip);
                 producer = true;
-                while (shared.size() > MAX_SHARED_CLIPS) {
-                    String oldest = shared.keySet().iterator().next();
-                    shared.remove(oldest);
-                }
             }
         }
         if (producer) {
             try {
-                clip.result().complete(prepareUncached(videoId, requestedStart));
+                byte[] data = prepareUncached(videoId, requestedStart);
+                synchronized (shared) {
+                    clip.result().complete(data);
+                    shared.put(key, new SharedClip(clip.result(), System.currentTimeMillis() + SHARED_TTL_MS));
+                    trimReadyClips();
+                }
             } catch (RuntimeException error) {
                 clip.result().completeExceptionally(error);
                 synchronized (shared) { shared.remove(key, clip); }
@@ -122,7 +124,27 @@ public class PrepareYoutubeMemeClipUseCase {
         }
     }
 
-    private byte[] prepareUncached(String videoId, double requestedStart) {
+    // Caller holds shared. Keep the previous memory ceiling, and never evict a
+    // conversion in progress when another player previews a different offset.
+    private void trimReadyClips() {
+        long bytes = 0;
+        int count = 0;
+        for (SharedClip entry : shared.values()) {
+            if (entry.expiresAt() == Long.MAX_VALUE) continue;
+            bytes += entry.result().join().length;
+            count++;
+        }
+        var entries = shared.values().iterator();
+        while ((bytes > MAX_SHARED_BYTES || count > MAX_SHARED_CLIPS) && entries.hasNext()) {
+            SharedClip entry = entries.next();
+            if (entry.expiresAt() == Long.MAX_VALUE) continue;
+            bytes -= entry.result().join().length;
+            count--;
+            entries.remove();
+        }
+    }
+
+    byte[] prepareUncached(String videoId, double requestedStart) {
         if (!PARALLEL.tryAcquire()) throw ApiException.of("YOUTUBE_IMPORT_BUSY", 429);
         Path workspace = null;
         try {
@@ -227,6 +249,7 @@ public class PrepareYoutubeMemeClipUseCase {
                 // Keep yt-dlp's maintained default client selection here.
                 "--download-sections", String.format(Locale.ROOT, "*%.3f-%.3f", start, end),
                 "--force-keyframes-at-cuts",
+                "--downloader-args", "ffmpeg_o:-preset veryfast -crf 21",
                 "--format", "b[ext=mp4][height<=480]/b[height<=480]/bv*[height<=480]+ba/b",
                 "--merge-output-format", "mp4",
                 "--recode-video", "mp4",

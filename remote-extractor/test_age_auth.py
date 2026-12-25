@@ -143,5 +143,37 @@ class AgeVerifiedSessionTests(unittest.TestCase):
             self.assertNotIn("secret-url", str(output.call_args_list))
             self.assertIn("YOUTUBE_AGE_CONFIRMATION_REQUIRED", str(output.call_args_list))
 
+class SharedClipTests(unittest.TestCase):
+    def test_duplicate_waits_and_cache_hits_do_not_need_free_encoder(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event, BoundedSemaphore
+        started, release = Event(), Event()
+
+        def convert(*args):
+            started.set()
+            self.assertTrue(release.wait(3))
+            return b"mp4"
+
+        with patch.object(clip_server, "SEM", BoundedSemaphore(1)), \
+                patch.object(clip_server, "prepare_uncached", side_effect=convert) as convert_mock, \
+                patch.dict(clip_server._CACHE, {}, clear=True), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(clip_server.prepare, "abcdefghijk", 0)
+            self.assertTrue(started.wait(2))
+            second = pool.submit(clip_server.prepare, "abcdefghijk", 0)
+            with self.assertRaises(clip_server.ClipBusy):
+                clip_server.prepare("abcdefghijk", 1)
+            release.set()
+            self.assertEqual(first.result(), second.result())
+            with clip_server.SEM:
+                self.assertEqual(clip_server.prepare("abcdefghijk", 0), b"mp4")
+            convert_mock.assert_called_once()
+
+    def test_failed_cut_can_be_retried(self):
+        with patch.dict(clip_server._CACHE, {}, clear=True), \
+                patch.object(clip_server, "prepare_uncached", side_effect=[ValueError(), b"ok"]):
+            with self.assertRaises(ValueError):
+                clip_server.prepare("abcdefghijk", 1)
+            self.assertEqual(clip_server.prepare("abcdefghijk", 1), b"ok")
+
 if __name__ == "__main__":
     unittest.main()
