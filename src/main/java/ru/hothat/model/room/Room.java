@@ -130,6 +130,14 @@ public class Room {
     @Column(name = "game_number", nullable = false)
     private Integer gameNumber = 0;
 
+    /** Только явное разрешение ведущего на клип одной тестовой партии. */
+    @Column(name = "test_clip_game_number")
+    private Integer testClipGameNumber;
+
+    public boolean allowsHighlights(int game) {
+        return !Boolean.TRUE.equals(isTestRoom) || Integer.valueOf(game).equals(testClipGameNumber);
+    }
+
     @Builder.Default
     @Column(name = "word_count", nullable = false)
     private Integer wordCount = 0;

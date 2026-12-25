@@ -125,7 +125,10 @@ public class GameNeuroService {
     /** One physical recording for orders already accepted on this target/turn.
      * Distinct capture groups can overlap if a later opponent orders mid-recording. */
     @Transactional
-    public List<String> captureStartGroup(HotHatUser user,String room,String first,List<String> additional){
+    public List<String> captureStartGroup(HotHatUser user,String room,String first,List<String> additional,String captureId){
+        // A lost acknowledgement must not strand a paid order. Only the
+        // original device can retry this batch with the same random token.
+        String claim=captureId==null?null:validId(captureId);
         MatchState s=matches.read(room);requirePlayer(s,user.uid());requireAvailable(s);
         if(!hasConsent(s,user.uid())||TurnRules.remainingMs(s,clock.millis())<13000)return List.of();
         List<String> accepted=new ArrayList<>();
@@ -134,7 +137,12 @@ public class GameNeuroService {
             if(!"capturing".equals(o.state())||!sameCaptureTurn(s,o,clock.millis()))continue;
             // PostgreSQL now() is constant throughout this transaction and
             // identifies the single batch of requests present BEFORE recording.
-            int changed=db.update("UPDATE neuro_game_order SET capture_started_at=now(),updated_at=now() WHERE id=? AND state='capturing' AND capture_started_at IS NULL AND capture_deadline_at>now()",o.id());
+            int changed=db.update("""
+                UPDATE neuro_game_order
+                   SET capture_started_at=COALESCE(capture_started_at,now()),capture_claim=?,updated_at=now()
+                 WHERE id=? AND state='capturing' AND capture_deadline_at>now()
+                   AND (capture_started_at IS NULL OR capture_claim=?)
+                """,claim,o.id(),claim);
             if(changed==1){
                 accepted.add(o.id());
                 if(o.testOrder())log.info("NEURO_GAME_TEST_CAPTURE_STARTED room={} game={} order={}",room,o.game(),o.id());

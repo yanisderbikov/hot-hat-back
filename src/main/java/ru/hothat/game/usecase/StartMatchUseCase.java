@@ -112,6 +112,7 @@ public class StartMatchUseCase {
             LoadoutRules.arm(player);
             player.setLastSeenAt(now);
         }
+        session.selectTestClip(Boolean.TRUE.equals(request.testClip()));
         session.commit();
         order.forEach(teamId -> teamPort.freezeRoster(roomId, teamId, rosters.get(teamId)));
         rooms.onMatchStarted(roomId, state.getGameNumber(), playing.stream().map(MatchPlayer::getUid).toList());

@@ -83,6 +83,7 @@ public class GameHighlights {
         Room room=guard.requireRoom(roomId);
         RoomPlayer player=guard.requireMember(user,roomId);
         if(Boolean.TRUE.equals(player.getIsTestBot()) || room.getGameNumber()==null || room.getGameNumber()!=game) throw bad("HIGHLIGHT_WRONG_GAME",409);
+        if(!room.allowsHighlights(game)) return Map.of("status","disabled","capture",false);
         if(!store.configured()) throw bad("HIGHLIGHT_STORAGE_UNAVAILABLE",503);
         synchronized(lock) {
             List<Map<String,Object>> found=db.queryForList("SELECT * FROM hh_highlight_game WHERE room_id=? AND game_number=?",roomId,game);

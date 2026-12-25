@@ -15,5 +15,12 @@ public record StartMatchRequestDTO(
 
         @Schema(description = "Первая партия комнаты или переигровка после итогов", example = "FIRST_GAME")
         @NotNull(message = "Нужно сказать, начинается партия или переигрывается.")
-        MatchStartIntent intent) {
+        MatchStartIntent intent,
+
+        @Schema(description = "Записать клип только этой тестовой партии. Для обычной игры игнорируется.")
+        Boolean testClip) {
+
+    public StartMatchRequestDTO(MatchStartIntent intent) {
+        this(intent, false);
+    }
 }

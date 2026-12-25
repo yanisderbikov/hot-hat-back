@@ -35,12 +35,13 @@ public class GameNeuroController {
     public ResponseEntity<Void> consent(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId){
         service.consent(user,roomId);return ResponseEntity.noContent().build();
     }
-    public record CaptureStartRequest(List<String> orderIds){}
+    public record CaptureStartRequest(List<String> orderIds, String captureId){}
     @PostMapping("/{roomId}/neuro/orders/{id}/capture-start")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public Map<String,Object> captureStart(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id,
             @RequestBody(required=false) CaptureStartRequest request){
-        List<String> accepted=service.captureStartGroup(user,roomId,id,request==null?null:request.orderIds());
+        List<String> accepted=service.captureStartGroup(user,roomId,id,request==null?null:request.orderIds(),
+                request==null?null:request.captureId());
         return Map.of("accepted",accepted.contains(id),"acceptedIds",accepted);
     }
     @PostMapping(value="/{roomId}/neuro/orders/{id}/capture",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)

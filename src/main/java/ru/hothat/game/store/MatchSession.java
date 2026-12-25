@@ -57,6 +57,12 @@ public final class MatchSession {
         return Boolean.TRUE.equals(room.getRecordGame());
     }
 
+    /** Отдельно от полной записи. Вызывается после выдачи номера новой партии. */
+    public void selectTestClip(boolean enabled) {
+        room.setTestClipGameNumber(enabled && Boolean.TRUE.equals(room.getIsTestRoom())
+                ? state.getGameNumber() : null);
+    }
+
     public String hostUid() {
         return room.getCreatedBy();
     }
