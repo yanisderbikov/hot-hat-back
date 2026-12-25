@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
 /**
@@ -37,6 +38,18 @@ import java.util.stream.Stream;
 @Service
 @Slf4j
 public class PrepareYoutubeMemeClipUseCase {
+    // Explicit searches only. No keepalive between games or while idle.
+    private static final AtomicLong NEXT_WARMUP = new AtomicLong();
+
+    public static void warmSourceForSearch() {
+        String url = System.getenv("HOT_HAT_CLIP_SOURCE_URL");
+        String token = System.getenv("HOT_HAT_CLIP_SOURCE_TOKEN");
+        if (url == null || url.isBlank() || token == null || token.isBlank()) return;
+        long now = System.currentTimeMillis(), due = NEXT_WARMUP.get();
+        if (now < due || !NEXT_WARMUP.compareAndSet(due, now + 90_000)) return;
+        PrivateYoutubeClipSource.warm(url);
+    }
+
     private static final int CLIP_SECONDS = 10;
     private static final long MAX_RESPONSE_BYTES = 24L * 1024 * 1024;
     private static final int PROCESS_TIMEOUT_SECONDS = 75;

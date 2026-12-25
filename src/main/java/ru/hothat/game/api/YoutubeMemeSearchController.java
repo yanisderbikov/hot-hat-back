@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import ru.hothat.common.validation.RoomId;
+import ru.hothat.media.usecase.PrepareYoutubeMemeClipUseCase;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -30,8 +31,8 @@ import java.util.regex.Pattern;
  * Search YouTube without downloading, caching or storing video files.
  *
  * <p>Uses the yt-dlp search extractor already bundled in the Railway runtime.
- * Only title/id/duration and official YouTube thumbnails are returned. Actual
- * clips are fetched by every player's browser from YouTube itself on fire.
+ * Only title/id/duration and official YouTube thumbnails are returned.
+ * Search can wake the private MP4 source without requesting a video.
  */
 @RestController
 @Validated
@@ -75,14 +76,17 @@ public class YoutubeMemeSearchController {
         long now = System.currentTimeMillis();
         String cacheKey = query.toLowerCase(java.util.Locale.ROOT) + ":" + offset;
         CachedSearch cached = cache.get(cacheKey);
-        if (cached != null && cached.until() > now)
+        if (cached != null && cached.until() > now) {
+            PrepareYoutubeMemeClipUseCase.warmSourceForSearch();
             return ResponseEntity.ok(Map.of("items", cached.items(), "hasMore", cached.hasMore()));
+        }
         if (lastRequests.size() > 10_000) lastRequests.clear();
         Long previous = lastRequests.get(user.uid());
         if (previous != null && now - previous < 650)
             return ResponseEntity.status(429).body(Map.of("error", "Поиск можно повторить через секунду."));
         // Rejected keystroke requests must not extend the rate-limit window.
         lastRequests.put(user.uid(), now);
+        PrepareYoutubeMemeClipUseCase.warmSourceForSearch();
 
         List<VideoResult> result = new ArrayList<>();
         boolean hasMore = false;

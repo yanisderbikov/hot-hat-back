@@ -5,11 +5,37 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class PrivateYoutubeClipSourceTest {
+    @Test
+    void searchOnlyWakesHealthEndpointWithoutQueryTokenOrVideo() throws Exception {
+        var requests = new ConcurrentLinkedQueue<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 1);
+        server.createContext("/", exchange -> {
+            requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
+                    + exchange.getRequestHeaders().getFirst("X-Hot-Hat-Clip-Token") + " "
+                    + exchange.getRequestBody().readAllBytes().length);
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String root = "http://127.0.0.1:" + server.getAddress().getPort();
+            PrivateYoutubeClipSource.warm(root + "/clip?query=unused").get(5, TimeUnit.SECONDS);
+            PrivateYoutubeClipSource.warm(root + "/different").join();
+            PrivateYoutubeClipSource.warm("bad URL").join();
+            assertEquals(List.of("GET /health null 0"), List.copyOf(requests));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @Test
     void rejectsNonTrustedPlainHttpAndDoesNotSendAuthToken() {
         assertNull(PrivateYoutubeClipSource.fetch(

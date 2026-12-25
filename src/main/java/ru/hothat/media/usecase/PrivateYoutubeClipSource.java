@@ -10,6 +10,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Private, server-to-server MP4 source in an independent Railway region.
@@ -25,6 +26,23 @@ final class PrivateYoutubeClipSource {
             .build();
 
     private PrivateYoutubeClipSource() { }
+
+    // Wake an idle extractor during search. This never forwards the search,
+    // the video ID or any credentials and never competes for an encoder.
+    static CompletableFuture<Void> warm(String configuredUrl) {
+        try {
+            URI uri = URI.create(configuredUrl);
+            if (trustedUri(uri) && "/clip".equals(uri.getPath())) {
+                HttpRequest probe = HttpRequest.newBuilder(uri.resolve("/health"))
+                        .timeout(Duration.ofSeconds(8)).GET().build();
+                return HTTP.sendAsync(probe, HttpResponse.BodyHandlers.discarding())
+                        .<Void>handle((ignored, failure) -> null);
+            }
+        } catch (IllegalArgumentException | IllegalStateException ignored) {
+            // A malformed or unavailable optional source cannot fail a search.
+        }
+        return CompletableFuture.completedFuture(null);
+    }
 
     static byte[] fetchFromEnvironment(String videoId, double start) {
         String url = System.getenv("HOT_HAT_CLIP_SOURCE_URL");
