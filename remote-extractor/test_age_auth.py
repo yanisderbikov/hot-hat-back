@@ -3,6 +3,7 @@ import importlib.util
 import os
 import tempfile
 import unittest
+from subprocess import CompletedProcess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -175,12 +176,13 @@ class SharedClipTests(unittest.TestCase):
                 clip_server.prepare("abcdefghijk", 1)
             self.assertEqual(clip_server.prepare("abcdefghijk", 1), b"ok")
 
-from subprocess import CompletedProcess
 class PlayerPathTest(unittest.TestCase):
     def test_single_request_with_provisioned_session_and_duration(self):
         def run(args, **kwargs):
             self.assertIn("--cookies", args)
             self.assertIn("*7.500-17.500", args)
+            self.assertIn("availability=public",args)
+            self.assertNotIn("availability=private",args)
             Path(args[args.index("--output")+1].replace("%(ext)s","mp4")).write_bytes(b"v"*2500)
             Path(args[args.index("--print-to-file")+2]).write_text("31.2")
             return CompletedProcess(args,0,"")

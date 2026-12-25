@@ -70,6 +70,29 @@ class PrivateYoutubeClipSourceTest {
     }
 
     @Test
+    void busyOrProviderChallengeDoesNotFallThroughToAnonymousExtraction() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),1);
+        var calls = new AtomicInteger();
+        server.createContext("/clip", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] json = "{\"code\":\"YOUTUBE_BOT_CONFIRMATION_REQUIRED\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(calls.incrementAndGet()==1 ? 503 : 422,json.length);
+            exchange.getResponseBody().write(json);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var url="http://127.0.0.1:"+server.getAddress().getPort()+"/clip";
+            for (String code:List.of("YOUTUBE_IMPORT_BUSY","YOUTUBE_BOT_CONFIRMATION_REQUIRED")) {
+                var ex=assertThrows(ru.hothat.config.ApiException.class,()->
+                    PrivateYoutubeClipSource.fetch(url,"test-only-secret","hAmi3ddwJIg",7.5));
+                assertEquals(code,ex.getCode());
+            }
+            assertEquals(2,calls.get());
+        } finally { server.stop(0); }
+    }
+
+    @Test
     void neverTreatsHtmlOrUnauthorizedResponsesAsVideo() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),1);
         server.createContext("/clip", exchange -> {

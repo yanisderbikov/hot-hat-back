@@ -82,7 +82,7 @@ final class PrivateYoutubeClipSource {
             if (response.statusCode() == 422 && response.body().length < 2048) {
                 String error = new String(response.body(),StandardCharsets.UTF_8);
                 for (String code : new String[]{PrepareYoutubeMemeClipUseCase.BOT_REQUIRED,
-                                               PrepareYoutubeMemeClipUseCase.AGE_REQUIRED}) {
+                                               PrepareYoutubeMemeClipUseCase.AGE_REQUIRED,"YOUTUBE_SOURCE_RESTRICTED"}) {
                     if (error.contains('"' + code + '"')) throw ApiException.of(code,422);
                 }
             }

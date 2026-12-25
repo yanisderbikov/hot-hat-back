@@ -148,6 +148,9 @@ def prepare_uncached(video_id, start_seconds, session_first=False):
         command = [
             "/opt/yt-dlp/bin/yt-dlp",
             "--ignore-config", "--no-playlist", "--force-ipv4",
+            # The service account must never publish private or subscription-only videos.
+            "--match-filter", "availability=public", "--match-filter", "availability=unlisted",
+            "--match-filter", "availability=needs_auth",
             "--no-progress", "--no-part", "--socket-timeout", "10",
             "--retries", "1", "--fragment-retries", "1",
             "--concurrent-fragments", "1", "--js-runtimes", "node",
@@ -171,10 +174,8 @@ def prepare_uncached(video_id, start_seconds, session_first=False):
             command[-1:-1] = ["--cookies", str(session)]
         finished = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   timeout=70, check=False, text=True)
-        # Public extraction remains anonymous and fast. If YouTube rejects
-        # the anonymous request with an actual age or bot sign-in challenge,
-        # retry once using the owner's securely provisioned session. This
-        # makes a normal authenticated request, not an automated CAPTCHA.
+        # The optional anonymous-first path can use one normal signed-in request.
+        # A challenge on an authenticated request is final.
         challenge = None
         if finished.returncode:
             if _is_age_gate(finished.stdout):
@@ -201,6 +202,8 @@ def prepare_uncached(video_id, start_seconds, session_first=False):
             raise RuntimeError(code + ": " + message[-350:])
         clips = sorted(Path(temp).glob("clip*.mp4"), key=lambda p: p.stat().st_size, reverse=True)
         if not clips:
+            if "does not pass filter" in finished.stdout:
+                raise RuntimeError("YOUTUBE_SOURCE_RESTRICTED: not a public clip")
             raise RuntimeError("YOUTUBE_IMPORT_UNAVAILABLE: no mp4 generated")
         clip = clips[0].read_bytes()
         if len(clip) < 2048 or len(clip) > MAX_BYTES:
@@ -318,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
             msg = str(e)
             code = msg.partition(":")[0]
             if code not in ("YOUTUBE_BOT_CONFIRMATION_REQUIRED", "YOUTUBE_AGE_CONFIRMATION_REQUIRED",
-                            "YOUTUBE_IMPORT_UNAVAILABLE"):
+                            "YOUTUBE_IMPORT_UNAVAILABLE", "YOUTUBE_SOURCE_RESTRICTED"):
                 code = "YOUTUBE_IMPORT_UNAVAILABLE"
             print("CLIP_FAILED " + code, flush=True)
             return self.answer(422, json.dumps({"code":code,"error":"source unavailable"}).encode())

@@ -51,6 +51,12 @@ public class PrepareYoutubeMemeClipUseCase {
     }
 
     private static final int CLIP_SECONDS = 10;
+    private final PublishedSegmentSource published;
+
+    public PrepareYoutubeMemeClipUseCase() { this(null); }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    PrepareYoutubeMemeClipUseCase(PublishedSegmentSource source) { this.published = source; }
     private static final long MAX_RESPONSE_BYTES = 24L * 1024 * 1024;
     private static final int PROCESS_TIMEOUT_SECONDS = 75;
     private static final Semaphore PARALLEL = new Semaphore(2, true);
@@ -114,7 +120,8 @@ public class PrepareYoutubeMemeClipUseCase {
         }
         if (producer) {
             try {
-                byte[] data = prepareUncached(videoId, requestedStart);
+                byte[] data = published == null ? null : published.available(videoId,Math.round(requestedStart*1000));
+                if (data == null) data = prepareUncached(videoId, requestedStart);
                 synchronized (shared) {
                     denied.remove(videoId);
                     clip.result().complete(data);
@@ -193,8 +200,7 @@ public class PrepareYoutubeMemeClipUseCase {
             if (process.exitValue() != 0) {
                 String detail = tail(processLog);
                 String code = classifyExtractorFailure(detail);
-                log.warn("YouTube clip import rejected id={} reason={} exit={} detail={}",
-                        videoId, code, process.exitValue(), detail);
+                log.warn("YouTube clip import rejected id={} reason={} exit={}",videoId,code,process.exitValue());
                 if (AGE_REQUIRED.equals(code))
                     denied.put(videoId, new DeniedClip(code, System.currentTimeMillis() + 10 * 60_000L));
                 if (BOT_REQUIRED.equals(code))

@@ -14,8 +14,10 @@ Its contents are session credentials, not an API key or harmless age flag.
 The user must configure it **directly as a protected Railway service secret**,
 not paste it into any chat, GitHub commit, website input, or logs. Use a
 dedicated, adult, age-verified YouTube session instead of a primary Google
-account when possible, and revoke that session if compromised. Authentication
-is attempted only when the anonymous extractor actually reports an age gate.
+account when possible, and revoke that session if compromised. With a configured session, requests use it from the start to avoid a
+second extraction on repeated sign-in prompts. Private, paid and members-only
+sources are excluded. If a signed-in request is refused, the service reports
+the provider error instead of retrying it anonymously.
 
 The service decodes it only inside the private process, allows only
 youtube.com/google.com cookie domains, places the file in a per-request

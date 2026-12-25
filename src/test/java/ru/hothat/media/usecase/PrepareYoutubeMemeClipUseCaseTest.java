@@ -30,6 +30,19 @@ class PrepareYoutubeMemeClipUseCaseTest {
 
 
     @Test
+    void publishedVideoSkipsExtractionAndIsCached() {
+        var source = org.mockito.Mockito.mock(PublishedSegmentSource.class);
+        byte[] file = new byte[2048];
+        org.mockito.Mockito.when(source.available("abcdefghijk",7520)).thenReturn(file);
+        var service = new PrepareYoutubeMemeClipUseCase(source) {
+            @Override byte[] prepareUncached(String id,double start) { throw new AssertionError("extra extraction"); }
+        };
+        assertSame(file,service.run("abcdefghijk",7.52));
+        assertSame(file,service.run("abcdefghijk",7.52));
+        org.mockito.Mockito.verify(source).available("abcdefghijk",7520);
+    }
+
+    @Test
     void onlyValidatedVideoIdsMayReachExtractor() {
         assertThrows(ApiException.class,
                 () -> PrepareYoutubeMemeClipUseCase.buildCommand("https://evil.example/", 0, Path.of("/tmp/x")));
