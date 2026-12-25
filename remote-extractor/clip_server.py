@@ -178,17 +178,23 @@ class _Worker:
             process.stdin.close()
             process.stdout.close()
 
-    def request(self, command, video_id, start):
+    def request(self, command, video_id, start, *, init_only=False):
         try:
             if self.process is None:
                 self.start()
             child = self.process
-            child.stdin.write(json.dumps([video_id, start, command[1:]]) + "\n")
+            child.stdin.write(json.dumps([video_id, start, command[1:], init_only]) + "\n")
             child.stdin.flush()
             if not select.select([child.stdout], [], [], 65)[0]:
                 raise subprocess.TimeoutExpired("clip worker", 65)
             reply = json.loads(child.stdout.readline())
             code = reply["code"]
+            if code == "READY":
+                if not init_only:
+                    raise ValueError("unexpected reply")
+                print("CLIP_PLAYER_READY cached=%d elapsedMs=%d" %
+                      (reply["count"], reply["resolve"]), flush=True)
+                return
             if code == "OK":
                 print("CLIP_WINDOW_SOURCE kind=%s players=%d/%d reuse=%s reusable=%s resolveMs=%d readMs=%d" %
                       (reply["kind"], reply["players"], reply["count"], reply["reuse"], reply["reusable"],
@@ -203,7 +209,7 @@ class _Worker:
             raise RuntimeError("YOUTUBE_IMPORT_UNAVAILABLE") from None
 
 
-def _resident_window(command, video_id, start):
+def _resident_window(command, video_id, start, *, init_only=False):
     # Keep two independent players parallel, serialize competing seeks of one
     # video so the second reuses the resolution already in progress.
     with _POOL:
@@ -215,11 +221,11 @@ def _resident_window(command, video_id, start):
         worker = _POOL.wait_for(available, timeout=55)
         if not worker:
             raise ClipBusy()
-        worker.busy, worker.video = True, video_id
+        worker.busy, worker.video = True, None if init_only else video_id
         _WORKERS.remove(worker)
         _WORKERS.append(worker)
     try:
-        worker.request(command, video_id, start)
+        worker.request(command, video_id, start, init_only=init_only)
     finally:
         with _POOL:
             worker.busy = False
@@ -295,11 +301,11 @@ def _trim_player_cache(client):
         return 0
 
 
-def _read_window(yt, video_id, start, argv, previous):
+def _read_window(yt, video_id, start, argv, previous, *, init_only=False):
     started = time.monotonic()
     parsed = yt.parse_options(argv)
     options = dict(parsed.ydl_opts, logger=_SilentLog(), quiet=True, ignoreerrors=False)
-    reuse = previous is not None and previous["id"] == video_id
+    reuse = not init_only and previous is not None and previous["id"] == video_id
     with yt.YoutubeDL(options) as client:
         players = _trim_player_cache(client)
         info = dict(previous) if reuse else client.extract_info(parsed.urls[0], download=False)
@@ -307,6 +313,11 @@ def _read_window(yt, video_id, start, argv, previous):
                 or info.get("_type", "video") != "video" or info.get("has_drm")
                 or info.get("availability") not in ("public", "unlisted", "needs_auth")):
             raise RuntimeError("YOUTUBE_SOURCE_RESTRICTED")
+        if init_only:
+            # The player code cache is shared; no sample video, resolver
+            # result, cookie jar or signed media URL is carried into a game.
+            return None, dict(code="READY", count=_trim_player_cache(client),
+                              resolve=round(1000 * (time.monotonic() - started)))
         source = previous if reuse else _public_format(info)
         resolved = time.monotonic()
         end = min(start + WINDOW_MS / 1000, float(info.get("duration") or float("inf")))
@@ -342,9 +353,9 @@ def _worker_main():
         if time.monotonic() >= expires:
             source = None
         try:
-            video_id, start, argv = json.loads(line)
-            source, result = _read_window(yt_dlp, video_id, start, argv, source)
-            if not result["reuse"]:
+            video_id, start, argv, init_only = json.loads(line)
+            source, result = _read_window(yt_dlp, video_id, start, argv, source, init_only=init_only)
+            if source and not result["reuse"]:
                 expires = time.monotonic() + 120
         except Exception as exc:
             source = None
@@ -357,7 +368,7 @@ def _worker_main():
         gc.collect()
 
 
-def prepare_uncached(video_id, start_seconds, session_first=False, window=False):
+def prepare_uncached(video_id, start_seconds, session_first=False, window=False, *, init_only=False):
     if not ID.fullmatch(str(video_id)):
         raise ValueError("invalid YouTube ID")
     start = float(start_seconds)
@@ -393,6 +404,8 @@ def prepare_uncached(video_id, start_seconds, session_first=False, window=False)
         session = _authorized_cookie_file(temp) if session_first else None
         if session:
             command[-1:-1] = ["--cookies", str(session)]
+        if init_only:
+            return _resident_window(command, video_id, start, init_only=True)
         if _RESIDENT and window and session_first:
             _resident_window(command, video_id, start)
             finished = subprocess.CompletedProcess([], 0, "")
@@ -730,7 +743,7 @@ def smoke():
             ready = time.monotonic()
             seek_ms = None
             if length and length >= 17750:
-                # Reuse the very same authorized sample; never make another external request.
+                # The nearby seek must use only the local media window.
                 cut_window(source, 7750, 10000)
                 seek_ms = round(1000 * (time.monotonic() - ready))
             far_ms = None
@@ -740,7 +753,7 @@ def smoke():
                 other = prepare_uncached(video_id, 87.25, True, window=True)
                 cut_window(other, 4000, 10000)
                 far_ms = round(1000 * (time.monotonic() - far))
-            print("CLIP_SOURCE_TIMING coldMs=%d localSeekMs=%s farSeekMs=%s" %
+            print("CLIP_SOURCE_TIMING firstMediaMs=%d localSeekMs=%s farSeekMs=%s" %
                   (round(1000 * (ready - started)), seek_ms, far_ms), flush=True)
         else:
             clip = prepare_uncached(video_id, 0, True)
@@ -757,11 +770,28 @@ def smoke():
     finally:
         SEM.release()
 
+def prime_player():
+    # Once per container. Only use the operator's configured test ID.
+    # No user query, arbitrary URL, media download or periodic keepalive.
+    sample = os.environ.get("HOT_HAT_CLIP_SOURCE_SMOKE_ID", "").strip()
+    if (not _RESIDENT or not WINDOWS_ENABLED or not ID.fullmatch(sample)
+            or os.environ.get("HOT_HAT_PLAYER_CACHE", "1") == "0"
+            or time.monotonic() - _LAST_PLAYER < 120 or not SEM.acquire(blocking=False)):
+        return False
+    try:
+        prepare_uncached(sample, 0, True, window=True, init_only=True)
+        return True
+    except Exception:
+        print("CLIP_PLAYER_INIT_UNAVAILABLE", flush=True)
+        return False
+    finally:
+        SEM.release()
+
+
 def monitor_loop():
-    # On a cold wake reserve both slots for player previews and shots.
-    # Railway may sleep idle services; the external scheduled monitor handles
-    # dependency checks and stale health information independently.
-    time.sleep(120)
+    # Load the static player while the game or internet panel is opening.
+    # Measure actual first media access on the other worker, only when idle.
+    time.sleep(20 if prime_player() else 120)
     while True:
         with _CACHE_LOCK:
             active = bool(_PENDING) or time.monotonic() - _LAST_PLAYER < 120

@@ -11,6 +11,7 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import ru.hothat.config.HotHatUser;
 import ru.hothat.media.usecase.SegmentLibrary;
+import ru.hothat.media.usecase.PrepareYoutubeMemeClipUseCase;
 import ru.hothat.media.usecase.RecentSegmentSearches;
 import ru.hothat.media.usecase.RecentSegmentSearches.RecentMemeVideo;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -43,6 +44,8 @@ public class SegmentController {
     @Operation(operationId="recentSegmentSearches", summary="Мои последние запросы интернет-мемов")
     @GetMapping("/recent-searches")
     public SegmentSearchList recent(@AuthenticationPrincipal HotHatUser user) {
+        // Opening Internet can precede a direct pasted link or a recent thumbnail.
+        PrepareYoutubeMemeClipUseCase.warmSourceForSearch();
         return new SegmentSearchList(searches.list(user.uid()),searches.videos(user.uid()));
     }
 
@@ -75,6 +78,9 @@ public class SegmentController {
             @RequestParam(defaultValue="false") boolean mine, @RequestParam(defaultValue="") @Size(max=100) String q,
             @RequestParam(defaultValue="all") @Size(max=16) String division,
             @RequestParam(defaultValue="0") @Min(0) int offset) {
+        // The game requests favourites when loading sabotage mode. Wake the
+        // private player now, outside the first hover. Throttled, no user data.
+        if (mine && offset == 0 && q.isBlank()) PrepareYoutubeMemeClipUseCase.warmSourceForSearch();
         return library.list(user.uid(),mine,q,offset,division);
     }
 

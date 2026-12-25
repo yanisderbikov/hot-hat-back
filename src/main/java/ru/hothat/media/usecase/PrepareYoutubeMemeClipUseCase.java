@@ -38,7 +38,7 @@ import java.util.stream.Stream;
 @Service
 @Slf4j
 public class PrepareYoutubeMemeClipUseCase {
-    // Explicit searches only. No keepalive between games or while idle.
+    // Favourites during game setup, opening Internet and explicit searches share one wake-up.
     private static final AtomicLong NEXT_WARMUP = new AtomicLong();
 
     public static void warmSourceForSearch() {

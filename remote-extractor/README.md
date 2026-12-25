@@ -7,3 +7,20 @@ The authoritative code is mirrored into backend new-dev, and the private Railway
 
 
 Age verified session option: [AGE_AUTH.md](AGE_AUTH.md) (disabled unless explicitly configured).
+
+## Preview timing
+
+The image enables the two resident workers with HOT_HAT_CLIP_RESIDENT=1.
+Each worker keeps at most one selected public VOD format for 120 seconds
+in its process only. No account headers, cookie jar or private media leave
+the service. Age-limited and unlisted sources require a fresh resolution for
+each new window. An access denial is final. Set HOT_HAT_CLIP_RESIDENT=0 to
+use the command-line extractor per window.
+
+At boot the configured monitor ID primes the static player cache without
+downloading a sample clip. The pinned library's optional player cache is
+limited to two versions on ephemeral storage. HOT_HAT_PLAYER_CACHE=0 turns
+off both initialization and this cache. CLIP_PLAYER_READY measures startup.
+CLIP_SOURCE_TIMING measures the first MP4 after initialization, a local seek
+and a distant seek on the authorized monitor sample while idle. These times
+exclude transfer to the Java service and to the browser.

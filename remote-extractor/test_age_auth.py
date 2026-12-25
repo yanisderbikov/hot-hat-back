@@ -275,6 +275,30 @@ class ResidentWindowTests(unittest.TestCase):
             self.assertIsNone(clip_server._public_format({**separate,
                               "requested_formats":[raw,{**bg,**changes}]}))
 
+    def test_static_player_initialization_never_reads_sample_media(self):
+        from unittest.mock import MagicMock
+        yt = MagicMock()
+        yt.parse_options.return_value.ydl_opts = {}
+        yt.parse_options.return_value.urls = ["https://www.youtube.com/watch?v=windowId001"]
+        client = yt.YoutubeDL.return_value.__enter__.return_value
+        client.extract_info.return_value = dict(id="windowId001", availability="public",
+                                              extractor_key="Youtube",protocol="https",
+                                              url="https://media.invalid/selected")
+        source, result = clip_server._read_window(yt, "windowId001",0,[],None,init_only=True)
+        client.extract_info.assert_called_once_with(yt.parse_options.return_value.urls[0],download=False)
+        client.process_info.assert_not_called()
+        self.assertIsNone(source)
+        self.assertEqual(result["code"],"READY")
+        with patch.object(clip_server,"_RESIDENT",True),patch.object(clip_server,"_LAST_PLAYER",0), \
+             patch.dict(os.environ,{"HOT_HAT_CLIP_SOURCE_SMOKE_ID":"windowId001"}), \
+             patch.object(clip_server,"prepare_uncached") as load:
+            with patch.object(clip_server.time,"monotonic",return_value=1000):
+                self.assertTrue(clip_server.prime_player())
+            load.assert_called_once_with("windowId001",0,True,window=True,init_only=True)
+            with patch.object(clip_server.time,"monotonic",return_value=1):
+                self.assertFalse(clip_server.prime_player())
+            self.assertEqual(1,load.call_count)
+
     def test_preloaded_workers_route_same_video_and_keep_independent_slot(self):
         from unittest.mock import Mock
         first, second = clip_server._Worker(), clip_server._Worker()
