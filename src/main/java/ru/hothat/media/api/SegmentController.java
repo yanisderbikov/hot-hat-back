@@ -73,8 +73,9 @@ public class SegmentController {
     @GetMapping
     public List<SegmentLibrary.Card> list(@AuthenticationPrincipal HotHatUser user,
             @RequestParam(defaultValue="false") boolean mine, @RequestParam(defaultValue="") @Size(max=100) String q,
+            @RequestParam(defaultValue="all") @Size(max=16) String division,
             @RequestParam(defaultValue="0") @Min(0) int offset) {
-        return library.list(user.uid(),mine,q,offset);
+        return library.list(user.uid(),mine,q,offset,division);
     }
 
     @PostMapping

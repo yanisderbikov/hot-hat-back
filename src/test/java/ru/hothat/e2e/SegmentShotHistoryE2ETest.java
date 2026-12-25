@@ -50,6 +50,14 @@ class SegmentShotHistoryE2ETest extends E2ETest {
     @Test
     void catalogDeduplicatesByBytesAndKeepsThePlayersChoice() {
         var db=new JdbcTemplate(database());
+        var token=registerArmed("Anna").token();
+        String url="/api/v2/media/segments";
+        String builtin="builtin-bmw-drugoy-ne-znayu";
+        var pick=Map.of("id",builtin,"title","BMW","enabled",true);
+        assertThat(api.post(url+"/pick",token,pick).status()).isEqualTo(200);
+        assertThat(api.get(url+"?mine=true",token).text("/0/id")).isEqualTo(builtin);
+        assertThat(api.get(url+"?division=en",token).at("").size()).isZero();
+        assertThat(api.get(url+"?division=ru",token).at("/0/picked").asBoolean()).isTrue();
         var storage=mock(ObjectStore.class);
         var library=new SegmentLibrary(db,storage,mock(PrepareYoutubeMemeClipUseCase.class),
                 new TransactionTemplate(new DataSourceTransactionManager(database())));

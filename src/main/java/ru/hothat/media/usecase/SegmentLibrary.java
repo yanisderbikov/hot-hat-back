@@ -58,12 +58,16 @@ public class SegmentLibrary {
     }
 
     public List<Card> list(String uid, boolean mine, String q, int offset) {
+        return list(uid,mine,q,offset,"all");
+    }
+
+    public List<Card> list(String uid, boolean mine, String q, int offset, String division) {
         return db.query("""
             select * from (
                 select distinct on (c.content_key) c.*, p.uid is not null as picked,
                        coalesce(p.alias,c.title) as display_title,p.added_at
                 from v2.meme_catalog c left join v2.catalog_pick p on p.media_id=c.id and p.uid=?
-                where (not ? or p.uid is not null)
+                where (not ? or p.uid is not null) and (?='all' or c.language=? or c.language is null)
                 order by c.content_key,(p.uid is not null) desc,p.added_at desc,
                          (c.video_id is not null) desc,c.created_at desc,c.id
             ) d where strpos(lower(concat_ws(' ',title,display_title,nickname,video_id)),lower(?))>0
@@ -76,7 +80,7 @@ public class SegmentLibrary {
                     key==null ? base+".mp4" : video==null ? signed(key) : url(rs.getString("id")),
                     key==null ? base+".webp" : signed(rs.getString("poster_key")),
                     rs.getString("nickname"),uid.equals(rs.getString("owner_uid")),rs.getString("language"));
-            },uid,mine,q.strip(),mine,offset);
+            },uid,mine,division,division,q.strip(),mine,offset);
     }
 
     public void pick(String uid,String id,String title,boolean enabled) {

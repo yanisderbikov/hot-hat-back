@@ -480,7 +480,22 @@ def smoke():
         return
     try:
         # Bypass the local cache only, to verify the live authorized import.
-        clip = prepare_uncached(video_id, 0, True)
+        started = time.monotonic()
+        if WINDOWS_ENABLED:
+            source = prepare_uncached(video_id, 0, True, window=True)
+            with _CACHE_LOCK:
+                length = _LENGTHS.get(video_id)
+            clip = cut_window(source, 0, min(length or 400, 10000))
+            ready = time.monotonic()
+            seek_ms = None
+            if length and length >= 17750:
+                # Reuse the very same authorized sample; never make another external request.
+                cut_window(source, 7750, 10000)
+                seek_ms = round(1000 * (time.monotonic() - ready))
+            print("CLIP_SOURCE_TIMING coldMs=%d localSeekMs=%s" %
+                  (round(1000 * (ready - started)), seek_ms), flush=True)
+        else:
+            clip = prepare_uncached(video_id, 0, True)
         print("CLIP_SOURCE_SMOKE_OK id=%s bytes=%s" % (video_id, len(clip)), flush=True)
         _record_monitor(installed, latest, newer)
     except Exception as error:
