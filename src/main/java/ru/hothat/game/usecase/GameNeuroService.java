@@ -424,7 +424,8 @@ public class GameNeuroService {
     @jakarta.annotation.PreDestroy
     void shutdownNeuroWorker(){neuroWorker.shutdownNow();}
     public void work(){
-        db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL,playback_failure_code='NEURO_PLAYBACK_NO_ACK' WHERE applied_at < now()-interval '19 seconds' AND played_at IS NULL");
+        // Completion is reported after the full clip, with room for a delayed/retried ACK.
+        db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL,playback_failure_code='NEURO_PLAYBACK_NO_ACK' WHERE applied_at < now()-interval '30 seconds' AND played_at IS NULL");
         for(Order o:query("WHERE state='capturing' AND capture_deadline_at<=now() ORDER BY created_at LIMIT 100"))
             finish(o,"failed",Map.of("error","NEURO_GAME_CAPTURE_TIMEOUT"));
         for(Order o:query("WHERE state IN ('starting','processing') ORDER BY created_at LIMIT 100")){
@@ -439,25 +440,39 @@ public class GameNeuroService {
                     db.update("UPDATE neuro_game_order SET state='processing',updated_at=now() WHERE id=? AND state='starting'",o.id());
             }catch(ResponseStatusException e){
                 if(e.getStatusCode().value()==404 && clock.millis()-o.updated()>120000)
-                    finish(o,"failed",Map.of());
+                    finish(o,"failed",Map.of("error","NEURO_GAME_PROVIDER_JOB_MISSING"));
+            }catch(RuntimeException transientFailure){
+                // Keep this paid job for the next poll without blocking every other player.
+                log.warn("Neuro status poll deferred order={} cause={}",o.id(),transientFailure.getClass().getSimpleName());
             }
         }
         if(!pilot.gamePhotoReady())return;
         Integer running=db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE state IN ('starting','processing')",Integer.class);
         int availableSlots=availableGameSlots(Objects.requireNonNullElse(running,0));
         if(availableSlots==0)return;
+        // A batch can share the same camera upload. Retain at most one reference
+        // for this pass, never a cache of private videos across rooms or polls.
+        String lastKey=null;
+        byte[] lastReference=null;
         for(Order o:query("WHERE state='queued' AND ((test_order AND ?) OR (NOT test_order AND ?)) ORDER BY created_at,id LIMIT ?",mixedTestEnabled,normalEnabled(),availableSlots)){
             if(db.update("UPDATE neuro_game_order SET state='starting',generation_started_at=now(),updated_at=now() WHERE id=? AND state='queued'",o.id())!=1)continue;
             try{
-                byte[] reference=storage.get(o.reference());
-                pilot.startGamePhotoNative(o.requester(),o.id(),o.preset(),o.scenario(),reference,o.mime());
+                if(lastReference==null || !Objects.equals(lastKey,o.reference())){
+                    lastReference=storage.get(o.reference());
+                    lastKey=o.reference();
+                }
+                pilot.startGamePhotoNative(o.requester(),o.id(),o.preset(),o.scenario(),lastReference,o.mime());
                 db.update("UPDATE neuro_game_order SET state='processing',updated_at=now() WHERE id=? AND state='starting'",o.id());
             }catch(Exception ex){
                 // If a pilot job was persisted, reconcile it rather than
                 // sending another request or losing an already paid video.
                 try{pilot.statusByJob(o.requester(),o.id());}
                 catch(ResponseStatusException e){if(e.getStatusCode().value()==404)
-                    finish(o,"failed",Map.of());}
+                    finish(o,"failed",Map.of("error",ex instanceof ResponseStatusException rs
+                        ? Objects.toString(rs.getReason(),"NEURO_GAME_START_FAILED") : "NEURO_GAME_START_FAILED"));}
+                catch(RuntimeException unavailable){
+                    log.warn("Neuro start reconciliation deferred order={} cause={}",o.id(),unavailable.getClass().getSimpleName());
+                }
             }
         }
     }

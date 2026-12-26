@@ -276,10 +276,14 @@ public final class SabotageEngine {
         attacker.setUsedMemeIds(used);
     }
 
-    /**
-     * История последних диверсий партии. Событие прошлой партии из неё
-     * выбрасывается: сцена не должна доигрывать то, что было до перезапуска.
-     */
+    private static boolean retainedByLock(MatchState state, SabotageEvent event, long now) {
+        if (event.createdAtMs() + event.durationMs() <= now
+                || (state.getTurnStartedAtMs() != null && event.createdAtMs() < state.getTurnStartedAtMs())) return false;
+        EffectLock lock = "neuro_replacement".equals(event.type()) ? EffectLock.REPLACEMENT
+                : WeaponType.find(event.type()).map(WeaponRegistry::of).map(Weapon::lock).orElse(EffectLock.NONE);
+        return lock != EffectLock.NONE && state.getLocks().busy(lock, now);
+    }
+
     private void remember(MatchState state, SabotageEvent event) {
         List<SabotageEvent> recent = new ArrayList<>(state.getRecentEvents());
         recent.add(event);
@@ -290,7 +294,16 @@ public final class SabotageEngine {
             }
         }
         if (current.size() > SabotageEvent.RECENT_LIMIT) {
-            current = new ArrayList<>(current.subList(current.size() - SabotageEvent.RECENT_LIMIT, current.size()));
+            // Each RVC block and clip download is authorized against these events.
+            // Bursts of unlocked projectiles may displace history, never a live lock.
+            long now = clock.millis();
+            while (current.size() > SabotageEvent.RECENT_LIMIT) {
+                int discard = 0;
+                while (discard < current.size() - 1 && retainedByLock(state, current.get(discard), now)) {
+                    discard++;
+                }
+                current.remove(discard);
+            }
         }
         state.setRecentEvents(current);
         state.setLastEvent(event);
