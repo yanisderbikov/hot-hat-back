@@ -4062,6 +4062,24 @@ public class NeuroReplacementPilotService {
      */
     private record NeuroVoiceReady(String audioUrl,double tempo) {}
 
+    private byte[] gameVoiceInput(Job job,byte[] target){
+        if(jdbc==null||objectStore==null||!gamePhotoMode(job))return target;
+        try {
+            var keys=jdbc.queryForList("""
+                SELECT r.object_key FROM neuro_game_order o
+                 JOIN neuro_game_reference r ON r.room_id=o.room_id AND r.game_number=o.game_number
+                    AND r.player_uid=o.requester_uid
+                 WHERE o.id=? AND o.room_id=? AND o.target_uid<>o.requester_uid
+                   AND o.reference_key||'-voice.wav'=? AND r.object_key<>o.reference_key
+                   AND r.object_key LIKE 'neuro-replacements/game-samples/%'
+                """,String.class,job.id,job.roomId,job.sourceVoiceKey);
+            if(keys.size()==1)return GameVoiceBand.isolated(target,objectStore.get(keys.get(0)+"-voice.wav"));
+        }catch(Exception e){
+            LOG.warn("Voice overlap check skipped job={} reason={}",job.id,e.getClass().getSimpleName());
+        }
+        return target;
+    }
+
     /**
      * Order cheap TTS/voice FIRST and verify both audio durations BEFORE
      * submitting paid Kling for game/upload. Paid IDs are reused via GET;
@@ -4072,10 +4090,11 @@ public class NeuroReplacementPilotService {
     private NeuroVoiceReady prepareVerifiedNeuroVoice(Job job,NeuroScenePlan scene,
                                                        byte[] referenceVoice,String voiceMime)
             throws Exception {
+        byte[] selected=gamePhotoMode(job)&&"audio/wav".equals(voiceMime)?gameVoiceInput(job,referenceVoice):referenceVoice;
         job.state="processing";
         job.stage="GenAPI Gemini TTS: проверяю точную короткую речь";checkpoint(job);
         String tts=paidStage(job,"tts",()->submitJson(TTS_MODEL_ID,Map.of(
-                "prompt",scene.spokenText(),"voice","Puck",
+                "prompt",scene.spokenText(),"voice",gamePhotoMode(job)?GameVoiceBand.guide(selected):"Puck",
                 "style_instructions",scene.speechStyle(),
                 "language_code","Russian (Russia)",
                 "model","gemini-2.5-flash-tts","output_format","mp3")));
@@ -4087,7 +4106,7 @@ public class NeuroReplacementPilotService {
         byte[] refVoice=gameMedia(job,()->{
             verifyExpressiveSpeechDuration(tts,scene,maxTempo);
             // The game input is already preflight-validated PCM WAV.
-            if(gamePhotoMode(job)&&voiceMime.equals("audio/wav"))return referenceVoice;
+            if(gamePhotoMode(job)&&voiceMime.equals("audio/wav"))return selected;
             return transcodeMedia(referenceVoice,voiceMime.contains("wav")?"wav":
                     voiceMime.equals("audio/mp4")?"m4a":"webm","wav",false,0);
         });

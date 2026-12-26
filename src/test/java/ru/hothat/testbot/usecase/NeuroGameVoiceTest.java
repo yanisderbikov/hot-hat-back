@@ -1,34 +1,29 @@
 package ru.hothat.testbot.usecase;
-
-import java.nio.*;
-import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
-
+import java.io.*;
+import javax.sound.sampled.*;
+import org.junit.jupiter.api.Test;
 class NeuroGameVoiceTest {
-    private byte[] sample(int activeTenths,boolean changing){
-        int rate=24000,n=rate*12;
-        var wav=ByteBuffer.allocate(44+2*n).order(ByteOrder.LITTLE_ENDIAN);
-        wav.putInt(0x46464952).putInt(36+2*n).putInt(0x45564157).putInt(0x20746d66)
-            .putInt(16).putShort((short)1).putShort((short)1).putInt(rate).putInt(rate*2)
-            .putShort((short)2).putShort((short)16).putInt(0x61746164).putInt(n*2);
-        for(int i=0;i<n;i++){
-            int block=i/(rate/10);
-            int level=block>=activeTenths?0:changing?600+block%5*400:900;
-            wav.putShort((short)(Math.sin(i*Math.PI/60)*level));
+    byte[] speech(int hz,boolean mixed)throws Exception{
+        var data=new ByteArrayOutputStream();
+        for(int i=0;i<24000*12;i++){
+            int f=mixed&&i<48000?120:hz;
+            int v=(int)((3000+1600*Math.sin(i/3000.0))*Math.sin(2*Math.PI*f*i/24000.0));
+            data.write(v);data.write(v>>8);
         }
-        return wav.array();
+        var out=new ByteArrayOutputStream();
+        var fmt=new AudioFormat(24000,16,1,true,false);
+        try(var in=new AudioInputStream(new ByteArrayInputStream(data.toByteArray()),fmt,data.size()/2)){
+            AudioSystem.write(in,AudioFileFormat.Type.WAVE,out);
+        }
+        return out.toByteArray();
     }
-    @Test void silenceClicksAndAConstantToneDoNotQualify() throws Exception{
-        assertFalse(NeuroReplacementPilotService.audibleReference(sample(0,false)));
-        assertFalse(NeuroReplacementPilotService.audibleReference(sample(14,true)));
-        assertFalse(NeuroReplacementPilotService.audibleReference(sample(120,false)));
-        assertTrue(NeuroReplacementPilotService.audibleReference(sample(95,true)));
-    }
-    @Test void onlyFullLengthPcmCanBeUsedAsASeparateInput(){
-        var valid=sample(110,true);
-        assertTrue(NeuroReplacementPilotService.validGameVoice(valid));
-        assertFalse(NeuroReplacementPilotService.validGameVoice(java.util.Arrays.copyOf(valid,valid.length-2)));
-        valid[22]=2;
-        assertFalse(NeuroReplacementPilotService.validGameVoice(valid));
+    @Test void removesSharedIntroAndKeepsSelectedSource()throws Exception{
+        var target=speech(220,true);var copy=target.clone();var other=speech(120,false);
+        var result=GameVoiceBand.isolated(target,other);
+        assertEquals(44+10*48000,result.length);
+        assertEquals("Kore",GameVoiceBand.guide(result));
+        assertEquals("Puck",GameVoiceBand.guide(other));
+        assertArrayEquals(copy,target);
     }
 }

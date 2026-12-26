@@ -41,7 +41,7 @@ public class VoiceModelGateway {
             !preparingConference.compareAndSet(false,true))return;
         Thread task=new Thread(()->{
             try{
-                long deadline=System.nanoTime()+Duration.ofSeconds(90).toNanos();
+                long deadline=System.nanoTime()+Duration.ofSeconds(210).toNanos();
                 while(System.nanoTime()<deadline){
                     try{
                         var result=json.readTree(exchange("/prepare-conference","POST",new byte[0],2048,10,null,0,0).getBody());
@@ -49,8 +49,13 @@ public class VoiceModelGateway {
                         for(var item:result.path("ready"))if(PROFILES.contains(item.asText()))ready.add(item.asText());
                         residentProfiles=Set.copyOf(ready);
                         residentCheckedAt=System.currentTimeMillis();
-                        conferencePreparedUntil=residentCheckedAt+(ready.containsAll(PROFILES)?15000:3000);
-                        return;
+                        if(ready.containsAll(PROFILES)){
+                            conferencePreparedUntil=residentCheckedAt+15000;
+                            return;
+                        }
+                        // A 200 here only means the background job was accepted.
+                        // Follow the actual worker until its engines are resident.
+                        Thread.sleep(2000);
                     }catch(Exception e){
                         residentProfiles=Set.of();
                         if(Thread.currentThread().isInterrupted())return;
@@ -114,7 +119,11 @@ public class VoiceModelGateway {
         if(usesVoices&&enabled&&!available().containsAll(PROFILES))
             throw ApiException.of("RVC_UNAVAILABLE",503);
     }
-    public void requireAvailable(String p){if(residentProfiles().contains(p))return;if(!available().contains(p))throw ApiException.of("RVC_MODEL_NOT_READY",409);}
+    public void requireAvailable(String p){
+        if(residentProfiles().contains(p))return;
+        prepareConferenceInBackground();
+        throw ApiException.of("RVC_MODEL_NOT_READY",409);
+    }
     public void invalidate(){checkedAt=0;}
     public ResponseEntity<byte[]> post(String profile,String path,byte[] body,int limit,int timeout,String stream,int sequence,int rate){
         requireProfile(profile);return exchange("/"+profile+path,"POST",body,limit,timeout,stream,sequence,rate);
