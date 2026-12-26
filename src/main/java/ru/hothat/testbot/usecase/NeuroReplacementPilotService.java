@@ -4126,6 +4126,9 @@ public class NeuroReplacementPilotService {
             double copy=measureSourceCopySsim(camera,cameraMime,acting,job.startSeconds);
             if(copy>=MAX_ACCEPTED_SOURCE_COPY_SSIM)
                 throw new IOException("NEURO_GENAPI_REFERENCE_COPIED_SOURCE "+copy);
+            // Keep the exact target-specific dialogue submitted for lip sync. The
+            // video model may synthesize a different voice in its own soundtrack.
+            acting=muxWanAndVoice(acting,objectStore.get(prefix+"-lipsync-voice.wav"),scene.durationSeconds());
             verifyPlayableMp4(acting,scene.durationSeconds());
             if(probeMp4(acting).seconds>10.0)acting=capGamePhotoDuration(acting);
             MediaProbe finalMedia=probeMp4(acting);
@@ -4135,7 +4138,7 @@ public class NeuroReplacementPilotService {
             objectStore.put(finalKey,acting,"video/mp4");
             job.finalVideo=videoUrl;
             job.finalVideoKey=finalKey;
-            job.stage="Wan MP4 с нативным звуком сохранён; WebGPU маттинг на устройстве";
+            job.stage="Видео с подготовленной голосовой дорожкой сохранено";
             job.state="ready";
             job.error=null;
             checkpoint(job);

@@ -287,12 +287,13 @@ final class MatchMapper {
         }
         List<GuessedWord> guessed = new ArrayList<>();
         for (Map<String, Object> word : Json.maps(item.get("guessedWords"))) {
+            if (Json.bool(word.get("skipped"))) continue;
             guessed.add(new GuessedWord(Json.str(word.get("id")), Json.str(word.get("word"), 80), false));
         }
         Long finalizedAt = item.containsKey("finalizedAtMs") ? Json.num(item.get("finalizedAtMs")) : null;
         Integer finalScore = item.containsKey("finalScore") ? (int) Json.num(item.get("finalScore")) : null;
         return new LastTurn(Json.str(item.get("turnId")), Json.str(item.get("teamId")),
-                (int) Json.num(item.get("score")), guessed,
+                Math.min(guessed.size(), (int) Json.num(item.get("score"))), guessed,
                 Json.str(item.get("explainerUid")), Json.str(item.get("guesserUid")),
                 finalScore,
                 item.containsKey("invalidWordIds") ? Json.strings(item.get("invalidWordIds")) : null,

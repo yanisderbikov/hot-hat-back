@@ -156,6 +156,7 @@ public final class SabotageEngine {
             if (state.getLocks().busy(lock,now)) return true;
         }
         return state.getRecentEvents().stream().anyMatch(e -> !SabotageEvent.RECORD_TYPE.equals(e.type())
+                && !java.util.Set.of("tomato","egg","banana","meme").contains(e.type())
                 && e.gameNumber()==state.getGameNumber() && e.createdAtMs()+Math.max(1000,e.durationMs())>now);
     }
 
@@ -170,7 +171,7 @@ public final class SabotageEngine {
         long now=clock.millis();
         if (!canApplyNeuro(state,attacker.getUid(),target,now))
             throw ApiException.of("NEURO_GAME_NOT_APPLICABLE",409);
-        if (attacker.getSabotageCooldownUntil()>now) throw ApiException.of("WEAPON_COOLDOWN",429);
+        // Ready orders have their own replacement lock, independent of a previous meme.
         // 10s content with an 8s transport/matte startup margin. No other effect can start.
         long window=18000;
         SabotageEvent event=new SabotageEvent("sab_"+java.util.UUID.randomUUID().toString().replace("-",""),

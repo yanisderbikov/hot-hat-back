@@ -112,6 +112,18 @@ public class GameNeuroController {
     public ResponseEntity<byte[]> playback(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id){
         return video(service.playback(user,roomId,id));
     }
+    @GetMapping("/{roomId}/neuro/orders/{id}/scene")
+    @PreAuthorize("@gameAuthz.isMemberOrSpectator(#roomId)")
+    public ResponseEntity<byte[]> scene(@PathVariable String roomId,@PathVariable String id,@RequestParam String eventId){
+        return video(service.scene(roomId,id,eventId));
+    }
+    @PostMapping("/{roomId}/neuro/orders/{id}/scene-result")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public ResponseEntity<Void> sceneResult(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,
+            @PathVariable String id,@RequestBody PlaybackResult req){
+        service.sceneResult(user,roomId,id,req.eventId(),req.played(),req.errorCode());
+        return ResponseEntity.noContent().build();
+    }
     public record PlaybackResult(String eventId,boolean played,String errorCode){}
     @PostMapping("/{roomId}/neuro/orders/{id}/playback-result")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")

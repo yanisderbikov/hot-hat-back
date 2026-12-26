@@ -681,6 +681,23 @@ public class GameNeuroService {
         return pilot.gamePhotoVideo(o.requester(),o.id());
     }
 
+    // Room members can fetch a shot only during its live turn. Preview and
+    // history remain private, and the storage key never reaches the browser.
+    public byte[] scene(String room,String id,String eventId){
+        MatchState s=matches.read(room);
+        Order o=query("WHERE id=? AND room_id=? AND applied_event_id=? AND applied_at IS NOT NULL",
+            validId(id),room,eventId).stream().findFirst().orElseThrow(()->ApiException.of("NEURO_GAME_NOT_FOUND",404));
+        long now=clock.millis();
+        if(s.getPhase()!=MatchPhase.ACTIVE||s.isPaused()||o.game()!=s.getGameNumber()
+            ||s.getRecentEvents().stream().noneMatch(e->"neuro_replacement".equals(e.type())
+                &&Objects.equals(eventId,e.id())&&Objects.equals(id,e.clipId())&&e.gameNumber()==o.game()
+                &&Objects.equals(o.target(),e.targetUid())&&Objects.equals(o.requester(),e.attackerUid())
+                &&Objects.equals(s.getTurnId(),e.recordedTurnId())
+                &&e.createdAtMs()<=now&&now<e.createdAtMs()+e.durationMs()))
+            throw ApiException.of("NEURO_GAME_NOT_APPLICABLE",409);
+        return pilot.gamePhotoVideo(o.requester(),o.id());
+    }
+
     /** Only the selected, consenting target publishes the clip via existing LiveKit replacement. */
     public byte[] playback(HotHatUser user,String room,String id){
         MatchState s=matches.read(room);requirePlayer(s,user.uid());
@@ -695,18 +712,45 @@ public class GameNeuroService {
      * the already generated clip available, never trigger another paid job. */
     @Transactional
     public void playbackResult(HotHatUser user,String room,String id,String eventId,boolean played,String errorCode){
+        recordResult(user,room,id,eventId,played,errorCode,false);
+    }
+    @Transactional
+    public void sceneResult(HotHatUser user,String room,String id,String eventId,boolean played,String errorCode){
+        recordResult(user,room,id,eventId,played,errorCode,true);
+    }
+    private void recordResult(HotHatUser user,String room,String id,String eventId,boolean played,String errorCode,boolean shared){
         MatchSession session=matches.open(room);
         MatchState s=session.state();requirePlayer(s,user.uid());
         if(eventId==null)throw ApiException.of("NEURO_GAME_ID_INVALID",400);
-        Order o=query("WHERE id=? AND room_id=? AND target_uid=?",validId(id),room,user.uid()).stream().findFirst()
+        Order o=query("WHERE id=? AND room_id=? AND (target_uid=? OR requester_uid=?)",
+            validId(id),room,user.uid(),shared?user.uid():"").stream().findFirst()
             .orElseThrow(()->ApiException.of("NEURO_GAME_NOT_FOUND",404));
         if(!Objects.equals(o.appliedEvent(),eventId)||o.game()!=s.getGameNumber()||o.applied()==null)
             throw ApiException.of("NEURO_GAME_NOT_APPLICABLE",409);
         if(o.played()!=null)return;
+        if(shared && played){
+            // The match row serializes both ACKs. Repeated requests cannot
+            // count twice or complete an earlier attempt of the same order.
+            String role=o.target().equals(user.uid())?"target":"requester";
+            db.update("UPDATE neuro_game_order SET "+role+"_seen_event=? WHERE id=? AND applied_event_id=?",eventId,o.id(),eventId);
+            Integer both=db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE id=? AND requester_seen_event=? AND target_seen_event=?",
+                Integer.class,o.id(),eventId,eventId);
+            if(!Integer.valueOf(1).equals(both))return;
+        }
         String failure=played?null:(errorCode!=null&&errorCode.matches("[A-Z0-9_]{1,96}")?errorCode:"NEURO_PLAYBACK_UNKNOWN");
         int changed;
         if(played) changed=db.update("UPDATE neuro_game_order SET played_at=now(),playback_failure_code=NULL WHERE id=? AND applied_event_id=? AND played_at IS NULL",o.id(),eventId);
         else changed=db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL,playback_failure_code=? WHERE id=? AND applied_event_id=? AND played_at IS NULL",failure,o.id(),eventId);
+        if(changed==1&&!played){
+            var live=s.getRecentEvents().stream().filter(e->eventId.equals(e.id())&&"neuro_replacement".equals(e.type())).findFirst();
+            if(live.isPresent()){
+                var event=live.get();
+                s.setRecentEvents(new ArrayList<>(s.getRecentEvents().stream().filter(e->!eventId.equals(e.id())).toList()));
+                if(s.getLastEvent()!=null&&eventId.equals(s.getLastEvent().id()))s.setLastEvent(null);
+                if(s.getLocks().replacementUntil()==event.createdAtMs()+event.durationMs())s.getLocks().setReplacementUntil(0);
+                session.commit();
+            }
+        }
         if(changed==1)log.info("NEURO_GAME_TEST_PLAYBACK room={} game={} order={} event={} played={} deliveryMs={} failureCode={}",
             room,o.game(),o.id(),eventId,played,Math.max(0,clock.millis()-o.applied()),failure);
     }

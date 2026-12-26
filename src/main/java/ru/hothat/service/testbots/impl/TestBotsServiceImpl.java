@@ -34,14 +34,10 @@ import java.util.*;
 public class TestBotsServiceImpl implements TestBotsService {
 
     private static final List<String> FALLBACK_LOADOUT = List.of("builtin-bmw-drugoy-ne-znayu");
-    private static final Map<String, Integer> BOT_ARSENAL = Map.of("meme", 4, "tomato", 7, "crocodile", 2);
-    private static final int BOT_FART_CHANCE = 18;
+    private static final Map<String, Integer> BOT_ARSENAL = Map.of("meme", 4, "tomato", 7);
     private static final int BOT_SHOT_MIN_MS = 9000;
     private static final int BOT_SHOT_MAX_MS = 20000;
     private static final int BOT_BURST_CHANCE = 21;
-    private static final long TEST_SPECIAL_EFFECT_MS = 30000;
-    private static final List<String> TEST_SPECIAL_EFFECT_TYPES =
-            List.of("mask_gaddafi", "voice_bogdan", "voice_bogdan");
     private static final int BOT_CHAT_MIN_MS = 18000;
     private static final int BOT_CHAT_MAX_MS = 42000;
 
@@ -572,6 +568,10 @@ public class TestBotsServiceImpl implements TestBotsService {
             bag.add(0, room.getCurrentWord());
         }
         List<Object> guessedWords = new ArrayList<>(Json.list(room.getTurnGuessedWords()));
+        // The live action log includes skips for undo. Appeals only contain points.
+        guessedWords.removeIf(v -> Json.bool(Json.map(v).get("skipped")));
+        room.setCurrentTurnScore(guessedWords.size());
+        room.setTurnGuessedWords(guessedWords);
         String lastGuessed = room.getLastGuessedWord();
         if ((lastGuessed == null || lastGuessed.isBlank()) && !guessedWords.isEmpty()) {
             lastGuessed = Json.str(Json.map(guessedWords.get(guessedWords.size() - 1)).get("word"));
@@ -647,10 +647,8 @@ public class TestBotsServiceImpl implements TestBotsService {
     /** Приоритет оружия у ботов: чаще помидоры, реже мемы, совсем редко крокодил. */
     private String weightedWeapon(Map<String, Integer> arsenal, boolean burst) {
         int roll = Ids.randomInt(100);
-        List<String> order = burst
-                ? (roll < 86 ? List.of("tomato", "meme", "crocodile") : List.of("meme", "tomato", "crocodile"))
-                : (roll < 76 ? List.of("tomato", "meme", "crocodile")
-                : roll < 98 ? List.of("meme", "tomato", "crocodile") : List.of("crocodile", "tomato", "meme"));
+        List<String> order = roll < (burst ? 86 : 76)
+                ? List.of("tomato", "meme") : List.of("meme", "tomato");
         return order.stream().filter(type -> arsenal.getOrDefault(type, 0) > 0).findFirst().orElse(null);
     }
 
@@ -692,20 +690,6 @@ public class TestBotsServiceImpl implements TestBotsService {
             return null;
         }
         Map<String, Object> runtime = Json.map(room.getTestBotRuntime());
-        boolean targetIsOwner = user.uid().equals(Json.str(room.getExplainerUid()));
-        // SCRUM-22: the real human in a bot test can only be targeted by
-        // their explicitly approved Neuro Replacement. Never fire ordinary
-        // bot sabotage against them, in any round or any subsequent game.
-        if (targetIsOwner) {
-            long deadline = GameRules.currentTurnDeadline(room);
-            room.setTestBotNextSabotageAt(Math.max(now + 5000, deadline + 1500));
-            saverRoom.save(room);
-            return null;
-        }
-
-        long specialUntil = Math.max(room.getTestBotSpecialEffectUntil(), room.getTestBotVoiceEffectUntil());
-        boolean specialReady = targetIsOwner && specialUntil <= now;
-        // Из кандидатов выбираем половину самых давно стрелявших — очередь по кругу.
         List<Map<String, Object>> candidates = new ArrayList<>();
         for (String id : ids) {
             Map<String, Object> data = runtime.containsKey(id) ? Json.map(runtime.get(id)) : defaultBotRuntime(id);
@@ -722,40 +706,11 @@ public class TestBotsServiceImpl implements TestBotsService {
         Map<String, Object> attackerData = Json.map(attacker.get("data"));
         Map<String, Integer> attackerArsenal = botArsenal(attackerData.get("arsenal"));
 
-        int specialCursor = Math.max(0, room.getTestBotSpecialEffectCursor());
-        boolean fartRoll = !specialReady && Ids.randomInt(100) < BOT_FART_CHANCE;
-        // SCRUM-54/55: scripted bots only choose supported diversions.
-        String type = specialReady
-                ? TEST_SPECIAL_EFFECT_TYPES.get(specialCursor % TEST_SPECIAL_EFFECT_TYPES.size())
-                : (fartRoll ? "fart" : weightedWeapon(attackerArsenal, burst));
-        if (type == null) {
-            return null;
-        }
-        if ("fart".equals(type)) {
-            // Пукнуть может любой бот, включая активную команду.
-            List<String> fartIds = room.getTestBotIds().stream()
-                    .filter(id -> !id.isBlank() && !id.equals(excludeUid)).toList();
-            if (!fartIds.isEmpty()) {
-                String fartId = fartIds.get(Ids.randomInt(fartIds.size()));
-                attackerData = runtime.containsKey(fartId) ? Json.map(runtime.get(fartId)) : defaultBotRuntime(fartId);
-                attacker = new LinkedHashMap<>(Map.of("id", fartId, "data", attackerData));
-                attackerArsenal = botArsenal(attackerData.get("arsenal"));
-            }
-        }
+        String type = weightedWeapon(attackerArsenal, burst);
+        if (type == null) return null;
         String attackerId = Json.str(attacker.get("id"));
-        boolean isSpecial = TEST_SPECIAL_EFFECT_TYPES.contains(type);
-        boolean isFart = "fart".equals(type);
-        if (!isSpecial && !isFart) {
-            attackerArsenal.merge(type, -1, Integer::sum);
-        }
-
-        long turnDeadline = GameRules.currentTurnDeadline(room);
-        long durationMs = isSpecial ? TEST_SPECIAL_EFFECT_MS
-                : isFart ? 0
-                : "tomato".equals(type) ? 2000
-                : "crocodile".equals(type) ? Math.max(1200, turnDeadline - now)
-                : 3200;
-
+        attackerArsenal.merge(type, -1, Integer::sum);
+        long durationMs = "tomato".equals(type) ? 2000 : 3200;
         List<String> memeChoices = Json.strings(attackerData.get("memeAvailableIds"));
         if (memeChoices.isEmpty()) {
             memeChoices = Json.strings(attackerData.get("memeLoadout"));
@@ -779,9 +734,6 @@ public class TestBotsServiceImpl implements TestBotsService {
         event.put("durationMs", "meme".equals(type)
                 ? Math.max(400, Math.min(10000, Json.num(memeMeta.get("durationMs"), 3200))) : durationMs);
         event.put("gameNumber", room.getGameNumber());
-        if (isSpecial) {
-            event.put("specialOrderVersion", 4);
-        }
         if ("meme".equals(type)) {
             event.put("memeTitle", Json.str(memeMeta.getOrDefault("title", "Мем"), 120));
             event.put("memeSrc", Json.str(memeMeta.get("src"), 2200));
@@ -795,20 +747,13 @@ public class TestBotsServiceImpl implements TestBotsService {
         attackerData.put("testBotLastShotAt", eventNow);
         attackerData.put("lastShotAt", eventNow);
         attackerData.put("sabotageCooldownUntil",
-                ("tomato".equals(type) || isFart) ? 0 : eventNow + 25000);
+                "tomato".equals(type) ? 0 : eventNow + 25000);
         runtime.put(attackerId, attackerData);
 
         room.setTestBotRuntime(runtime);
         room.setSabotageEvent(event);
         room.setSabotageEventsRecent(GameRules.appendRecentSabotage(room, event));
         room.setTestBotNextSabotageAt(eventNow + delay(BOT_SHOT_MIN_MS, BOT_SHOT_MAX_MS));
-        if (isSpecial) {
-            room.setTestBotSpecialEffectUntil(eventNow + TEST_SPECIAL_EFFECT_MS);
-            room.setTestBotSpecialEffectCursor(specialCursor + 1);
-            // Старые поля продолжаем обновлять ради совместимости с прежними клиентами.
-            room.setTestBotVoiceEffectUntil(eventNow + TEST_SPECIAL_EFFECT_MS);
-            room.setTestBotVoiceEffectCursor(specialCursor + 1);
-        }
         saverRoom.save(room);
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -830,7 +775,7 @@ public class TestBotsServiceImpl implements TestBotsService {
     private static Map<String, Integer> botArsenal(Object value) {
         Map<String, Object> raw = Json.map(value);
         Map<String, Integer> arsenal = new LinkedHashMap<>();
-        for (String key : List.of("meme", "tomato", "crocodile")) {
+        for (String key : List.of("meme", "tomato")) {
             arsenal.put(key, (int) Math.max(0, Json.num(raw.get(key))));
         }
         return arsenal;

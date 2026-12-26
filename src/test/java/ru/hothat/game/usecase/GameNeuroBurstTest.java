@@ -37,7 +37,7 @@ class GameNeuroBurstTest {
             var setup=new ResourceDatabasePopulator();
             for(String script:List.of("V25__neuro_replacement_job","V36__neuro_game_orders","V37__neuro_game_custom_scene",
                     "V38__neuro_game_test_timing","V39__neuro_game_observed_timing","V40__neuro_game_on_demand_capture",
-                    "V41__neuro_playback_delivery_report","V54__neuro_capture_claim","V59__game_receipts","V60__game_reference_preparation"))
+                    "V41__neuro_playback_delivery_report","V54__neuro_capture_claim","V59__game_receipts","V60__game_reference_preparation","V61__neuro_scene_receipts"))
                 setup.addScript(new ClassPathResource("db/migration/"+script+".sql"));
             setup.execute(source);
             runRoom(source,false);
@@ -209,8 +209,16 @@ class GameNeuroBurstTest {
                     for(boolean played:List.of(false,true)){
                         transaction.executeWithoutResult(s->service.apply(users.get(0),room,id));
                         String event=state.getLastEvent().id();
-                        transaction.executeWithoutResult(s->service.playbackResult(target,room,id,event,played,"NEURO_PLAYBACK_INTERRUPTED"));
-                        clock.advance(18001);
+                        if(mixed){
+                            assertThrows(ApiException.class,()->service.scene(room,id,"different"));
+                            service.scene(room,id,event);
+                            for(int ack=0;ack<2;ack++) transaction.executeWithoutResult(s->
+                                service.sceneResult(users.get(0),room,id,event,true,null));
+                            assertEquals(0,db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE id=? AND played_at IS NOT NULL",Integer.class,id));
+                            transaction.executeWithoutResult(s->service.sceneResult(target,room,id,event,played,"NEURO_PLAYBACK_INTERRUPTED"));
+                        }else transaction.executeWithoutResult(s->service.playbackResult(target,room,id,event,played,"NEURO_PLAYBACK_INTERRUPTED"));
+                        if(!played)assertEquals(0L,state.getLocks().replacementUntil());
+                        if(played)clock.advance(18001);
                     }
                     assertEquals(1,db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE id=? AND playback_attempts=2 AND played_at IS NOT NULL",Integer.class,id));
                     assertEquals(24,submitted.size());
