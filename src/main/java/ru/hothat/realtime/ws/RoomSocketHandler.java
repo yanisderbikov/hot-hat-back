@@ -36,6 +36,12 @@ public class RoomSocketHandler extends ChannelSocketHandler {
 
     private final StreamRoomChannelUseCase streamRoom;
 
+    @org.springframework.context.event.EventListener
+    public void scene(RealtimeEvents.CampCue cue) {
+        var frame=java.util.Map.of("type","camp-cue","data",cue.payload());
+        for(var participant:subscribers(cue.roomId()))send(participant.session(),frame);
+    }
+
     public RoomSocketHandler(ObjectMapper mapper, StreamRoomChannelUseCase streamRoom) {
         super(mapper);
         this.streamRoom = streamRoom;

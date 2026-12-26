@@ -37,6 +37,9 @@ public final class RealtimeEvents {
      * набором, каким его отдаёт {@code GET /api/v2/room/{roomId}}, — и делить
      * событие значило бы описывать в нём внутренности снимка.
      */
+    /** Already validated, public visual action. No media, private user data or hidden word. */
+    public record CampCue(String roomId, String payload) {}
+
     public record RoomChanged(String roomId) {
     }
 

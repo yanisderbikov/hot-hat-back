@@ -26,12 +26,24 @@ import java.util.concurrent.atomic.AtomicLong;
 @RequestMapping("/api/v2/game/{roomId}/scene")
 public class RoomSceneController {
     private final MatchStore matches;
+    private final CampTimeline timeline;
+    private final com.fasterxml.jackson.databind.ObjectMapper mapper;
+    private final org.springframework.context.ApplicationEventPublisher publisher;
+
+    @PostMapping("/camp")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public CampTimeline.Cue schedule(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,
+                                    @RequestBody CampTimeline.Request request) throws com.fasterxml.jackson.core.JsonProcessingException {
+        var cue=timeline.reserve(matches.read(roomId),user,request,clock.millis());
+        publisher.publishEvent(new ru.hothat.realtime.spi.RealtimeEvents.CampCue(roomId,mapper.writeValueAsString(cue)));
+        return cue;
+    }
     private final Clock clock;
     private final AtomicLong sequence = new AtomicLong(System.currentTimeMillis());
     private final Map<String,Feed> feeds = new LinkedHashMap<>(16,.75f,true);
     public record Publish(int game, String kind, String to, String payload) {}
     public record Frame(long seq, long at, String uid, String kind, String to, String payload) {}
-    public record Update(long cursor, List<Frame> frames, List<SabotageEvent> events) {}
+    public record Update(long cursor, List<Frame> frames, List<SabotageEvent> events,List<CampTimeline.Cue> cues,long epoch) {}
     private static final class Feed {
         final Deque<Frame> actions = new ArrayDeque<>();
         final Map<String,Frame> latest = new HashMap<>();
@@ -77,21 +89,22 @@ public class RoomSceneController {
                        @RequestParam int game,@RequestParam(defaultValue="0") long after){
         var state=matches.read(roomId);
         long now=clock.millis();
-        if(!state.getPhase().live()||state.getGameNumber()!=game)return new Update(0,List.of(),List.of());
+        if(!state.getPhase().live()||state.getGameNumber()!=game)return new Update(0,List.of(),List.of(),List.of(),0);
         var events=state.getRecentEvents().stream().filter(e->e.gameNumber()==game&&e.visibleTo(user.uid())
             &&!SabotageEvent.RECORD_TYPE.equals(e.type())&&e.createdAtMs()+Math.max(3000,e.durationMs())>now
             &&(state.getTurnStartedAtMs()==null||state.getTurnStartedAtMs()<=e.createdAtMs())).toList();
+        var cues=timeline.current(state,now);
         synchronized(feeds){
             long cursor=sequence.get();
             long since=after>cursor?0:after;
             Feed feed=feeds.get(roomId+":"+game);
-            if(feed==null)return new Update(cursor,List.of(),events);
+            if(feed==null)return new Update(cursor,List.of(),events,cues,state.getSceneEpochMs());
             feed.expire(now);
             var frames=java.util.stream.Stream.concat(feed.latest.values().stream(),feed.actions.stream())
                 .filter(f->f.seq()>since&&!user.uid().equals(f.uid())&&
                     (f.to()==null||f.to().isEmpty()||user.uid().equals(f.to())))
                 .sorted(Comparator.comparingLong(Frame::seq)).toList();
-            return new Update(cursor,frames,events);
+            return new Update(cursor,frames,events,cues,state.getSceneEpochMs());
         }
     }
 }

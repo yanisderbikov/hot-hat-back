@@ -12,6 +12,7 @@ import java.util.*;
 import java.nio.*;
 import java.io.*;
 import javax.sound.sampled.AudioSystem;
+import ru.hothat.testbot.usecase.GameVoiceBand;
 
 /** Temporary read-only incident probe. No uploaded media, URLs, storage keys,
  * usernames, transcripts or participant identifiers are returned to clients or logs. */

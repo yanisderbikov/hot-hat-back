@@ -1,0 +1,64 @@
+package ru.hothat.game.api;
+
+import java.util.*;
+import org.springframework.stereotype.Component;
+import ru.hothat.config.ApiException;
+import ru.hothat.config.HotHatUser;
+import ru.hothat.game.domain.MatchState;
+import ru.hothat.game.domain.MatchPhase;
+import ru.hothat.game.domain.TurnRules;
+
+/** One authoritative, idempotent schedule per match. Only normalized tile geometry travels. */
+@Component
+public final class CampTimeline {
+    public record Rect(double left,double right,double top,double bottom) {
+        boolean valid(){return left>=-.1&&right<=1.1&&top>=-.1&&bottom<=1.1&&right-left>.015&&bottom-top>.015;}
+    }
+    public record Request(int game,String turn,String id,String type,String targetUid,String text,int marker,Rect rect,List<Rect> webcams){}
+    public record Cue(String roomId,int game,String turn,String id,String type,String targetUid,String attackerUid,
+                      String text,int marker,int seed,long at,long expires,long tick,Rect rect,List<Rect> webcams){}
+    private final Map<String,LinkedHashMap<String,Cue>> games=new LinkedHashMap<>(16,.75f,true);
+    public synchronized Cue reserve(MatchState m,HotHatUser u,Request r,long now){
+        String uid=u.uid(),room=m.getRoomId();
+        if(!m.isSabotageMode()||!m.isNeuroHuman(uid)||!m.getPhase().live()||m.isPaused()
+                ||m.getGameNumber()!=r.game()||!Objects.equals(m.getTurnId(),r.turn())||m.getSceneEpochMs()<=0)
+            throw ApiException.of("WEAPON_NOT_ELIGIBLE",409);
+        if(r.id()==null||!r.id().matches("[a-f0-9-]{36}")||r.type()==null||!Set.of("dance","banner","wash","clean","write").contains(r.type())
+            ||r.marker()<0||r.marker()>6||r.rect()==null||!r.rect().valid()||r.webcams()==null||r.webcams().size()>20
+            ||r.webcams().stream().anyMatch(v->v==null||!v.valid()))throw ApiException.of("WEAPON_INVALID",400);
+        boolean clean=r.type().equals("clean"),write=r.type().equals("write"),banner=r.type().equals("banner");
+        if((banner&&(!u.owner()||u.guest()))||(clean?!uid.equals(r.targetUid()):
+            m.getPhase()!=MatchPhase.ACTIVE||m.activeRoster().contains(uid)||!m.activeRoster().contains(r.targetUid())
+            ||!(Objects.equals(m.getExplainerUid(),r.targetUid())||Objects.equals(m.getGuesserUid(),r.targetUid()))))
+            throw ApiException.of("WEAPON_NOT_ELIGIBLE",403);
+        if(write&&(r.text()==null||r.text().isBlank()||r.text().length()>24||r.text().chars().anyMatch(Character::isISOControl)))
+            throw ApiException.of("WEAPON_INVALID",400);
+        var ledger=games.computeIfAbsent(room+":"+r.game(),k->new LinkedHashMap<>());
+        if(games.size()>256)games.remove(games.keySet().iterator().next());
+        var prior=ledger.get(r.id());
+        if(prior!=null){
+            if(!uid.equals(prior.attackerUid())||!r.targetUid().equals(prior.targetUid())||!r.type().equals(prior.type()))
+                throw ApiException.of("WEAPON_INVALID",409);
+            return prior;
+        }
+        long remaining=TurnRules.remainingMs(m,now);
+        if(!clean&&remaining<(banner?24000:write?13000+1200L*r.text().length():29000))
+            throw ApiException.of("NOT_ENOUGH_TIME",409);
+        ledger.values().removeIf(c->now>=c.expires()||(!Objects.equals(c.turn(),r.turn())&&!Set.of("clean","write").contains(c.type())));
+        if(ledger.values().stream().anyMatch(c->r.targetUid().equals(c.targetUid())))
+            throw ApiException.of("CAMP_TARGET_BUSY",409);
+        long epoch=m.getSceneEpochMs();
+        long tick=(Math.max(now,epoch)+1200-epoch)*60/1000+1;
+        long at=epoch+(tick*1000+59)/60;
+        long expires=clean?at+30000:write?at+24000+1200L*r.text().length():now+Math.min(remaining,banner?54000:32000);
+        Cue c=new Cue(room,r.game(),r.turn(),r.id(),r.type(),r.targetUid(),uid,write?r.text():null,r.marker(),
+                r.id().hashCode()&Integer.MAX_VALUE,at,expires,tick,r.rect(),List.copyOf(r.webcams()));
+        ledger.put(c.id(),c);return c;
+    }
+    public synchronized List<Cue> current(MatchState state,long now){
+        var ledger=games.get(state.getRoomId()+":"+state.getGameNumber());
+        if(ledger==null)return List.of();
+        return ledger.values().stream().filter(c->now<c.expires()&&(Set.of("clean","write").contains(c.type())||
+            (state.getPhase()==MatchPhase.ACTIVE&&Objects.equals(c.turn(),state.getTurnId())))).toList();
+    }
+}
