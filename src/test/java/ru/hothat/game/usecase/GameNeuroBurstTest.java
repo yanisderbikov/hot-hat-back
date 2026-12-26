@@ -105,17 +105,19 @@ class GameNeuroBurstTest {
             .thenAnswer(c->{assertTrue(submitted.add(c.getArgument(1,String.class)));return Map.of("status","processing");});
         String lease=UUID.randomUUID().toString();
         var media=new MockMultipartFile("video","sample.webm","video/webm",new byte[]{1,2});
+        var voice=mixed?new MockMultipartFile("voice","speech.wav","audio/wav",new byte[]{2,3}):null;
         if(prepare){
             var classic=new MatchState(room,false,false,false,Set.of(),60);
             when(session.state()).thenReturn(classic);
             assertThrows(ApiException.class,()->service.prepare(target,room,1,true,lease));
             when(session.state()).thenReturn(state);
             assertEquals(false,service.prepare(target,room,1,false,lease).get("claimed"));
-            assertThrows(ApiException.class,()->service.saveSample(target,room,1,lease,media));
+            assertThrows(ApiException.class,()->service.saveSample(target,room,1,lease,media,voice));
             assertThrows(ApiException.class,()->service.prepare(target,room,2,true,lease));
             assertEquals(true,service.prepare(target,room,1,true,lease).get("claimed"));
             assertEquals(false,service.prepare(target,room,1,true,UUID.randomUUID().toString()).get("claimed"));
-            if(!mixed)service.saveSample(target,room,1,lease,media);
+            assertEquals(true,service.prepare(target,room,1,false,lease).get("splitVoice"));
+            if(!mixed)service.saveSample(target,room,1,lease,media,voice);
         }
         engine.start(state,List.copyOf(roster.keySet()),roster,Matches.names(),List.of("лес","небо"));
         engine.beginTurn(state,Matches.ANN);
@@ -153,7 +155,17 @@ class GameNeuroBurstTest {
                 for(var f:results)ids.add(f.get(20,TimeUnit.SECONDS));
                 if(prepare){
                     if(wave==0){
-                        for(int n=0;n<2;n++)service.saveSample(target,room,1,lease,media);
+                        if(mixed){
+                            // Silence can last longer than the first device lease.
+                            db.update("UPDATE neuro_game_consent SET prepare_until=now()-interval '5 seconds' WHERE room_id=?",room);
+                            assertThrows(ApiException.class,()->service.saveSample(target,room,1,lease,media,voice));
+                            db.update("UPDATE neuro_game_order SET capture_deadline_at=now()+interval '25 seconds' WHERE room_id=?",room);
+                            assertTrue(submitted.isEmpty());
+                            assertEquals(true,((Map<?,?>)((List<?>)service.panel(users.get(0),room).get("jobs")).get(0)).get("waitingForReference"));
+                            assertEquals(true,service.prepare(target,room,1,false,lease).get("claimed"));
+                            assertEquals(8,db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE room_id=? AND capture_deadline_at>now()+interval '80 seconds'",Integer.class,room));
+                        }
+                        for(int n=0;n<2;n++)service.saveSample(target,room,1,lease,media,voice);
                         assertEquals(true,service.panel(target,room).get("hasReference"));
                     }
                     state.setTurnStartedAtMs(clock.millis());
@@ -192,7 +204,7 @@ class GameNeuroBurstTest {
                 }
             }
             if(prepare){
-                verify(pilot,times(1)).prepareGameSample(anyString(),any(byte[].class),eq("video/webm"));
+                verify(pilot,times(1)).prepareGameSample(anyString(),any(byte[].class),eq("video/webm"),eq(mixed?new byte[]{2,3}:null));
                 verifyNoInteractions(storage);
                 var stranger=new HotHatUser("outside","","",true,false,false);
                 var owner=new HotHatUser("owner","","",true,true,false);

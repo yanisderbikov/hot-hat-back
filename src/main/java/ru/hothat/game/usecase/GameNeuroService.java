@@ -129,7 +129,15 @@ public class GameNeuroService {
             WHERE room_id=? AND game_number=? AND player_uid=? AND
               (prepare_until IS NULL OR prepare_until<now() OR prepare_claim=?)
             """,validId(claimId),room,game,uid,claimId)==1;
-        return Map.of("consent",consent,"ready",ready,"claimed",claimed);
+        // Keep waiting only while the same target is collecting speech in this game.
+        // A disconnected device cannot strand a charge and a completed timeout cannot be revived.
+        if(claimed&&s.getPhase().live())db.update("""
+            UPDATE neuro_game_order SET capture_deadline_at=now()+interval '90 seconds'
+             WHERE room_id=? AND game_number=? AND target_uid=? AND state='capturing'
+               AND capture_turn_id IS NULL AND capture_deadline_at>now()
+               AND capture_deadline_at<now()+interval '70 seconds'
+            """,room,game,uid);
+        return Map.of("consent",consent,"ready",ready,"claimed",claimed,"splitVoice",true);
     }
     private boolean ownsClaim(String room,int game,String uid,String claim){
         return Boolean.TRUE.equals(db.queryForObject("""
@@ -137,7 +145,7 @@ public class GameNeuroService {
               AND player_uid=? AND prepare_at IS NOT NULL AND prepare_claim=? AND prepare_until>now())
             """,Boolean.class,room,game,uid,claim));
     }
-    public void saveSample(HotHatUser user,String room,int game,String claimId,MultipartFile file)throws IOException{
+    public void saveSample(HotHatUser user,String room,int game,String claimId,MultipartFile file,MultipartFile voice)throws IOException{
         String uid=user.uid(),claim=validId(claimId);
         checkPreparation(user,matches.read(room),game);
         if(!ownsClaim(room,game,uid,claim))throw ApiException.of("NEURO_GAME_CAPTURE_EXPIRED",409);
@@ -147,7 +155,9 @@ public class GameNeuroService {
             throw ApiException.of("NEURO_GAME_REFERENCE_INVALID",400);
         // FFmpeg and S3 never run while holding the room lock. Publish only a complete bundle.
         String key="neuro-replacements/game-samples/"+UUID.randomUUID()+(mime.equals("video/mp4")?".mp4":".webm");
-        try{pilot.prepareGameSample(key,file.getBytes(),mime);}
+        if(voice!=null&&(voice.isEmpty()||voice.getSize()>3*1024*1024||!"audio/wav".equals(voice.getContentType())))
+            throw ApiException.of("NEURO_GAME_REFERENCE_INVALID",400);
+        try{pilot.prepareGameSample(key,file.getBytes(),mime,voice==null?null:voice.getBytes());}
         catch(ResponseStatusException problem){
             if(problem.getStatusCode().value()==422)
                 throw ApiException.of("NEURO_GAME_REFERENCE_SILENT".equals(problem.getReason())?
@@ -335,10 +345,13 @@ public class GameNeuroService {
         out.put("canApply",same && "ready".equals(o.state()) && o.applied()==null
             && SabotageEngine.canApplyNeuro(s,uid,o.target(),clock.millis()));
         if(busy(o)){
-            String stage="capturing".equals(o.state())?(o.captureStarted()==null?"Ожидание выбранного игрока":"Захват лица и голоса выбранного игрока"):"Подготовка в очереди";
+            boolean waiting="capturing".equals(o.state())&&o.captureTurn()==null;
+            String stage=waiting?"Ждём голос и видео игрока": "capturing".equals(o.state())?
+                (o.captureStarted()==null?"Ожидание выбранного игрока":"Захват лица и голоса выбранного игрока"):"Подготовка в очереди";
+            if(waiting)out.put("waitingForReference",true);
             Object x=pilotStatus.get("stage");if(x!=null)stage=String.valueOf(x);
             out.put("stage",stage);
-            out.put("etaSeconds",Math.max(0,estimateSeconds-(clock.millis()-o.created())/1000));
+            out.put("etaSeconds",waiting?0:Math.max(0,estimateSeconds-(clock.millis()-o.created())/1000));
         }
         return out;
     }

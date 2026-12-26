@@ -1942,7 +1942,7 @@ public class NeuroReplacementPilotService {
     }
 
     private record PhotoInput(String mime,byte[] voice,List<byte[]> images) {}
-    private PhotoInput preparePhotoInput(byte[] camera,String rawMime,boolean game,boolean preparing){
+    private PhotoInput preparePhotoInput(byte[] camera,String rawMime,boolean game,boolean preparing,byte[] separateVoice){
         if(camera==null||camera.length==0||camera.length>MAX_VIDEO_BYTES)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_FILE_LIMIT_16MB");
         String mime=rawMime==null?"":rawMime.split(";")[0].trim();
@@ -1954,9 +1954,14 @@ public class NeuroReplacementPilotService {
         try {
             if(game){gameFinalizationPermit.acquire();gamePermit=true;}
             MediaProbe media=probeMp4(camera);
-            if(!media.video||!media.audio||!Double.isFinite(media.seconds)||media.seconds<9.8||media.seconds>30.5)
+            if(!media.video||(separateVoice==null&&!media.audio)||!Double.isFinite(media.seconds)||media.seconds<9.8||media.seconds>30.5)
                 throw new IOException("NEURO_NATIVE_PHOTO_NEEDS_10_TO_30_SECONDS_WITH_AUDIO");
-            voice=transcodeMedia(camera,"video/mp4".equals(mime)?"mp4":"webm","wav",false,0);
+            if(separateVoice!=null){
+                if(!preparing||!validGameVoice(separateVoice))throw new IOException("NEURO_GAME_REFERENCE_INVALID");
+                voice=transcodeMedia(separateVoice,"wav","wav",false,0);
+            }else{
+                voice=transcodeMedia(camera,"video/mp4".equals(mime)?"mp4":"webm","wav",false,0);
+            }
             if(!probeMp4(voice).audio)throw new IOException("NEURO_NATIVE_PHOTO_NO_AUDIO");
             if(preparing && !audibleReference(voice))
                 throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"NEURO_GAME_REFERENCE_SILENT");
@@ -1971,22 +1976,39 @@ public class NeuroReplacementPilotService {
         return new PhotoInput(mime,voice,images);
     }
 
-    // The recorder can yield a valid audio track containing only silence.
-    // Check 100 ms windows of the same mono PCM16 used for voice cloning.
+    // The browser sends exactly 12 s of mono PCM, with no metadata or embedded media.
+    static boolean validGameVoice(byte[] wav){
+        if(wav.length<44||wav.length>MAX_VOICE_BYTES)return false;
+        var b=java.nio.ByteBuffer.wrap(wav).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int rate=b.getInt(24);
+        return rate>=16000&&rate<=96000&&wav.length==44+24*rate
+            &&b.getInt(0)==0x46464952&&b.getInt(4)==wav.length-8&&b.getInt(8)==0x45564157
+            &&b.getInt(12)==0x20746d66&&b.getInt(16)==16&&b.getShort(20)==1&&b.getShort(22)==1
+            &&b.getInt(28)==rate*2&&b.getShort(32)==2&&b.getShort(34)==16
+            &&b.getInt(36)==0x61746164&&b.getInt(40)==wav.length-44;
+    }
+
+    // A second, independent check after resampling. Do not pay for silence,
+    // a few incidental sounds or a stationary hum even on older clients.
     static boolean audibleReference(byte[] wav)throws Exception{
         try(var stream=javax.sound.sampled.AudioSystem.getAudioInputStream(new java.io.ByteArrayInputStream(wav))){
             int samples=Math.round(stream.getFormat().getSampleRate()/10);
             byte[] frame=new byte[2*samples];
             int audible=0;
+            double sum=0,squares=0;
             while(stream.readNBytes(frame,0,frame.length)==frame.length){
-                double sum=0;
+                double energy=0;
                 for(int i=0;i<frame.length;i+=2){
                     double x=((frame[i]&255)|(frame[i+1]<<8))/32768.0;
-                    sum+=x*x;
+                    energy+=x*x;
                 }
-                if(sum>samples*0.008*0.008 && ++audible>=12)return true;
+                double level=Math.sqrt(energy/samples);
+                if(level<0.004)continue;
+                audible++;
+                sum+=level;
+                squares+=level*level;
             }
-            return false;
+            return audible>=50&&audible*squares>1.01*sum*sum;
         }
     }
 
@@ -2000,9 +2022,9 @@ public class NeuroReplacementPilotService {
 
     private static final String GAME_SAMPLE="neuro-replacements/game-samples/";
     public static boolean preparedSample(String key){return key!=null&&key.startsWith(GAME_SAMPLE);}
-    public void prepareGameSample(String sampleKey,byte[] camera,String mime){
+    public void prepareGameSample(String sampleKey,byte[] camera,String mime,byte[] voice){
         if(!preparedSample(sampleKey))throw new IllegalArgumentException();
-        PhotoInput input=preparePhotoInput(camera,mime,true,true);
+        PhotoInput input=preparePhotoInput(camera,mime,true,true,voice);
         try{savePhotoInput(sampleKey,sampleKey,camera,input,false);}
         catch(Exception e){
             discardGameSample(sampleKey);
@@ -2035,7 +2057,7 @@ public class NeuroReplacementPilotService {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND,"NEURO_NATIVE_PHOTO_JOB_NOT_FOUND");
             return snapshot(old);
         }
-        PhotoInput input=sampleKey==null?preparePhotoInput(camera,rawMime,fixedId!=null,false):null;
+        PhotoInput input=sampleKey==null?preparePhotoInput(camera,rawMime,fixedId!=null,false,null):null;
         String mime=input==null?rawMime:input.mime();
         Job job=new Job(fixedId==null?UUID.randomUUID().toString():fixedId,roomId,ownerUid);
         job.sceneAssignment=assignment;

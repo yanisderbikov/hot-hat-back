@@ -40,8 +40,9 @@ public class GameNeuroController {
     @PostMapping(value="/{roomId}/neuro/preparation/media",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public ResponseEntity<Void> saveSample(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,
-            @RequestParam int gameNumber,@RequestParam String claimId,@RequestPart MultipartFile video)throws IOException{
-        service.saveSample(user,roomId,gameNumber,claimId,video);
+            @RequestParam int gameNumber,@RequestParam String claimId,@RequestPart MultipartFile video,
+            @RequestPart(value="voice",required=false) MultipartFile voice)throws IOException{
+        service.saveSample(user,roomId,gameNumber,claimId,video,voice);
         return ResponseEntity.noContent().build();
     }
     @PostMapping("/{roomId}/neuro/consent")
