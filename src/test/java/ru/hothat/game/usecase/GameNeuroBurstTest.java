@@ -37,19 +37,24 @@ class GameNeuroBurstTest {
             var setup=new ResourceDatabasePopulator();
             for(String script:List.of("V25__neuro_replacement_job","V36__neuro_game_orders","V37__neuro_game_custom_scene",
                     "V38__neuro_game_test_timing","V39__neuro_game_observed_timing","V40__neuro_game_on_demand_capture",
-                    "V41__neuro_playback_delivery_report","V54__neuro_capture_claim","V59__game_receipts"))
+                    "V41__neuro_playback_delivery_report","V54__neuro_capture_claim","V59__game_receipts","V60__game_reference_preparation"))
                 setup.addScript(new ClassPathResource("db/migration/"+script+".sql"));
             setup.execute(source);
             runRoom(source,false);
             runRoom(source,true);
+            runRoom(source,false,true);
+            runRoom(source,true,true);
         } finally {admin.execute("DROP SCHEMA "+schema+" CASCADE");}
     }
 
     private void runRoom(DriverManagerDataSource source,boolean mixed) throws Exception {
+        runRoom(source,mixed,false);
+    }
+    private void runRoom(DriverManagerDataSource source,boolean mixed,boolean prepare) throws Exception {
         var db=new JdbcTemplate(source);
         var tx=new DataSourceTransactionManager(source);
         var transaction=new TransactionTemplate(tx);
-        String room=mixed?"hat-0123456789abcdea":"hat-0123456789abcdef";
+        String room="hat-0123456789abcd"+(prepare?"1":"0")+(mixed?"a":"f");
         var clock=TestClock.at(System.currentTimeMillis());
         var random=new PredictableRandom();
         var engine=new MatchEngine(clock,random);
@@ -68,8 +73,7 @@ class GameNeuroBurstTest {
                 users.add(new HotHatUser(uid,"","",false,false,false));
             }
         }
-        engine.start(state,List.copyOf(roster.keySet()),roster,Matches.names(),List.of("лес","небо"));
-        engine.beginTurn(state,Matches.ANN);
+        players.put(Matches.ANN,new MatchPlayer(Matches.ANN,"Ann",Matches.RED,false));
         var target=new HotHatUser(Matches.ANN,"","",false,false,false);
         var matches=mock(MatchStore.class);
         var session=mock(MatchSession.class);
@@ -97,13 +101,37 @@ class GameNeuroBurstTest {
         ReflectionTestUtils.setField(service,"enabled",true);
         ReflectionTestUtils.setField(service,"mixedTestEnabled",true);
         ReflectionTestUtils.setField(service,"transactions",tx);
-        transaction.executeWithoutResult(s->service.consent(target,room));
+        when(pilot.startPreparedGamePhoto(anyString(),anyString(),anyString(),nullable(String.class),anyString(),anyString()))
+            .thenAnswer(c->{assertTrue(submitted.add(c.getArgument(1,String.class)));return Map.of("status","processing");});
+        String lease=UUID.randomUUID().toString();
+        var media=new MockMultipartFile("video","sample.webm","video/webm",new byte[]{1,2});
+        if(prepare){
+            var classic=new MatchState(room,false,false,false,Set.of(),60);
+            when(session.state()).thenReturn(classic);
+            assertThrows(ApiException.class,()->service.prepare(target,room,1,true,lease));
+            when(session.state()).thenReturn(state);
+            assertEquals(false,service.prepare(target,room,1,false,lease).get("claimed"));
+            assertThrows(ApiException.class,()->service.saveSample(target,room,1,lease,media));
+            assertThrows(ApiException.class,()->service.prepare(target,room,2,true,lease));
+            assertEquals(true,service.prepare(target,room,1,true,lease).get("claimed"));
+            assertEquals(false,service.prepare(target,room,1,true,UUID.randomUUID().toString()).get("claimed"));
+            if(!mixed)service.saveSample(target,room,1,lease,media);
+        }
+        engine.start(state,List.copyOf(roster.keySet()),roster,Matches.names(),List.of("лес","небо"));
+        engine.beginTurn(state,Matches.ANN);
+        if(!prepare)transaction.executeWithoutResult(s->service.consent(target,room));
+        else{
+            assertEquals(!mixed,service.prepare(target,room,1,false,lease).get("ready"));
+            assertThrows(ApiException.class,()->service.prepare(target,room,2,true,lease));
+        }
         String[] presets={"boiling","frutini","ketchup","syrup","custom"};
         var pool=Executors.newFixedThreadPool(8);
         try{
             for(int wave=0;wave<3;wave++){
                 clock.set(System.currentTimeMillis());state.setTurnStartedAtMs(clock.millis());
                 state.setTurnId("turn-"+wave);
+                boolean queued=prepare&&(!mixed||wave>0);
+                if(queued)state.setTurnStartedAtMs(clock.millis()-48000);
                 var gate=new CyclicBarrier(8);
                 var results=new ArrayList<Future<String>>();
                 for(int i=0;i<8;i++){
@@ -116,17 +144,26 @@ class GameNeuroBurstTest {
                         gate.await(10,TimeUnit.SECONDS);
                         for(int n=0;n<2;n++){
                             var job=transaction.execute(s->service.order(user,room,id,preset,target.uid(),text));
-                            assertEquals(id,job.get("id"));assertEquals("capturing",job.get("status"));
+                            assertEquals(id,job.get("id"));assertEquals(queued?"queued":"capturing",job.get("status"));
                         }
                         return id;
                     }));
                 }
                 var ids=new ArrayList<String>();
                 for(var f:results)ids.add(f.get(20,TimeUnit.SECONDS));
-                var claim=UUID.randomUUID().toString();
-                for(int n=0;n<2;n++)assertEquals(ids,transaction.execute(s->service.captureStartGroup(target,room,ids.get(0),ids,claim)));
-                var file=new MockMultipartFile("file","capture.webm","video/webm",new byte[]{1,2});
-                for(int n=0;n<2;n++)service.captureUpload(target,room,ids.get(0),ids,file);
+                if(prepare){
+                    if(wave==0){
+                        for(int n=0;n<2;n++)service.saveSample(target,room,1,lease,media);
+                        assertEquals(true,service.panel(target,room).get("hasReference"));
+                    }
+                    state.setTurnStartedAtMs(clock.millis());
+                    assertEquals(1,db.queryForObject("SELECT count(DISTINCT reference_key) FROM neuro_game_order WHERE room_id=?",Integer.class,room));
+                }else{
+                    var claim=UUID.randomUUID().toString();
+                    for(int n=0;n<2;n++)assertEquals(ids,transaction.execute(s->service.captureStartGroup(target,room,ids.get(0),ids,claim)));
+                    var file=new MockMultipartFile("file","capture.webm","video/webm",new byte[]{1,2});
+                    for(int n=0;n<2;n++)service.captureUpload(target,room,ids.get(0),ids,file);
+                }
                 if(wave==1)failures.add(ids.get(7));
                 service.work();
                 assertEquals((wave+1)*8,submitted.size());
@@ -153,6 +190,24 @@ class GameNeuroBurstTest {
                     assertEquals(1,db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE id=? AND playback_attempts=2 AND played_at IS NOT NULL",Integer.class,id));
                     assertEquals(24,submitted.size());
                 }
+            }
+            if(prepare){
+                verify(pilot,times(1)).prepareGameSample(anyString(),any(byte[].class),eq("video/webm"));
+                verifyNoInteractions(storage);
+                var stranger=new HotHatUser("outside","","",true,false,false);
+                var owner=new HotHatUser("owner","","",true,true,false);
+                assertThrows(ApiException.class,()->service.arsenal(stranger,true,0));
+                assertThrows(ApiException.class,()->service.recover(stranger,"unused","1234"));
+                assertTrue(((List<?>)service.arsenal(owner,false,0).get("items")).isEmpty());
+                assertEquals(24,((List<?>)service.arsenal(owner,true,0).get("items")).size());
+                assertTrue((boolean)service.arsenal(owner,true,0).get("more"));
+                String id=db.queryForObject("SELECT id FROM neuro_game_order WHERE room_id=? AND state='ready' AND played_at IS NULL LIMIT 1",String.class,room);
+                assertThrows(ApiException.class,()->service.preview(stranger,id));
+                service.preview(target,id);service.preview(owner,id);
+                assertTrue(service.history(target).stream().anyMatch(o->o.get("id").equals(id)&&!o.containsKey("scenario")));
+                assertTrue(((List<?>)service.arsenal(target,false,0).get("items")).stream().allMatch(o->"target".equals(((Map<?,?>)o).get("role"))));
+                assertTrue(((List<?>)service.arsenal(users.get(0),false,0).get("items")).stream().allMatch(o->"requester".equals(((Map<?,?>)o).get("role"))));
+                return;
             }
             verify(storage,times(3)).get(anyString());
             verify(storage,times(3)).put(anyString(),any(byte[].class),eq("video/webm"));

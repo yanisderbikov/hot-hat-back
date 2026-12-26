@@ -30,6 +30,20 @@ public class GameNeuroController {
         @RequestParam boolean consent,@RequestPart MultipartFile video) throws IOException {
         service.enroll(user,roomId,consent,video); return ResponseEntity.noContent().build();
     }
+    public record Preparation(int gameNumber,boolean consent,String claimId){}
+    @PostMapping("/{roomId}/neuro/preparation")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public Map<String,Object> prepare(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,
+            @RequestBody Preparation request){
+        return service.prepare(user,roomId,request.gameNumber(),request.consent(),request.claimId());
+    }
+    @PostMapping(value="/{roomId}/neuro/preparation/media",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public ResponseEntity<Void> saveSample(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,
+            @RequestParam int gameNumber,@RequestParam String claimId,@RequestPart MultipartFile video)throws IOException{
+        service.saveSample(user,roomId,gameNumber,claimId,video);
+        return ResponseEntity.noContent().build();
+    }
     @PostMapping("/{roomId}/neuro/consent")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public ResponseEntity<Void> consent(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId){
@@ -79,6 +93,19 @@ public class GameNeuroController {
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public List<Map<String,Object>> testReport(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@RequestParam int gameNumber){
         return service.testReport(user,roomId,gameNumber);
+    }
+    public record ExistingResult(String requestId){}
+    @PostMapping("/neuro/history/{id}/recover")
+    @PreAuthorize("hasRole('OWNER')")
+    public Map<String,Object> recover(@AuthenticationPrincipal HotHatUser user,@PathVariable String id,
+            @RequestBody ExistingResult request)throws Exception{
+        return service.recover(user,id,request.requestId());
+    }
+    @GetMapping("/neuro/arsenal")
+    @PreAuthorize("isAuthenticated()")
+    public Map<String,Object> arsenal(@AuthenticationPrincipal HotHatUser user,
+            @RequestParam(defaultValue="false") boolean all,@RequestParam(defaultValue="0") int offset){
+        return service.arsenal(user,all,offset);
     }
     @GetMapping("/neuro/history")
     @PreAuthorize("isAuthenticated()")

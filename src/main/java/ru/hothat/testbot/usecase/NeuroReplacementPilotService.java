@@ -1886,7 +1886,20 @@ public class NeuroReplacementPilotService {
                                                                 byte[] camera,String mime) {
         NeuroGamePreset.of(preset).scene(scenario);
         String roomId=GAME_PHOTO_PREFIX+songRoom(orderId).substring(SONG_ROOM_PREFIX.length());
-        return startPhotoNativeBytes(ownerUid,roomId,true,camera,mime,preset,orderId,scenario);
+        return startPhotoNativeBytes(ownerUid,roomId,true,camera,mime,preset,orderId,scenario,null);
+    }
+    // Short, size-bounded hot set. Authorization and the durable job state
+    // are checked on every request, including cache hits.
+    private final Map<String,byte[]> recentClips=new LinkedHashMap<>(8,0.75f,true);
+    private int clipBytes;
+    private void rememberClip(String key,byte[] bytes){
+        if(bytes==null||bytes.length==0||bytes.length>12*1024*1024)return;
+        synchronized(recentClips){
+            byte[] old=recentClips.put(key,bytes);
+            clipBytes+=bytes.length-(old==null?0:old.length);
+            while(clipBytes>32*1024*1024||recentClips.size()>8)
+                clipBytes-=recentClips.remove(recentClips.keySet().iterator().next()).length;
+        }
     }
     public byte[] gamePhotoVideo(String ownerUid,String orderId) {
         String roomId=GAME_PHOTO_PREFIX+songRoom(orderId).substring(SONG_ROOM_PREFIX.length());
@@ -1922,14 +1935,96 @@ public class NeuroReplacementPilotService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_FILE_LIMIT_16MB");
         try {
             return startPhotoNativeBytes(ownerUid,photoNativeRoom(testId),consented,video.getBytes(),
-                    video.getContentType(),SONG_ASSIGNMENT,null,null);
+                    video.getContentType(),SONG_ASSIGNMENT,null,null,null);
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_READ_FAILED",e);
         }
     }
 
+    private record PhotoInput(String mime,byte[] voice,List<byte[]> images) {}
+    private PhotoInput preparePhotoInput(byte[] camera,String rawMime,boolean game,boolean preparing){
+        if(camera==null||camera.length==0||camera.length>MAX_VIDEO_BYTES)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_FILE_LIMIT_16MB");
+        String mime=rawMime==null?"":rawMime.split(";")[0].trim();
+        if(!("video/mp4".equals(mime)||"video/webm".equals(mime)))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_MP4_OR_WEBM_REQUIRED");
+        byte[] voice;
+        List<byte[]> images=new ArrayList<>();
+        boolean gamePermit=false;
+        try {
+            if(game){gameFinalizationPermit.acquire();gamePermit=true;}
+            MediaProbe media=probeMp4(camera);
+            if(!media.video||!media.audio||!Double.isFinite(media.seconds)||media.seconds<9.8||media.seconds>30.5)
+                throw new IOException("NEURO_NATIVE_PHOTO_NEEDS_10_TO_30_SECONDS_WITH_AUDIO");
+            voice=transcodeMedia(camera,"video/mp4".equals(mime)?"mp4":"webm","wav",false,0);
+            if(!probeMp4(voice).audio)throw new IOException("NEURO_NATIVE_PHOTO_NO_AUDIO");
+            if(preparing && !audibleReference(voice))
+                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"NEURO_GAME_REFERENCE_SILENT");
+            // Three deterministic samples from the same uploaded recording, not a paid video reference.
+            for(double fraction:new double[]{0.15,0.45,0.75})
+                images.add(extractRoomStillFromCamera(camera,mime,media.seconds*fraction));
+        }catch(ResponseStatusException invalid){throw invalid;
+        }catch(Exception e){
+            if(e instanceof InterruptedException)Thread.currentThread().interrupt();
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"NEURO_NATIVE_PHOTO_MEDIA_PREFLIGHT_FAILED_NO_CHARGE",e);
+        }finally{if(gamePermit)gameFinalizationPermit.release();}
+        return new PhotoInput(mime,voice,images);
+    }
+
+    // The recorder can yield a valid audio track containing only silence.
+    // Check 100 ms windows of the same mono PCM16 used for voice cloning.
+    static boolean audibleReference(byte[] wav)throws Exception{
+        try(var stream=javax.sound.sampled.AudioSystem.getAudioInputStream(new java.io.ByteArrayInputStream(wav))){
+            int samples=Math.round(stream.getFormat().getSampleRate()/10);
+            byte[] frame=new byte[2*samples];
+            int audible=0;
+            while(stream.readNBytes(frame,0,frame.length)==frame.length){
+                double sum=0;
+                for(int i=0;i<frame.length;i+=2){
+                    double x=((frame[i]&255)|(frame[i+1]<<8))/32768.0;
+                    sum+=x*x;
+                }
+                if(sum>samples*0.008*0.008 && ++audible>=12)return true;
+            }
+            return false;
+        }
+    }
+
+    private void savePhotoInput(String prefix,String cameraKey,byte[] camera,PhotoInput input,boolean studio)throws Exception{
+        objectStore.put(cameraKey,camera,input.mime());
+        objectStore.put(prefix+"-voice.wav",input.voice(),"audio/wav");
+        for(int i=0;i<input.images().size();i++)
+            objectStore.put(prefix+"-photo-"+i+"-kling-still.jpg",input.images().get(i),"image/jpeg");
+        if(studio)objectStore.put(prefix+"-kling-still.jpg",input.images().get(0),"image/jpeg");
+    }
+
+    private static final String GAME_SAMPLE="neuro-replacements/game-samples/";
+    public static boolean preparedSample(String key){return key!=null&&key.startsWith(GAME_SAMPLE);}
+    public void prepareGameSample(String sampleKey,byte[] camera,String mime){
+        if(!preparedSample(sampleKey))throw new IllegalArgumentException();
+        PhotoInput input=preparePhotoInput(camera,mime,true,true);
+        try{savePhotoInput(sampleKey,sampleKey,camera,input,false);}
+        catch(Exception e){
+            discardGameSample(sampleKey);
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"NEURO_GAME_REFERENCE_SAVE_FAILED",e);
+        }
+    }
+    public void discardGameSample(String key){
+        if(!preparedSample(key))return;
+        for(String suffix:List.of("","-voice.wav","-photo-0-kling-still.jpg","-photo-1-kling-still.jpg","-photo-2-kling-still.jpg")){
+            try{objectStore.delete(key+suffix);}
+            catch(Exception ignored){LOG.warn("Unused game reference cleanup deferred");}
+        }
+    }
+    public synchronized Map<String,Object> startPreparedGamePhoto(String owner,String id,String preset,String scenario,String sampleKey,String mime){
+        if(!preparedSample(sampleKey))throw new IllegalArgumentException();
+        NeuroGamePreset.of(preset).scene(scenario);
+        String room=GAME_PHOTO_PREFIX+songRoom(id).substring(SONG_ROOM_PREFIX.length());
+        return startPhotoNativeBytes(owner,room,true,null,mime,preset,id,scenario,sampleKey);
+    }
+
     private Map<String,Object> startPhotoNativeBytes(String ownerUid,String roomId,boolean consented,
-            byte[] camera,String rawMime,String assignment,String fixedId,String scenario) {
+            byte[] camera,String rawMime,String assignment,String fixedId,String scenario,String sampleKey) {
         if(!consented)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_CONSENT_REQUIRED");
         if(!WAN_VIDEO_MODEL_ID.equals(newVideoModelId())||!enabled||key==null||key.isBlank()||jdbc==null||
                 objectStore==null||!objectStore.configured())
@@ -1940,28 +2035,8 @@ public class NeuroReplacementPilotService {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND,"NEURO_NATIVE_PHOTO_JOB_NOT_FOUND");
             return snapshot(old);
         }
-        if(camera==null||camera.length==0||camera.length>MAX_VIDEO_BYTES)
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_FILE_LIMIT_16MB");
-        String mime=rawMime==null?"":rawMime.split(";")[0].trim();
-        if(!("video/mp4".equals(mime)||"video/webm".equals(mime)))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"NEURO_NATIVE_PHOTO_MP4_OR_WEBM_REQUIRED");
-        byte[] voice;
-        List<byte[]> images=new ArrayList<>();
-        boolean gamePermit=false;
-        try {
-            if(fixedId!=null){gameFinalizationPermit.acquire();gamePermit=true;}
-            MediaProbe media=probeMp4(camera);
-            if(!media.video||!media.audio||!Double.isFinite(media.seconds)||media.seconds<9.8||media.seconds>30.5)
-                throw new IOException("NEURO_NATIVE_PHOTO_NEEDS_10_TO_30_SECONDS_WITH_AUDIO");
-            voice=transcodeMedia(camera,"video/mp4".equals(mime)?"mp4":"webm","wav",false,0);
-            if(!probeMp4(voice).audio)throw new IOException("NEURO_NATIVE_PHOTO_NO_AUDIO");
-            // Three deterministic samples from the same uploaded recording, not a paid video reference.
-            for(double fraction:new double[]{0.15,0.45,0.75})
-                images.add(extractRoomStillFromCamera(camera,mime,media.seconds*fraction));
-        }catch(Exception e){
-            if(e instanceof InterruptedException)Thread.currentThread().interrupt();
-            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"NEURO_NATIVE_PHOTO_MEDIA_PREFLIGHT_FAILED_NO_CHARGE",e);
-        }finally{if(gamePermit)gameFinalizationPermit.release();}
+        PhotoInput input=sampleKey==null?preparePhotoInput(camera,rawMime,fixedId!=null,false):null;
+        String mime=input==null?rawMime:input.mime();
         Job job=new Job(fixedId==null?UUID.randomUUID().toString():fixedId,roomId,ownerUid);
         job.sceneAssignment=assignment;
         job.providerRequests.put("__diag.originalAssignment",assignment);
@@ -1970,15 +2045,11 @@ public class NeuroReplacementPilotService {
         job.providerRequests.put(JOB_VIDEO_MODEL_KEY,WAN_VIDEO_MODEL_ID);
         job.cameraMime=mime;job.voiceMime="audio/wav";job.startSeconds=0;
         String prefix="neuro-replacements/"+ownerUid+"/"+job.id;
-        job.sourceCameraKey=prefix+("video/mp4".equals(mime)?"-input.mp4":"-input.webm");
-        job.sourceVoiceKey=prefix+"-voice.wav";
-        job.stage="Загруженная запись проверена; сохранены три фотографии и голос";
+        job.sourceCameraKey=sampleKey==null?prefix+("video/mp4".equals(mime)?"-input.mp4":"-input.webm"):sampleKey;
+        job.sourceVoiceKey=(sampleKey==null?prefix:sampleKey)+"-voice.wav";
+        job.stage="Загруженная запись проверена, сохранены три фотографии и голос";
         try {
-            objectStore.put(job.sourceCameraKey,camera,mime);
-            objectStore.put(job.sourceVoiceKey,voice,"audio/wav");
-            for(int i=0;i<images.size();i++)
-                objectStore.put(prefix+"-photo-"+i+"-kling-still.jpg",images.get(i),"image/jpeg");
-            objectStore.put(prefix+"-kling-still.jpg",images.get(0),"image/jpeg");
+            if(input!=null)savePhotoInput(prefix,job.sourceCameraKey,camera,input,true);
             persist(job);
         }catch(Exception e){
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"NEURO_NATIVE_PHOTO_ARCHIVE_FAILED_NO_CHARGE",e);
@@ -1994,7 +2065,7 @@ public class NeuroReplacementPilotService {
                     job.error="NEURO_GAME_REFERENCE_READ_FAILED";checkpoint(job);
                 }
             });
-        }else executor.execute(()->process(job,camera,mime,voice,"audio/wav",0));
+        }else executor.execute(()->process(job,camera,mime,input.voice(),"audio/wav",0));
         return snapshot(job);
     }
 
@@ -3573,6 +3644,15 @@ public class NeuroReplacementPilotService {
         }
         try {
             if (job.finalVideoKey != null && objectStore != null && objectStore.configured()) {
+                if(gamePhotoMode(job)){
+                    synchronized(recentClips){
+                        byte[] cached=recentClips.get(job.finalVideoKey);
+                        if(cached!=null)return cached;
+                    }
+                    byte[] media=objectStore.get(job.finalVideoKey);
+                    rememberClip(job.finalVideoKey,media);
+                    return media;
+                }
                 return objectStore.get(job.finalVideoKey);
             }
             return download(job.finalVideo, MAX_RESULT_BYTES);
@@ -3720,7 +3800,8 @@ public class NeuroReplacementPilotService {
              GENAPI_REFERENCE_MODE.equals(job.providerRequests.get("character-mode"))))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,"NEURO_START_IMAGE_NOT_APPLICABLE");
         try {
-            byte[] image=objectStore.get("neuro-replacements/"+ownerUid+"/"+jobId+"-kling-still.jpg");
+            byte[] image=objectStore.get(preparedSample(job.sourceCameraKey)?job.sourceCameraKey+"-photo-0-kling-still.jpg":
+                    "neuro-replacements/"+ownerUid+"/"+jobId+"-kling-still.jpg");
             if(image==null || image.length<2048 || (image[0]&255)!=0xff ||
                (image[1]&255)!=0xd8)
                 throw new IOException("INVALID_JPEG");
@@ -4036,6 +4117,7 @@ public class NeuroReplacementPilotService {
             job.state="ready";
             job.error=null;
             checkpoint(job);
+            rememberClip(finalKey,acting);
         } finally {gameFinalizationPermit.release();}
     }
 
@@ -4111,7 +4193,7 @@ public class NeuroReplacementPilotService {
             List<String> photoUrls=new ArrayList<>();
             String cleanVideo=null,cleanImage=null;
             if(photoNativeMode(job)){
-                String prefix="neuro-replacements/"+job.ownerUid+"/"+job.id;
+                String prefix=preparedSample(job.sourceCameraKey)?job.sourceCameraKey:"neuro-replacements/"+job.ownerUid+"/"+job.id;
                 for(int i=0;i<3;i++){
                     String url=cleanGenApiInputUrl(job,prefix+"-photo-"+i+"-kling-still.jpg","jpg");
                     checkGenApiMediaDownload(url,"image/jpeg");
@@ -6091,6 +6173,91 @@ public class NeuroReplacementPilotService {
     // An accepted paid task can outlive the response socket. Accept only an ID
     // at a one-use capability URL. The result is always fetched via authenticated GET.
     private final Map<String, java.util.concurrent.CompletableFuture<String>> wanReceipts = new ConcurrentHashMap<>();
+
+    // The last pre-callback incident. Only digests of the four independently
+    // logged, short-lived input tokens are retained here, never media URLs.
+    private static final String LEGACY_ORDER="f3e34dbc-95fc-4f68-940b-7eead1db38a2";
+    private static final java.util.Set<String> LEGACY_INPUTS=java.util.Set.of(
+            "15527f10a14e11a3d7bd20bfc190f6a7e563f3680c83ea107f3a4bf10b08c06e",
+            "2ebe9d5a58b57036e0723b1a30ce7b3820941ba8e40f09b3b6c8db73114fb7d8",
+            "1d8133d7a42e55dbbb0cf735bf7829dd7f365c0881e172f56b31e2b774b179c7",
+            "6779f0cb8113cdfdbf0776f3a79151642af32a367e990bbc070c1aaba40c4184");
+    static boolean matchesGameInputs(JsonNode parameters,java.util.Set<String> expected){
+        var input=java.util.regex.Pattern.compile("/neuro-references/([a-f0-9]{64})/input[.](?:jpg|wav)").matcher(parameters.toString());
+        var seen=new java.util.HashSet<String>();
+        while(input.find())seen.add(receiptHash(input.group(1)));
+        return expected.size()==4&&seen.equals(expected);
+    }
+    @Value("${NEURO_RECOVER_LEGACY_WAN_ID:}") private String legacyWanId;
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void checkLegacyGameResult(){
+        if(!gamePhotoReady())return;
+        recoveryExecutor.execute(()->{
+            try{recoverLegacyGame(LEGACY_ORDER,legacyWanId);}
+            catch(Exception e){LOG.warn("Game archive verification stopped type={} paidCalls=0",e.getClass().getSimpleName());}
+        });
+    }
+
+    /** Only GET an existing provider result. Never resume the generative pipeline. */
+    public Map<String,Object> recoverLegacyGame(String orderId,String requestId)throws Exception{
+        if(!LEGACY_ORDER.equals(orderId))throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        Job job=loadJobById(orderId);
+        if(!gamePhotoMode(job)||!"boiling".equals(job.sceneAssignment)||
+                !"61291240".equals(job.providerRequests.get("tts"))||
+                !"61291259".equals(job.providerRequests.get("chatterbox-speech")))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_RECOVERY_WRONG_SOURCE");
+        if("ready".equals(job.state)&&job.finalVideoKey!=null){
+            markRecovered(job);
+            return Map.of("status","ready");
+        }
+        if(!("failed".equals(job.state)||"interrupted".equals(job.state)))return Map.of("status","pending");
+        String saved=job.providerRequests.get(WAN_VIDEO_MODEL_ID);
+        String id=saved!=null?saved:requestId;
+        String prefix="neuro-replacements/"+job.ownerUid+"/"+job.id;
+        boolean stored=objectStore.contentLength(prefix+"-paid-kling.mp4").orElse(0L)>256;
+        if(!stored&&(id==null||id.isBlank())){
+            LOG.info("Game archive verification job={} savedWan=false storedMp4=false paidCalls=0",job.id);
+            return Map.of("status","missing");
+        }
+        String url=job.finalVideo;
+        if(!stored){
+            if(!id.matches("[0-9]{1,25}"))throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            JsonNode data=send(baseRequest(GENAPI.resolve("request/get/"+id)).timeout(Duration.ofSeconds(25)).GET().build());
+            if(saved==null&&!matchesGameInputs(data.path("parameters"),LEGACY_INPUTS))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_RECOVERY_INPUT_MISMATCH");
+            String status=data.path("status").asText("");
+            if(!"success".equalsIgnoreCase(status)&&!"completed".equalsIgnoreCase(status))return Map.of("status","unavailable");
+            JsonNode result=data.path("result");
+            url=result.isArray()?result.path(0).asText(""):result.asText("");
+            validatedResultUri(url);
+            job.providerRequests.put(WAN_VIDEO_MODEL_ID,id);
+        }
+        if(jdbc.update("""
+            UPDATE neuro_replacement_job SET updated_at=now(),stage='Verifying saved game clip'
+            WHERE job_id=? AND state IN ('failed','interrupted') AND
+              (stage IS DISTINCT FROM 'Verifying saved game clip' OR updated_at<now()-interval '10 minutes')
+            """,job.id)!=1)return Map.of("status","pending");
+        String output=url;
+        recoveryExecutor.execute(()->{
+            try{
+                job.submittingModel=null;
+                finishGamePhotoWan(job,plannedSceneForJob(job),objectStore.get(job.sourceCameraKey),job.cameraMime,output);
+                persist(job);
+                markRecovered(job);
+            }catch(Exception failure){
+                LOG.warn("Existing game MP4 verification failed type={} paidCalls=0",failure.getClass().getSimpleName());
+            }
+        });
+        return Map.of("status","verifying");
+    }
+    private void markRecovered(Job job){
+        int changed=jdbc.update("""
+            UPDATE neuro_game_order SET state='ready',failure_code=NULL,generation_finished_at=now(),updated_at=now()
+             WHERE id=? AND state='failed' AND requester_uid=? AND preset='boiling'
+            """,job.id,job.ownerUid);
+        if(changed==1)LOG.info("Verified saved game MP4 job={} paidCalls=0",job.id);
+    }
 
     private static String receiptHash(String token) {
         try {
