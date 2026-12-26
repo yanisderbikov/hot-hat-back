@@ -32,6 +32,23 @@ class NeuroGameRulesTest {
         clock.advance(22000);
         assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.ANN,clock.millis())).isFalse();
     }
+    @Test void readyOrderSurvivesFlyingObjectsAndMemeCooldown(){
+        var clock=TestClock.start();
+        var random=new PredictableRandom();
+        var engine=new MatchEngine(clock,random);
+        var state=new MatchState("hat-0123456789abcdef",true,false,false,Set.of(),60);
+        Matches.start(engine,state,List.of("лес","небо"));engine.beginTurn(state,Matches.ANN);
+        var attacker=new MatchPlayer(Matches.CAT,"Катя",Matches.BLUE,false);
+        attacker.setSabotageCooldownUntil(clock.millis()+25000);
+        for(var type:List.of("tomato","banana","egg","meme")){
+            var event=new SabotageEvent(type,type,null,null,null,Matches.CAT,"Катя",Matches.ANN,
+                clock.millis(),10000,state.getGameNumber(),null,null,null,null,null,null,null,null,null,null);
+            state.setRecentEvents(List.of(event));
+            assertThat(SabotageEngine.canApplyNeuro(state,Matches.CAT,Matches.BOB,clock.millis())).isTrue();
+        }
+        assertThat(new SabotageEngine(clock,random).fireNeuro(state,attacker,"ready",Matches.BOB).clipId()).isEqualTo("ready");
+    }
+
     @Test void mixedTestNeuroCaptureAllowsOnlyHumans() {
         var clock=TestClock.start();
         var random=new PredictableRandom();

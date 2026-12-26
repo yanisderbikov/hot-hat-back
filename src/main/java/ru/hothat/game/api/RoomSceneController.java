@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * never interpreted as an authoritative match action. Sender comes from auth.
  */
 @RestController
+@io.swagger.v3.oas.annotations.security.SecurityRequirement(name = "Bearer")
 @RequiredArgsConstructor
 @Hidden
 @RequestMapping("/api/v2/game/{roomId}/scene")

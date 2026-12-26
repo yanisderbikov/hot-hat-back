@@ -70,6 +70,19 @@ class TestBotOneWordFullMinuteTest {
     }
 
     @Test
+    void appealKeepsOnlyScoredWordsAfterRepeatedSkips() {
+        Room room=new Room();
+        room.setBag(List.of("чай"));
+        room.setCurrentTurnScore(1);
+        room.setTurnGuessedWords(new java.util.ArrayList<>(List.of(
+          Map.of("word","дуб","skipped",true),Map.of("word","мир"),
+          Map.of("word","дом","skipped",true))));
+        ReflectionTestUtils.invokeMethod(bots,"applyAppealPatch",room,System.currentTimeMillis());
+        assertEquals(List.of(Map.of("word","мир")),room.getTurnGuessedWords());
+        assertEquals(1,room.getCurrentTurnScore());
+    }
+
+    @Test
     void teammateBotCannotGuessOrSkipDuringOwnersTurn() {
         long now = System.currentTimeMillis();
         Room room = new Room();

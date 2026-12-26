@@ -570,7 +570,6 @@ public class TestBotsServiceImpl implements TestBotsService {
         List<Object> guessedWords = new ArrayList<>(Json.list(room.getTurnGuessedWords()));
         // The live action log includes skips for undo. Appeals only contain points.
         guessedWords.removeIf(v -> Json.bool(Json.map(v).get("skipped")));
-        room.setCurrentTurnScore(guessedWords.size());
         room.setTurnGuessedWords(guessedWords);
         String lastGuessed = room.getLastGuessedWord();
         if ((lastGuessed == null || lastGuessed.isBlank()) && !guessedWords.isEmpty()) {

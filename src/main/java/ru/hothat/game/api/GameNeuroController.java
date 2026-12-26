@@ -13,6 +13,7 @@ import java.util.*;
 import java.io.IOException;
 
 @RestController
+@io.swagger.v3.oas.annotations.security.SecurityRequirement(name = "Bearer")
 @RequiredArgsConstructor
 @Hidden
 @RequestMapping("/api/v2/game")

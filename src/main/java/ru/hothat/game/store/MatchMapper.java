@@ -293,7 +293,7 @@ final class MatchMapper {
         Long finalizedAt = item.containsKey("finalizedAtMs") ? Json.num(item.get("finalizedAtMs")) : null;
         Integer finalScore = item.containsKey("finalScore") ? (int) Json.num(item.get("finalScore")) : null;
         return new LastTurn(Json.str(item.get("turnId")), Json.str(item.get("teamId")),
-                Math.min(guessed.size(), (int) Json.num(item.get("score"))), guessed,
+                (int) Json.num(item.get("score")), guessed,
                 Json.str(item.get("explainerUid")), Json.str(item.get("guesserUid")),
                 finalScore,
                 item.containsKey("invalidWordIds") ? Json.strings(item.get("invalidWordIds")) : null,
