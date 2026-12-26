@@ -99,7 +99,8 @@ class GameNeuroBurstTest {
         ReflectionTestUtils.setField(service,"transactions",tx);
         transaction.executeWithoutResult(s->service.consent(target,room));
         String[] presets={"boiling","frutini","ketchup","syrup","custom"};
-        try(var pool=Executors.newFixedThreadPool(8)){
+        var pool=Executors.newFixedThreadPool(8);
+        try{
             for(int wave=0;wave<3;wave++){
                 clock.set(System.currentTimeMillis());state.setTurnStartedAtMs(clock.millis());
                 state.setTurnId("turn-"+wave);
@@ -123,9 +124,9 @@ class GameNeuroBurstTest {
                 var ids=new ArrayList<String>();
                 for(var f:results)ids.add(f.get(20,TimeUnit.SECONDS));
                 var claim=UUID.randomUUID().toString();
-                for(int n=0;n<2;n++)assertEquals(ids,transaction.execute(s->service.captureStartGroup(target,room,ids.getFirst(),ids,claim)));
+                for(int n=0;n<2;n++)assertEquals(ids,transaction.execute(s->service.captureStartGroup(target,room,ids.get(0),ids,claim)));
                 var file=new MockMultipartFile("file","capture.webm","video/webm",new byte[]{1,2});
-                for(int n=0;n<2;n++)service.captureUpload(target,room,ids.getFirst(),ids,file);
+                for(int n=0;n<2;n++)service.captureUpload(target,room,ids.get(0),ids,file);
                 if(wave==1)failures.add(ids.get(7));
                 service.work();
                 assertEquals((wave+1)*8,submitted.size());
@@ -138,13 +139,13 @@ class GameNeuroBurstTest {
                     assertEquals(mixed?wave+1:(i==7&&wave>0?1:0),players.get(users.get(i).uid()).ammo("replacement"));
                 }
                 if(wave==0&&!mixed){
-                    var e=assertThrows(ApiException.class,()->transaction.execute(s->service.order(users.getFirst(),room,UUID.randomUUID().toString(),"boiling",target.uid(),null)));
+                    var e=assertThrows(ApiException.class,()->transaction.execute(s->service.order(users.get(0),room,UUID.randomUUID().toString(),"boiling",target.uid(),null)));
                     assertEquals("NO_AMMO",e.getCode());
                 }
                 if(wave==2){
-                    var id=ids.getFirst();
+                    var id=ids.get(0);
                     for(boolean played:List.of(false,true)){
-                        transaction.executeWithoutResult(s->service.apply(users.getFirst(),room,id));
+                        transaction.executeWithoutResult(s->service.apply(users.get(0),room,id));
                         String event=state.getLastEvent().id();
                         transaction.executeWithoutResult(s->service.playbackResult(target,room,id,event,played,"NEURO_PLAYBACK_INTERRUPTED"));
                         clock.advance(18001);
@@ -155,6 +156,6 @@ class GameNeuroBurstTest {
             }
             verify(storage,times(3)).get(anyString());
             verify(storage,times(3)).put(anyString(),any(byte[].class),eq("video/webm"));
-        } finally {service.shutdownNeuroWorker();}
+        } finally {pool.shutdownNow();service.shutdownNeuroWorker();}
     }
 }

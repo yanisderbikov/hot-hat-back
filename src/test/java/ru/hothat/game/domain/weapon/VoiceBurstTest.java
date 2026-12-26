@@ -46,7 +46,8 @@ class VoiceBurstTest {
         engine.start(state,List.copyOf(roster.keySet()),roster,Matches.names(),List.of("лес","небо"));
         engine.beginTurn(state,Matches.ANN);
         var sabotage=new SabotageEngine(clock,random);
-        try(var pool=Executors.newFixedThreadPool(8)){
+        var pool=Executors.newFixedThreadPool(8);
+        try{
             for(int wave=0;wave<2;wave++){
                 var start=new CyclicBarrier(8);
                 var shots=new ArrayList<Future<SabotageEvent>>();
@@ -72,13 +73,13 @@ class VoiceBurstTest {
                 }
                 clock.advance(29999);
                 assertEquals(SabotageEvent.RECENT_LIMIT,state.getRecentEvents().size());
-                assertTrue(state.getRecentEvents().contains(accepted.getFirst()),"active voice disappeared during 32 throws");
+                assertTrue(state.getRecentEvents().contains(accepted.get(0)),"active voice disappeared during 32 throws");
                 assertEquals("tomato",state.getLastEvent().type());
                 assertTrue(state.getLocks().busy(EffectLock.VOICE,clock.millis()));
                 clock.advance(1);
                 assertFalse(state.getLocks().busy(EffectLock.VOICE,clock.millis()));
             }
             assertEquals(1,state.getRecentEvents().stream().filter(e->e.type().startsWith("voice_")).count());
-        }
+        } finally {pool.shutdownNow();}
     }
 }
