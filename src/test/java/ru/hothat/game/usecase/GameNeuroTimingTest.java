@@ -107,6 +107,8 @@ class GameNeuroTimingTest {
         assertEquals(1,targets.size());
         assertEquals(Matches.ANN,((Map<?,?>)targets.get(0)).get("uid"));
         assertEquals(true,((Map<?,?>)targets.get(0)).get("available"));
+        assertEquals(true,((Map<?,?>)targets.get(0)).get("referenceReady"));
+        assertEquals(false,panel.get("hasReference"));
     }
     @Test void normalSabotagePanelEnabledWithNormalArsenalAndNoDailyOverride(){
         var clock=TestClock.start();
@@ -137,7 +139,10 @@ class GameNeuroTimingTest {
         if(ammo==0)player.spend("replacement",1);
         when(session.player(uid)).thenReturn(player);
         when(pilot.gamePhotoReady()).thenReturn(true);
-        when(db.queryForObject(contains("neuro_game_consent"),eq(Boolean.class),eq(state.getRoomId()),eq(state.getGameNumber()),anyString())).thenReturn(true);
+        when(db.query(contains("FROM neuro_game_consent c"),org.mockito.ArgumentMatchers
+                .<org.springframework.jdbc.core.RowMapper<GameNeuroService.Availability>>any(),
+                eq(state.getRoomId()),eq(state.getGameNumber())))
+            .thenReturn(List.of(new GameNeuroService.Availability(Matches.ANN,true,true)));
         var service=new GameNeuroService(db,matches,null,pilot,null,null,clock);
         ReflectionTestUtils.setField(service,"enabled",true);
         ReflectionTestUtils.setField(service,"mixedTestEnabled",true);

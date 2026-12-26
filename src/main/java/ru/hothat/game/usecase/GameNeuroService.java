@@ -343,16 +343,29 @@ public class GameNeuroService {
         return out;
     }
 
+    record Availability(String uid,boolean shared,boolean ready){}
     @Transactional(readOnly=true)
     public Map<String,Object> panel(HotHatUser user,String room){
         MatchSession session=matches.readSession(room);MatchState s=session.state();
         requirePlayer(s,user.uid());
+        // One snapshot for the entire dock regardless of how many players are in view.
+        Map<String,Availability> references=new HashMap<>();
+        for(Availability row:db.query("""
+            SELECT c.player_uid,c.prepare_at IS NOT NULL,
+                   c.prepare_at IS NOT NULL AND r.object_key IS NOT NULL
+              FROM neuro_game_consent c LEFT JOIN neuro_game_reference r
+                ON r.room_id=c.room_id AND r.game_number=c.game_number AND r.player_uid=c.player_uid
+                   AND r.object_key LIKE 'neuro-replacements/game-samples/%'
+             WHERE c.room_id=? AND c.game_number=?
+            """,(rs,n)->new Availability(rs.getString(1),rs.getBoolean(2),rs.getBoolean(3)),room,s.getGameNumber()))
+            references.put(row.uid(),row);
+        Availability own=references.get(user.uid());
         List<Map<String,Object>> targets=new ArrayList<>();
         for(String uid:s.activeRoster()){
             if(!s.isNeuroHuman(uid)||uid.equals(user.uid()))continue;
-            boolean ready=sample(room,s.getGameNumber(),uid)!=null;
-            targets.add(Map.of("uid",uid,"name",s.nameOf(uid),"available",hasConsent(s,uid),
-                "referenceReady",ready,"preparing",!ready&&preparing(room,s.getGameNumber(),uid)));
+            Availability ref=references.get(uid);
+            targets.add(Map.of("uid",uid,"name",s.nameOf(uid),"available",ref!=null,
+                "referenceReady",ref!=null&&ref.ready(),"preparing",ref!=null&&ref.shared()&&!ref.ready()));
         }
         boolean canOrder=s.getPhase()==MatchPhase.ACTIVE&&!s.isPaused()&&!s.activeRoster().contains(user.uid());
         List<Map<String,Object>> jobs=query("WHERE room_id=? AND game_number=? AND requester_uid=? ORDER BY created_at DESC",
@@ -364,11 +377,11 @@ public class GameNeuroService {
         panel.put("unlimited",s.neuroTestRoom());panel.put("paidTest",s.neuroTestRoom());
         panel.put("busy",participantBusy(user.uid()));panel.put("canOrder",canOrder);
         panel.put("targets",targets);panel.put("jobs",jobs);panel.put("presets",presets);
-        panel.put("hasReference",sample(room,s.getGameNumber(),user.uid())!=null);
-        panel.put("preparing",preparing(room,s.getGameNumber(),user.uid()));
+        panel.put("hasReference",own!=null&&own.ready());
+        panel.put("preparing",own!=null&&own.shared()&&!own.ready());
         panel.put("onDemandCapture",true);
-        panel.put("hasConsent",hasConsent(s,user.uid()));
-        panel.put("captureRequests",Boolean.TRUE.equals(panel.get("preparing"))?List.of():query("WHERE room_id=? AND game_number=? AND target_uid=? AND state='capturing' AND capture_started_at IS NULL AND capture_deadline_at>now() ORDER BY created_at",
+        panel.put("hasConsent",own!=null);
+        panel.put("captureRequests",own==null||own.shared()?List.of():query("WHERE room_id=? AND game_number=? AND target_uid=? AND state='capturing' AND capture_started_at IS NULL AND capture_deadline_at>now() ORDER BY created_at",
             room,s.getGameNumber(),user.uid()).stream().filter(o->sameCaptureTurn(s,o,clock.millis()))
             .map(o->Map.of("id",o.id(),"turnId",o.captureTurn())).toList());
         panel.put("remainingMs",TurnRules.remainingMs(s,clock.millis()));
@@ -412,7 +425,8 @@ public class GameNeuroService {
             if(count!=null && count>=maxOrdersPerDay)throw ApiException.of("NEURO_GAME_BUDGET_LIMIT",409);
         }
         if(!hasConsent(s,target))throw ApiException.of("NEURO_GAME_TARGET_CONSENT_REQUIRED",409);
-        Sample ready=sample(room,s.getGameNumber(),target);
+        boolean sharing=preparing(room,s.getGameNumber(),target);
+        Sample ready=sharing?sample(room,s.getGameNumber(),target):null;
         if(ready!=null){
             db.update("""
                 INSERT INTO neuro_game_order(id,room_id,game_number,requester_uid,target_uid,target_name,preset,scenario,
@@ -420,7 +434,7 @@ public class GameNeuroService {
                 VALUES (?,?,?,?,?,?,?,?,'queued',?,?,?)
                 """,id,room,s.getGameNumber(),user.uid(),target,s.nameOf(target),preset,scenario,testOrder,ready.key(),ready.mime());
         }else{
-            boolean pending=preparing(room,s.getGameNumber(),target);
+            boolean pending=sharing;
             long remaining=TurnRules.remainingMs(s,clock.millis());
             if(!pending&&(remaining<18000||s.getTurnId()==null))throw ApiException.of("NEURO_GAME_CAPTURE_TIME_REQUIRED",409);
             Timestamp deadline=new Timestamp(clock.millis()+(pending?90000L:Math.min(remaining,35000L)));

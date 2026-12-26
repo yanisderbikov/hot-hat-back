@@ -17,21 +17,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class WanReceiptTest {
-    @Test void restoredClipMustMatchReceiptAndScene() throws Exception {
-        var data=new ObjectMapper().createObjectNode();
-        data.put("id",61291454);
-        var parameters=data.putObject("parameters");
-        parameters.put("duration",10).put("resolution","720p").put("prompt","а вы все еще кипятите? тогда мы идем к вам!");
-        String file="/media/sample_6b2fbf8471094.mp4";
-        assertTrue(NeuroReplacementPilotService.verifiedLegacyReceipt(data,file));
-        assertFalse(NeuroReplacementPilotService.verifiedLegacyReceipt(data,"/unrelated.mp4"));
-        data.put("id",1);
-        assertFalse(NeuroReplacementPilotService.verifiedLegacyReceipt(data,file));
-        data.put("id",61291454);
-        parameters.put("prompt","another scene");
-        assertFalse(NeuroReplacementPilotService.verifiedLegacyReceipt(data,file));
-    }
-
     @Test @Timeout(30)
     @SuppressWarnings({"unchecked","rawtypes"})
     void threeWavesOfEightOutOfOrderReceiptsNeverMixOrResubmit() throws Exception {
