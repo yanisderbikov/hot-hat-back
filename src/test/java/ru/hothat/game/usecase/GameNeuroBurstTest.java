@@ -197,7 +197,6 @@ class GameNeuroBurstTest {
                 var stranger=new HotHatUser("outside","","",true,false,false);
                 var owner=new HotHatUser("owner","","",true,true,false);
                 assertThrows(ApiException.class,()->service.arsenal(stranger,true,0));
-                assertThrows(ApiException.class,()->service.recover(stranger,"unused","1234"));
                 assertTrue(((List<?>)service.arsenal(owner,false,0).get("items")).isEmpty());
                 assertEquals(24,((List<?>)service.arsenal(owner,true,0).get("items")).size());
                 assertTrue((boolean)service.arsenal(owner,true,0).get("more"));

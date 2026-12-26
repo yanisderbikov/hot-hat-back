@@ -6174,89 +6174,92 @@ public class NeuroReplacementPilotService {
     // at a one-use capability URL. The result is always fetched via authenticated GET.
     private final Map<String, java.util.concurrent.CompletableFuture<String>> wanReceipts = new ConcurrentHashMap<>();
 
-    // The last pre-callback incident. Only digests of the four independently
-    // logged, short-lived input tokens are retained here, never media URLs.
+    // Before callback support, the connection dropped while GenAPI was copying
+    // the inputs. This recovery is tied to the verified receipt and never posts.
     private static final String LEGACY_ORDER="f3e34dbc-95fc-4f68-940b-7eead1db38a2";
-    private static final java.util.Set<String> LEGACY_INPUTS=java.util.Set.of(
-            "15527f10a14e11a3d7bd20bfc190f6a7e563f3680c83ea107f3a4bf10b08c06e",
-            "2ebe9d5a58b57036e0723b1a30ce7b3820941ba8e40f09b3b6c8db73114fb7d8",
-            "1d8133d7a42e55dbbb0cf735bf7829dd7f365c0881e172f56b31e2b774b179c7",
-            "6779f0cb8113cdfdbf0776f3a79151642af32a367e990bbc070c1aaba40c4184");
-    static boolean matchesGameInputs(JsonNode parameters,java.util.Set<String> expected){
-        var input=java.util.regex.Pattern.compile("/neuro-references/([a-f0-9]{64})/input[.](?:jpg|wav)").matcher(parameters.toString());
-        var seen=new java.util.HashSet<String>();
-        while(input.find())seen.add(receiptHash(input.group(1)));
-        return expected.size()==4&&seen.equals(expected);
-    }
     @Value("${NEURO_RECOVER_LEGACY_WAN_ID:}") private String legacyWanId;
 
     @EventListener(ApplicationReadyEvent.class)
     public void checkLegacyGameResult(){
-        if(!gamePhotoReady())return;
+        if(!gamePhotoReady()||!"61291454".equals(legacyWanId))return;
         recoveryExecutor.execute(()->{
-            try{recoverLegacyGame(LEGACY_ORDER,legacyWanId);}
-            catch(Exception e){LOG.warn("Game archive verification stopped type={} paidCalls=0",e.getClass().getSimpleName());}
+            try{recoverLegacyGame();}
+            catch(Exception e){
+                String reason=java.util.Objects.toString(e.getMessage(),"").split("[^A-Z_0-9]",2)[0];
+                LOG.warn("Game archive verification stopped type={} reason={} paidCalls=0",e.getClass().getSimpleName(),reason);
+            }
         });
     }
 
-    /** Only GET an existing provider result. Never resume the generative pipeline. */
-    public Map<String,Object> recoverLegacyGame(String orderId,String requestId)throws Exception{
-        if(!LEGACY_ORDER.equals(orderId))throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        Job job=loadJobById(orderId);
+    static boolean verifiedLegacyReceipt(JsonNode data,String result){
+        // GenAPI can return provider-hosted copies instead of our signed input URLs.
+        // Match the billing result, original scene and provider file identifiers.
+        if(!result.endsWith("_6b2fbf8471094.mp4")||!"61291454".equals(data.path("id").asText("61291454")))return false;
+        JsonNode params=data.path("parameters");
+        if(params.isMissingNode()||params.isNull())return true;
+        String prompt=params.path("prompt").asText("");
+        if(!prompt.isEmpty()&&!prompt.contains("а вы все еще кипятите? тогда мы идем к вам!"))return false;
+        if(params.path("duration").asInt(10)!=10||!"720p".equals(params.path("resolution").asText("720p")))return false;
+        return true;
+    }
+
+    private void recoverLegacyGame()throws Exception{
+        Job job=loadJobById(LEGACY_ORDER);
         if(!gamePhotoMode(job)||!"boiling".equals(job.sceneAssignment)||
                 !"61291240".equals(job.providerRequests.get("tts"))||
-                !"61291259".equals(job.providerRequests.get("chatterbox-speech")))
-            throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_RECOVERY_WRONG_SOURCE");
-        if("ready".equals(job.state)&&job.finalVideoKey!=null){
-            markRecovered(job);
-            return Map.of("status","ready");
-        }
-        if(!("failed".equals(job.state)||"interrupted".equals(job.state)))return Map.of("status","pending");
-        String saved=job.providerRequests.get(WAN_VIDEO_MODEL_ID);
-        String id=saved!=null?saved:requestId;
-        String prefix="neuro-replacements/"+job.ownerUid+"/"+job.id;
-        boolean stored=objectStore.contentLength(prefix+"-paid-kling.mp4").orElse(0L)>256;
-        if(!stored&&(id==null||id.isBlank())){
-            LOG.info("Game archive verification job={} savedWan=false storedMp4=false paidCalls=0",job.id);
-            return Map.of("status","missing");
-        }
-        String url=job.finalVideo;
-        if(!stored){
-            if(!id.matches("[0-9]{1,25}"))throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-            JsonNode data=send(baseRequest(GENAPI.resolve("request/get/"+id)).timeout(Duration.ofSeconds(25)).GET().build());
-            if(saved==null&&!matchesGameInputs(data.path("parameters"),LEGACY_INPUTS))
-                throw new ResponseStatusException(HttpStatus.CONFLICT,"NEURO_RECOVERY_INPUT_MISMATCH");
+                !"61291259".equals(job.providerRequests.get("chatterbox-speech"))||
+                !legacyWanId.equals(job.providerRequests.getOrDefault(WAN_VIDEO_MODEL_ID,legacyWanId)))
+            throw new IOException("NEURO_RECOVERY_WRONG_SOURCE");
+        if(!"ready".equals(job.state)||job.finalVideoKey==null){
+            if(!("failed".equals(job.state)||"interrupted".equals(job.state)))return;
+            JsonNode data=send(baseRequest(GENAPI.resolve("request/get/"+legacyWanId)).timeout(Duration.ofSeconds(35)).GET().build());
             String status=data.path("status").asText("");
-            if(!"success".equalsIgnoreCase(status)&&!"completed".equalsIgnoreCase(status))return Map.of("status","unavailable");
+            if(!"success".equalsIgnoreCase(status)&&!"completed".equalsIgnoreCase(status))
+                throw new IOException("NEURO_RECOVERY_NOT_FINISHED");
             JsonNode result=data.path("result");
-            url=result.isArray()?result.path(0).asText(""):result.asText("");
+            String url=result.isArray()?result.path(0).asText(""):result.asText("");
             validatedResultUri(url);
-            job.providerRequests.put(WAN_VIDEO_MODEL_ID,id);
-        }
-        if(jdbc.update("""
-            UPDATE neuro_replacement_job SET updated_at=now(),stage='Verifying saved game clip'
-            WHERE job_id=? AND state IN ('failed','interrupted') AND
-              (stage IS DISTINCT FROM 'Verifying saved game clip' OR updated_at<now()-interval '10 minutes')
-            """,job.id)!=1)return Map.of("status","pending");
-        String output=url;
-        recoveryExecutor.execute(()->{
-            try{
-                job.submittingModel=null;
-                finishGamePhotoWan(job,plannedSceneForJob(job),objectStore.get(job.sourceCameraKey),job.cameraMime,output);
-                persist(job);
-                markRecovered(job);
-            }catch(Exception failure){
-                LOG.warn("Existing game MP4 verification failed type={} paidCalls=0",failure.getClass().getSimpleName());
+            if(!verifiedLegacyReceipt(data,URI.create(url).getPath()))throw new IOException("NEURO_RECOVERY_RESULT_MISMATCH");
+            String prefix="neuro-replacements/"+job.ownerUid+"/"+job.id;
+            JsonNode parameters=data.path("parameters");
+            int matched=0;
+            for(int i=0;i<4;i++){
+                String source=i==3?parameters.path("audio_urls").path(0).asText(""):parameters.path("image_urls").path(i).asText("");
+                if(source.isEmpty())continue;
+                byte[] copy;
+                try{copy=download(source,MAX_VOICE_BYTES);}
+                catch(IOException expired){continue;} // input links can expire before the final MP4
+                byte[] ours=objectStore.get(prefix+(i==3?"-lipsync-voice.wav":"-photo-"+i+"-kling-still.jpg"));
+                if(!java.util.Arrays.equals(copy,ours))throw new IOException("NEURO_RECOVERY_MEDIA_MISMATCH");
+                matched++;
             }
-        });
-        return Map.of("status","verifying");
-    }
-    private void markRecovered(Job job){
-        int changed=jdbc.update("""
+            LOG.info("Game archive verified receipt job={} matchedFiles={} paidCalls=0",job.id,matched);
+            if(jdbc.update("""
+                UPDATE neuro_replacement_job SET updated_at=now(),stage='Verifying saved game clip'
+                WHERE job_id=? AND state IN ('failed','interrupted') AND
+                  (stage IS DISTINCT FROM 'Verifying saved game clip' OR updated_at<now()-interval '10 minutes')
+                """,job.id)!=1)return;
+            job.providerRequests.put(WAN_VIDEO_MODEL_ID,legacyWanId);
+            job.submittingModel=null;
+            finishGamePhotoWan(job,plannedSceneForJob(job),objectStore.get(job.sourceCameraKey),job.cameraMime,url);
+            persist(job);
+        }
+        // Read the durable MP4 back, bypassing the hot clip cache.
+        byte[] bytes=objectStore.get(job.finalVideoKey);
+        MediaProbe media=probeMp4(bytes);
+        if(!media.audio||!media.video||media.seconds<9.2||media.seconds>10.0)
+            throw new IOException("NEURO_RECOVERY_FINAL_INVALID");
+        jdbc.update("""
             UPDATE neuro_game_order SET state='ready',failure_code=NULL,generation_finished_at=now(),updated_at=now()
              WHERE id=? AND state='failed' AND requester_uid=? AND preset='boiling'
             """,job.id,job.ownerUid);
-        if(changed==1)LOG.info("Verified saved game MP4 job={} paidCalls=0",job.id);
+        boolean archived=Boolean.TRUE.equals(jdbc.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM neuro_game_order o JOIN neuro_replacement_job j
+              ON j.job_id=o.id AND j.owner_uid=o.requester_uid
+              WHERE o.id=? AND o.state='ready' AND j.state='ready' AND j.final_video_key IS NOT NULL)
+            """,Boolean.class,job.id));
+        LOG.info("Verified saved game MP4 job={} archived={} seconds={} audio={} bytes={} paidCalls=0",
+            job.id,archived,media.seconds,media.audio,bytes.length);
     }
 
     private static String receiptHash(String token) {

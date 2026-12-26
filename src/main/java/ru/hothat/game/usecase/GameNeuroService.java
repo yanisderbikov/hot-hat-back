@@ -667,11 +667,6 @@ public class GameNeuroService {
             }).toList();
     }
 
-    public Map<String,Object> recover(HotHatUser user,String id,String requestId)throws Exception{
-        if(!user.owner()||user.guest())throw ApiException.of("NEURO_GAME_FORBIDDEN",403);
-        return pilot.recoverLegacyGame(validId(id),requestId);
-    }
-
     @Transactional(readOnly=true)
     public List<Map<String,Object>> history(HotHatUser user){
         return query("WHERE requester_uid=? OR (target_uid=? AND state='ready') ORDER BY created_at DESC LIMIT 200",user.uid(),user.uid()).stream()

@@ -94,13 +94,6 @@ public class GameNeuroController {
     public List<Map<String,Object>> testReport(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@RequestParam int gameNumber){
         return service.testReport(user,roomId,gameNumber);
     }
-    public record ExistingResult(String requestId){}
-    @PostMapping("/neuro/history/{id}/recover")
-    @PreAuthorize("hasRole('OWNER')")
-    public Map<String,Object> recover(@AuthenticationPrincipal HotHatUser user,@PathVariable String id,
-            @RequestBody ExistingResult request)throws Exception{
-        return service.recover(user,id,request.requestId());
-    }
     @GetMapping("/neuro/arsenal")
     @PreAuthorize("isAuthenticated()")
     public Map<String,Object> arsenal(@AuthenticationPrincipal HotHatUser user,
