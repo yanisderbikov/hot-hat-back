@@ -36,7 +36,7 @@ class MatchMediaVerification {
     private final ObjectMapper json;
     @EventListener(ApplicationReadyEvent.class)
     public void check() {
-        Thread.ofVirtual().start(()->{
+        java.util.concurrent.CompletableFuture.runAsync(()->{
             if(java.time.Instant.now().isAfter(java.time.Instant.parse("2026-12-26T22:00:00Z")))return;
             try{ checkOrder(); }catch(Exception e){log.warn("GAME_MEDIA_CHECK mapping={}",e.getClass().getSimpleName());}
             try{
