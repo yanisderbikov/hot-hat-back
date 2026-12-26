@@ -17,6 +17,54 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class WanReceiptTest {
+    @Test void onlyShortGameSpeechStagesPollFaster(){
+        for(String model:new String[]{"tts","chatterbox-speech"}){
+            assertEquals(2000,NeuroReplacementPilotService.statusIntervalMs(true,model,0));
+            assertEquals(6500,NeuroReplacementPilotService.statusIntervalMs(true,model,30));
+            assertEquals(6500,NeuroReplacementPilotService.statusIntervalMs(false,model,0));
+        }
+        assertEquals(6500,NeuroReplacementPilotService.statusIntervalMs(true,"wan-3",0));
+    }
+
+    @Test @Timeout(12)
+    @SuppressWarnings({"unchecked","rawtypes"})
+    void wanCompletionWakesOnlyTheMatchingGetAndStillVerifiesTheResult() throws Exception{
+        var http=mock(HttpClient.class);
+        var pilot=new NeuroReplacementPilotService(new ObjectMapper(),http);
+        var firstGet=new CountDownLatch(1);
+        var gets=new AtomicInteger();
+        var pending=(Map<String,CompletableFuture<String>>)ReflectionTestUtils.getField(pilot,"wanReceipts");
+        String token="f".repeat(64);
+        pending.put(token,new CompletableFuture<>());
+        try{
+            ReflectionTestUtils.setField(pilot,"key","unit");
+            var ctor=Class.forName(NeuroReplacementPilotService.class.getName()+"$Job")
+                    .getDeclaredConstructor(String.class,String.class,String.class);
+            ctor.setAccessible(true);
+            Object job=ctor.newInstance("job-a","hat-fac7edgamephoto-a","owner");
+            when(http.send(any(HttpRequest.class),any(HttpResponse.BodyHandler.class))).thenAnswer(c->{
+                HttpRequest req=c.getArgument(0);
+                assertEquals("GET",req.method());
+                assertTrue(req.uri().getPath().endsWith("/request/get/812"));
+                HttpResponse<String> response=mock(HttpResponse.class);
+                when(response.statusCode()).thenReturn(200);
+                boolean first=gets.incrementAndGet()==1;
+                when(response.body()).thenReturn(first?"{\"status\":\"processing\"}":
+                    "{\"status\":\"success\",\"result\":[\"https://cdn.gen-api.ru/verified.mp4\"]}");
+                firstGet.countDown();
+                return response;
+            });
+            var executor=(ExecutorService)ReflectionTestUtils.getField(pilot,"gameExecutor");
+            Future<String> result=executor.submit(()->ReflectionTestUtils.invokeMethod(pilot,"awaitResult",job,"wan-3","812"));
+            assertTrue(firstGet.await(3,TimeUnit.SECONDS));
+            assertFalse(pilot.receiveWanId("0".repeat(64),"812"));
+            assertTrue(pilot.receiveWanId(token,"812"));
+            assertEquals("https://cdn.gen-api.ru/verified.mp4",result.get(3,TimeUnit.SECONDS));
+            assertEquals(2,gets.get());
+            assertTrue(((Map<?,?>)ReflectionTestUtils.getField(pilot,"wanStatusWaiters")).isEmpty());
+        }finally{pilot.close();}
+    }
+
     @Test @Timeout(30)
     @SuppressWarnings({"unchecked","rawtypes"})
     void threeWavesOfEightOutOfOrderReceiptsNeverMixOrResubmit() throws Exception {

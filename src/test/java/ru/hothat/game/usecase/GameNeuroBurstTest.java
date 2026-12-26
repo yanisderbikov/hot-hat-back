@@ -96,8 +96,8 @@ class GameNeuroBurstTest {
             if(firstPoll.getAndSet(false))throw new IllegalStateException("one temporary read failure");
             return failures.contains(c.getArgument(1,String.class))?Map.of("status","failed","error","NEURO_TEST_ERROR"):Map.of("status","ready");
         });
-        var service=new GameNeuroService(db,matches,new SabotageEngine(clock,random),pilot,storage,
-                mock(ApplicationEventPublisher.class),clock);
+        var events=mock(ApplicationEventPublisher.class);
+        var service=new GameNeuroService(db,matches,new SabotageEngine(clock,random),pilot,storage,events,clock);
         ReflectionTestUtils.setField(service,"enabled",true);
         ReflectionTestUtils.setField(service,"mixedTestEnabled",true);
         ReflectionTestUtils.setField(service,"transactions",tx);
@@ -161,6 +161,9 @@ class GameNeuroBurstTest {
                             assertThrows(ApiException.class,()->service.saveSample(target,room,1,lease,media,voice));
                             db.update("UPDATE neuro_game_order SET capture_deadline_at=now()+interval '25 seconds' WHERE room_id=?",room);
                             assertTrue(submitted.isEmpty());
+                            verifyNoInteractions(events);
+                            assertEquals(true,service.panel(target,room).get("referenceRequested"));
+                            assertEquals(false,service.panel(users.get(0),room).get("referenceRequested"));
                             assertEquals(true,((Map<?,?>)((List<?>)service.panel(users.get(0),room).get("jobs")).get(0)).get("waitingForReference"));
                             assertEquals(true,service.prepare(target,room,1,false,lease).get("claimed"));
                             assertEquals(8,db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE room_id=? AND capture_deadline_at>now()+interval '80 seconds'",Integer.class,room));
@@ -168,6 +171,11 @@ class GameNeuroBurstTest {
                         for(int n=0;n<2;n++)service.saveSample(target,room,1,lease,media,voice);
                         assertEquals(true,service.panel(target,room).get("hasReference"));
                     }
+                    assertEquals(false,service.panel(target,room).get("referenceRequested"));
+                    // A delayed sample wakes the worker once for eight orders. A prebuilt one
+                    // emits one wake per distinct order, even if the HTTP request was retried.
+                    verify(events,times(mixed&&wave==0?1:8)).publishEvent(any(GameNeuroService.OrdersQueued.class));
+                    clearInvocations(events);
                     state.setTurnStartedAtMs(clock.millis());
                     assertEquals(1,db.queryForObject("SELECT count(DISTINCT reference_key) FROM neuro_game_order WHERE room_id=?",Integer.class,room));
                 }else{
@@ -177,7 +185,12 @@ class GameNeuroBurstTest {
                     for(int n=0;n<2;n++)service.captureUpload(target,room,ids.get(0),ids,file);
                 }
                 if(wave==1)failures.add(ids.get(7));
-                service.work();
+                if(prepare){
+                    // No scheduled poll. Submit the entire batch to the real single-thread dispatch.
+                    for(int i=0;i<8;i++)service.dispatchAfterCommit(new GameNeuroService.OrdersQueued());
+                    var worker=(ExecutorService)ReflectionTestUtils.getField(service,"neuroWorker");
+                    worker.submit(()->{}).get(10,TimeUnit.SECONDS);
+                }else service.work();
                 assertEquals((wave+1)*8,submitted.size());
                 service.work();
                 if(wave==0)assertEquals(7,db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE room_id=? AND state='ready'",Integer.class,room));

@@ -176,10 +176,11 @@ public class GameNeuroService {
                     VALUES(?,?,?,?,?) ON CONFLICT(room_id,game_number,player_uid)
                     DO UPDATE SET object_key=excluded.object_key,content_type=excluded.content_type,consent_at=now()
                     """,room,game,uid,key,mime);
-                db.update("""
+                int waiting=db.update("""
                     UPDATE neuro_game_order SET reference_key=?,reference_mime=?,capture_finished_at=now(),state='queued',updated_at=now()
                     WHERE room_id=? AND game_number=? AND target_uid=? AND state='capturing' AND capture_deadline_at>now()
                     """,key,mime,room,game,uid);
+                if(waiting>0)events.publishEvent(new OrdersQueued());
                 return true;
             }));
         }catch(ApiException e){pilot.discardGameSample(key);throw e;}
@@ -392,6 +393,11 @@ public class GameNeuroService {
         panel.put("targets",targets);panel.put("jobs",jobs);panel.put("presets",presets);
         panel.put("hasReference",own!=null&&own.ready());
         panel.put("preparing",own!=null&&own.shared()&&!own.ready());
+        // Only the target needs this hint. Do not reveal the sender, count or script.
+        panel.put("referenceRequested",own!=null&&own.shared()&&!own.ready()&&Boolean.TRUE.equals(db.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM neuro_game_order WHERE room_id=? AND game_number=? AND target_uid=?
+                 AND state='capturing' AND capture_turn_id IS NULL AND capture_deadline_at>now())
+            """,Boolean.class,room,s.getGameNumber(),user.uid())));
         panel.put("onDemandCapture",true);
         panel.put("hasConsent",own!=null);
         panel.put("captureRequests",own==null||own.shared()?List.of():query("WHERE room_id=? AND game_number=? AND target_uid=? AND state='capturing' AND capture_started_at IS NULL AND capture_deadline_at>now() ORDER BY created_at",
@@ -456,6 +462,7 @@ public class GameNeuroService {
         }
         if(!testOrder)player.spend("replacement",1);
         session.commit();
+        if(ready!=null)events.publishEvent(new OrdersQueued());
         Order accepted=owned(user.uid(),id);
         if(testOrder)log.info("NEURO_GAME_TEST_ORDER room={} game={} order={} preset={} createdAtMs={}",room,accepted.game(),accepted.id(),accepted.preset(),accepted.created());
         return view(accepted,s,user.uid());
@@ -514,6 +521,14 @@ public class GameNeuroService {
         String finishable="capturing".equals(o.state())?"state='capturing'":"state IN ('starting','processing')";
         int updated=db.update("UPDATE neuro_game_order SET state=?,generation_finished_at=?,failure_code=?,updated_at=now() WHERE id=? AND "+finishable,
             result,finished,failureCode(status),o.id());
+        if(updated==1){
+            long base=o.captureFinished()==null?o.created():o.captureFinished();
+            log.info("NEURO_GAME_TIMING test={} state={} readyOnOrder={} waitForSampleMs={} queueMs={} generationMs={} orderToResultMs={}",
+                o.testOrder(),result,o.captureDeadline()==null,
+                o.captureFinished()==null&&o.captureDeadline()!=null?null:Math.max(0L,base-o.created()),
+                o.started()==null?null:Math.max(0,o.started()-base),
+                o.started()==null?null:Math.max(0,finished.getTime()-o.started()),Math.max(0,finished.getTime()-o.created()));
+        }
         if(updated==1&&o.testOrder()){
             Order saved=owned(o.requester(),o.id());
             log.info("NEURO_GAME_TEST_REPORT room={} game={} order={} preset={} status={} createdAtMs={} startedAtMs={} finishedAtMs={} generationMs={} captureWaitMs={} captureMs={} queueMs={} processingMs={} failureCode={} timeline={}",
@@ -550,6 +565,25 @@ public class GameNeuroService {
         });
     private final java.util.concurrent.atomic.AtomicBoolean neuroWorkRunning =
         new java.util.concurrent.atomic.AtomicBoolean();
+    public record OrdersQueued() {}
+    // Only a committed order may start a paid task. Coalesce a burst into one pending
+    // dispatch on the same worker as the regular poll, never a parallel queue scan.
+    private final java.util.concurrent.atomic.AtomicBoolean dispatchPending =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    @org.springframework.transaction.event.TransactionalEventListener(phase=org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT)
+    public void dispatchAfterCommit(OrdersQueued event){
+        if(!dispatchPending.compareAndSet(false,true))return;
+        try{
+            neuroWorker.execute(()->{
+                dispatchPending.set(false);
+                try{dispatchQueued();}
+                catch(RuntimeException ex){log.warn("Neuro dispatch deferred to regular poll",ex);}
+            });
+        }catch(java.util.concurrent.RejectedExecutionException stopped){
+            dispatchPending.set(false); // the next instance reads the same durable queue
+        }
+    }
+
     @Scheduled(fixedDelay=1500)
     public void scheduleWork(){
         if(!neuroWorkRunning.compareAndSet(false,true))return;
@@ -584,6 +618,9 @@ public class GameNeuroService {
                 log.warn("Neuro status poll deferred order={} cause={}",o.id(),transientFailure.getClass().getSimpleName());
             }
         }
+        dispatchQueued();
+    }
+    private void dispatchQueued(){
         if(!pilot.gamePhotoReady())return;
         Integer running=db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE state IN ('starting','processing')",Integer.class);
         int availableSlots=availableGameSlots(Objects.requireNonNullElse(running,0));

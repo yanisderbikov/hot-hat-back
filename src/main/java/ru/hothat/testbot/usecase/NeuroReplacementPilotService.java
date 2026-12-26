@@ -6244,7 +6244,14 @@ public class NeuroReplacementPilotService {
                 """,id,receiptHash(token),id);
             if(changed!=1)return false;
         }
-        return pending==null ? jdbc!=null : pending.complete(id)||id.equals(pending.getNow(null));
+        boolean accepted=pending==null ? jdbc!=null : pending.complete(id)||id.equals(pending.getNow(null));
+        // This is only a wake-up. The provider GET remains the authority for status,
+        // result URL and errors, even if the notice is repeated or arrives early.
+        if(accepted){
+            var waiter=wanStatusWaiters.get(id);
+            if(waiter!=null)waiter.countDown();
+        }
+        return accepted;
     }
 
     private String submitGameWan(Job job, Map<String,?> fields) throws Exception {
@@ -6485,7 +6492,24 @@ public class NeuroReplacementPilotService {
         return awaitResult(job, model, id);
     }
 
+    private final Map<String,java.util.concurrent.CountDownLatch> wanStatusWaiters=new ConcurrentHashMap<>();
+
+    static long statusIntervalMs(boolean game,String model,long elapsedSeconds){
+        if(!game)return 6500;
+        if("tts".equals(model)||"chatterbox-speech".equals(model))
+            return elapsedSeconds<30?2000:6500;
+        return 6500;
+    }
+
     private String awaitResult(Job job, String model, String id) throws Exception {
+        var signal=gamePhotoMode(job)&&WAN_VIDEO_MODEL_ID.equals(model)?
+            new java.util.concurrent.CountDownLatch(1):null;
+        if(signal!=null)wanStatusWaiters.put(id,signal);
+        try{return pollExisting(job,model,id,signal);}
+        finally{if(signal!=null)wanStatusWaiters.remove(id,signal);}
+    }
+
+    private String pollExisting(Job job,String model,String id,java.util.concurrent.CountDownLatch signal) throws Exception {
         job.providerRequests.put(model, id);
         // This ID is the durable guard against a duplicate paid submission.
         // A submitted GenAPI task is PROCESSING, not waiting in our queue.
@@ -6498,7 +6522,9 @@ public class NeuroReplacementPilotService {
             persist(job);
         }
         LOG.info("Neuro provider started job={} model={} request_id={}", job.id, model, id);
-        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(30);
+        long started=System.nanoTime();
+        long deadline = started + TimeUnit.MINUTES.toNanos(30);
+        boolean accelerated=gamePhotoMode(job);
         while (System.nanoTime() < deadline) {
             JsonNode data;
             try {
@@ -6515,6 +6541,7 @@ public class NeuroReplacementPilotService {
                 String message=String.valueOf(transientFailure.getMessage());
                 if (message.startsWith("GENAPI_HTTP_4") && !message.startsWith("GENAPI_HTTP_429")
                         && !message.startsWith("GENAPI_HTTP_408")) throw transientFailure;
+                if(message.startsWith("GENAPI_HTTP_429"))accelerated=false;
                 LOG.warn("Transient GenAPI GET issue job={} model={} saved ID; retry GET",job.id,model);
                 Thread.sleep(4500);
                 continue;
@@ -6538,7 +6565,9 @@ public class NeuroReplacementPilotService {
                         ", request_id=" + id + ": " +
                         (details.isBlank() ? "сервис не передал причину ошибки" : details));
             }
-            Thread.sleep(6500);
+            long delay=statusIntervalMs(accelerated,model,TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-started));
+            if(signal==null)Thread.sleep(delay);
+            else if(signal.await(delay,TimeUnit.MILLISECONDS))signal=null; // one fast GET, never spin
         }
         throw new IOException("GenAPI " + model + " timeout (30 мин.), request_id=" + id);
     }
