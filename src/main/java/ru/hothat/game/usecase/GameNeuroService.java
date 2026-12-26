@@ -65,7 +65,7 @@ public class GameNeuroService {
     private record Order(String id,String room,int game,String requester,String target,String targetName,
                          String preset,String scenario,String reference,String mime,String state,long created,long updated,
                          boolean testOrder,Long started,Long finished,Long observedElapsed,
-                         Long applied,String appliedEvent,Long played,String captureTurn,Long captureDeadline,Long captureStarted,Long captureFinished,String failure,String playbackFailure,int playbackAttempts){}
+                         Long applied,String appliedEvent,Long played,String captureTurn,Long captureDeadline,Long captureStarted,Long captureFinished,String failure,String playbackFailure,int playbackAttempts,boolean chargeReturned){}
     private static Long millis(Timestamp time){return time==null?null:time.getTime();}
     private List<Order> query(String clause,Object... args){
         return db.query("SELECT * FROM neuro_game_order "+clause,(rs,n)->new Order(
@@ -77,7 +77,7 @@ public class GameNeuroService {
             rs.getTimestamp("applied_at")==null?null:rs.getTimestamp("applied_at").getTime(),
             rs.getString("applied_event_id"),rs.getTimestamp("played_at")==null?null:rs.getTimestamp("played_at").getTime(),
             rs.getString("capture_turn_id"),millis(rs.getTimestamp("capture_deadline_at")),
-            millis(rs.getTimestamp("capture_started_at")),millis(rs.getTimestamp("capture_finished_at")),rs.getString("failure_code"),rs.getString("playback_failure_code"),rs.getInt("playback_attempts")),args);
+            millis(rs.getTimestamp("capture_started_at")),millis(rs.getTimestamp("capture_finished_at")),rs.getString("failure_code"),rs.getString("playback_failure_code"),rs.getInt("playback_attempts"),rs.getBoolean("charge_returned")),args);
     }
     private Order owned(String uid,String id){
         return query("WHERE id=? AND requester_uid=?",validId(id),uid).stream().findFirst()
@@ -212,6 +212,7 @@ public class GameNeuroService {
         out.put("playbackAttempts",o.playbackAttempts());
         out.put("clientGenerationElapsedMs",o.observedElapsed());
         out.put("testOrder",o.testOrder());
+        out.put("chargeReturned",o.chargeReturned());
         out.put("generationStartedAtMs",o.started());
         Long finished=o.finished()!=null?o.finished():busy(o)?null:o.updated();
         out.put("generationFinishedAtMs",finished);
@@ -343,7 +344,32 @@ public class GameNeuroService {
         var matcher=java.util.regex.Pattern.compile("(?<![A-Za-z0-9_])NEURO_[A-Z0-9_]{1,100}(?![A-Za-z0-9_])").matcher(String.valueOf(raw));
         return matcher.find()?matcher.group():"NEURO_GENERATION_ERROR";
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.transaction.PlatformTransactionManager transactions;
+
     private void finish(Order o,String result,Map<String,Object> status){
+        if ("failed".equals(result) && !o.testOrder()) {
+            new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                // Same lock ordering as order(). Roll back both the state transition and the refund together.
+                MatchSession session;
+                try { session=matches.open(o.room()); }
+                catch(ApiException missing) {
+                    if(missing.getStatus()!=404) throw missing;
+                    complete(o,result,status);
+                    return;
+                }
+                if(complete(o,result,status)==1 && session.state().getGameNumber()==o.game()
+                        && session.state().getPhase().live()) {
+                    session.findPlayer(o.requester()).ifPresent(player -> {
+                        player.grant("replacement",1);
+                        db.update("UPDATE neuro_game_order SET charge_returned=true WHERE id=?",o.id());
+                        session.commit();
+                    });
+                }
+            });
+        } else complete(o,result,status);
+    }
+    private int complete(Order o,String result,Map<String,Object> status){
         Timestamp finished=terminalTime(status,result,clock.millis(),o.created());
         // A capture timeout may never overwrite a successfully queued order.
         // The worker may still hold the pre-claim queued snapshot after advancing it to starting.
@@ -361,6 +387,7 @@ public class GameNeuroService {
                 saved.started()==null?null:Math.max(0,finished.getTime()-saved.started()),failureCode(status),
                 status.getOrDefault("timeline",List.of()));
         }
+        return updated;
     }
 
     /** Browser click-to-observed duration, supplementary to authoritative server timing.

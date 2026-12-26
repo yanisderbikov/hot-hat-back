@@ -54,6 +54,32 @@ public final class MatchState {
 
     // ───────────────────────── течение партии ─────────────────────────
 
+    // null denotes a match already in progress before the presentation barrier was deployed.
+    private java.util.Set<String> pendingScreens;
+    private long sceneEpochMs;
+
+    public void awaitPresentation() {
+        pendingScreens = new java.util.LinkedHashSet<>();
+        for (String uid : allPlayers()) if (isNeuroHuman(uid)) pendingScreens.add(uid);
+        sceneEpochMs = 0;
+    }
+
+    public boolean screenPresented(String uid, long now) {
+        if (pendingScreens == null || !pendingScreens.remove(uid)) return false;
+        if (pendingScreens.isEmpty()) sceneEpochMs = now + 1500L;
+        return true;
+    }
+
+    public boolean waitingForScreens(long now) {
+        return pendingScreens != null && (!pendingScreens.isEmpty() || sceneEpochMs > now);
+    }
+
+    public static boolean waitingForScreens(java.util.Map<String,Object> data, long now) {
+        if (data == null) return false;
+        return (data.get("pendingScreens") instanceof java.util.Collection<?> pending && !pending.isEmpty())
+                || (data.get("sceneEpochMs") instanceof Number epoch && epoch.longValue() > now);
+    }
+
     private MatchPhase phase = MatchPhase.SETUP;
     private int gameNumber;
 

@@ -314,6 +314,14 @@ public class NeuroReplacementPilotService {
                     checkpoint(job);
                     continue;
                 }
+                if (gamePhotoMode(job) && WAN_VIDEO_MODEL_ID.equals(job.submittingModel)
+                        && !job.providerRequests.containsKey(WAN_VIDEO_MODEL_ID) && hasWanReceiptSlot(id)) {
+                    // A deployment can interrupt the socket. Await the same receipt,
+                    // then use the existing saved-ID path without calling submit.
+                    byRoom.put(job.roomId,job);
+                    executorFor(job).execute(()->resumeWanReceipt(job));
+                    continue;
+                }
                 if (job.submittingModel != null
                         && !job.providerRequests.containsKey(job.submittingModel)) {
                     // The remote POST might have succeeded before the worker
@@ -4145,7 +4153,8 @@ public class NeuroReplacementPilotService {
                     String.valueOf(scene.durationSeconds()));
             checkpoint(job);
             String videoUrl=paidStage(job,videoModel,
-                    ()->submitJson(videoModel,klingFields));
+                    ()->gamePhotoMode(job) && usingWan ? submitGameWan(job,klingFields)
+                            : submitJson(videoModel,klingFields));
             if(gamePhotoMode(job)){
                 finishGamePhotoWan(job,scene,camera,cameraMime,videoUrl);
                 return;
@@ -6079,9 +6088,96 @@ public class NeuroReplacementPilotService {
         }
     }
 
+    // An accepted paid task can outlive the response socket. Accept only an ID
+    // at a one-use capability URL. The result is always fetched via authenticated GET.
+    private final Map<String, java.util.concurrent.CompletableFuture<String>> wanReceipts = new ConcurrentHashMap<>();
+
+    private static String receiptHash(String token) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(token.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    private boolean hasWanReceiptSlot(String id) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT wan_receipt_hash IS NOT NULL FROM neuro_replacement_job WHERE job_id=?",Boolean.class,id));
+    }
+
+    private void resumeWanReceipt(Job job) {
+        try {
+            for(int i=0;i<180;i++) {
+                String id=jdbc.queryForObject("SELECT wan_receipt_id FROM neuro_replacement_job WHERE job_id=?",String.class,job.id);
+                if(id!=null && id.matches("[0-9]{1,25}")){
+                    job.providerRequests.put(WAN_VIDEO_MODEL_ID,id);
+                    job.submittingModel=null;
+                    persist(job);
+                    process(job,objectStore.get(job.sourceCameraKey),job.cameraMime,
+                            objectStore.get(job.sourceVoiceKey),job.voiceMime,job.startSeconds);
+                    return;
+                }
+                Thread.sleep(5000);
+            }
+            throw new IOException("NEURO_GAME_PROVIDER_STATUS_UNCERTAIN");
+        } catch(InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        } catch(Exception unavailable) {
+            job.state="interrupted";
+            job.error="NEURO_GAME_PROVIDER_STATUS_UNCERTAIN";
+            checkpoint(job);
+        }
+    }
+
+    public boolean receiveWanId(String token, String id) {
+        if (token == null || token.length()!=64 || id==null || !id.matches("[0-9]{1,25}")) return false;
+        if(!token.matches("[0-9a-f]{64}"))return false;
+        var pending=wanReceipts.get(token);
+        if(jdbc!=null){
+            int changed=jdbc.update("""
+                UPDATE neuro_replacement_job SET wan_receipt_id=?
+                WHERE wan_receipt_hash=? AND (wan_receipt_id IS NULL OR wan_receipt_id=?)
+                  AND updated_at>now()-interval '2 hours'
+                """,id,receiptHash(token),id);
+            if(changed!=1)return false;
+        }
+        return pending==null ? jdbc!=null : pending.complete(id)||id.equals(pending.getNow(null));
+    }
+
+    private String submitGameWan(Job job, Map<String,?> fields) throws Exception {
+        String token=(UUID.randomUUID().toString()+UUID.randomUUID()).replace("-","");
+        var receipt=new java.util.concurrent.CompletableFuture<String>();
+        Map<String,Object> payload=new LinkedHashMap<>(fields);
+        payload.put("callback_url",URI.create(referencePublicOrigin.trim()).resolve(
+                "/api/v2/public/neuro-references/"+token+"/wan-id").toString());
+        if(jdbc!=null && jdbc.update("""
+                UPDATE neuro_replacement_job SET wan_receipt_hash=?
+                WHERE job_id=? AND wan_receipt_hash IS NULL AND submitting_model=?
+                """,receiptHash(token),job.id,WAN_VIDEO_MODEL_ID)!=1)
+            throw new IOException("NEURO_GAME_PROVIDER_STATUS_UNCERTAIN");
+        wanReceipts.put(token,receipt);
+        try {
+            try {
+                return submitJson(WAN_VIDEO_MODEL_ID,payload);
+            } catch(IOException lost) {
+                if (lost.getMessage()!=null && lost.getMessage().contains("GENAPI_HTTP_4")
+                        && !lost.getMessage().contains("GENAPI_HTTP_408")) throw lost;
+                job.stage="Wan 3: ждём подтверждение уже отправленного заказа";
+                LOG.warn("WAN receipt pending job={} cause={} (no resubmit)",job.id,lost.getClass().getSimpleName());
+                try {
+                    return receipt.get(15,TimeUnit.MINUTES);
+                } catch(java.util.concurrent.TimeoutException timeout) {
+                    throw new IOException("NEURO_GAME_PROVIDER_STATUS_UNCERTAIN",lost);
+                }
+            }
+        } finally {
+            wanReceipts.remove(token,receipt);
+        }
+    }
+
     private String submitJson(String model, Map<String, ?> fields) throws Exception {
         String body = json.writeValueAsString(fields);
         HttpRequest request = baseRequest(GENAPI.resolve("networks/" + model))
+                .timeout(WAN_VIDEO_MODEL_ID.equals(model) ? Duration.ofMinutes(6) : Duration.ofSeconds(100))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build();
         try {
@@ -6125,6 +6221,7 @@ public class NeuroReplacementPilotService {
     private JsonNode send(HttpRequest request) throws Exception {
         HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         JsonNode data = json.readTree(response.body());
+        if (data==null) throw new IOException("GENAPI_EMPTY_RESPONSE");
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             // GenAPI 422 is a field validation failure: errors_validation
             // wins over generic "error"/"message". The former code checked
@@ -6304,10 +6401,12 @@ public class NeuroReplacementPilotService {
                         job.id,model,id);
                 Thread.sleep(3500);
                 continue;
-            } catch(java.net.ConnectException refused) {
-                LOG.warn("Transient GenAPI connection issue: job={} model={} same saved ID; retry GET",
-                        job.id,model);
-                Thread.sleep(3500);
+            } catch(IOException transientFailure) {
+                String message=String.valueOf(transientFailure.getMessage());
+                if (message.startsWith("GENAPI_HTTP_4") && !message.startsWith("GENAPI_HTTP_429")
+                        && !message.startsWith("GENAPI_HTTP_408")) throw transientFailure;
+                LOG.warn("Transient GenAPI GET issue job={} model={} saved ID; retry GET",job.id,model);
+                Thread.sleep(4500);
                 continue;
             }
             String status = data.path("status").asText("").toLowerCase();

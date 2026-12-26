@@ -95,6 +95,11 @@ final class MatchMapper {
         state.setTermination(termination(room.getTechnicalTermination()));
 
         state.setLocks(locks(room.getSabotageLocks()));
+        Map<String,Object> launch = Json.map(room.getSabotageLocks());
+        if (launch.containsKey("pendingScreens")) {
+            state.setPendingScreens(new java.util.LinkedHashSet<>(Json.strings(launch.get("pendingScreens"))));
+            state.setSceneEpochMs(Json.num(launch.get("sceneEpochMs")));
+        }
         state.setClips(clips(room.getReplacementRecordings()));
         state.setLastEvent(event(room.getSabotageEvent()));
         state.setRecentEvents(events(room.getSabotageEventsRecent()));
@@ -184,7 +189,12 @@ final class MatchMapper {
         room.setPausedAppealRemainingMs(state.getPausedAppealRemainingMs());
         room.setTechnicalTermination(terminationAsJson(state.getTermination()));
 
-        room.setSabotageLocks(locksAsJson(state.getLocks()));
+        Map<String,Object> locksAndLaunch = locksAsJson(state.getLocks());
+        if (state.getPendingScreens() != null) {
+            locksAndLaunch.put("pendingScreens", new ArrayList<>(state.getPendingScreens()));
+            locksAndLaunch.put("sceneEpochMs", state.getSceneEpochMs());
+        }
+        room.setSabotageLocks(locksAndLaunch);
         room.setReplacementRecordings(clipsAsJson(state.getClips()));
         room.setSabotageEvent(eventAsJson(state.getLastEvent()));
         room.setSabotageEventsRecent(new ArrayList<>(state.getRecentEvents().stream()

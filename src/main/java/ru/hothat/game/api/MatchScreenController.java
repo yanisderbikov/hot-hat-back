@@ -1,0 +1,51 @@
+package ru.hothat.game.api;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.*;
+import ru.hothat.common.validation.RoomId;
+import ru.hothat.config.ApiException;
+import ru.hothat.config.HotHatUser;
+import ru.hothat.game.domain.MatchState;
+import ru.hothat.game.store.MatchSession;
+import ru.hothat.game.store.MatchStore;
+
+import java.time.Clock;
+
+@RestController
+@Validated
+@RequiredArgsConstructor
+@RequestMapping("/api/v2/game/{roomId}/screen")
+@PreAuthorize("@gameAuthz.isMemberOrSpectator(#roomId)")
+public class MatchScreenController {
+    private final MatchStore matches;
+    private final Clock clock;
+    public record Status(int gameNumber, int pending, long epochMs, long serverNowMs) {}
+
+    @PostMapping("/{game}")
+    @Transactional
+    public Status present(@AuthenticationPrincipal HotHatUser user,
+                          @PathVariable @RoomId String roomId, @PathVariable int game) {
+        MatchSession session = matches.open(roomId);
+        MatchState s = session.state();
+        if (game != s.getGameNumber()) throw ApiException.of("GAME_CHANGED", 409);
+        if (s.screenPresented(user.uid(), clock.millis())) session.commit();
+        return status(s);
+    }
+
+    @GetMapping("/{game}")
+    @Transactional(readOnly = true)
+    public Status read(@PathVariable @RoomId String roomId, @PathVariable int game) {
+        MatchState s = matches.read(roomId);
+        if (game != s.getGameNumber()) throw ApiException.of("GAME_CHANGED", 409);
+        return status(s);
+    }
+
+    private Status status(MatchState s) {
+        return new Status(s.getGameNumber(), s.getPendingScreens() == null ? 0 : s.getPendingScreens().size(),
+                s.getSceneEpochMs(), clock.millis());
+    }
+}

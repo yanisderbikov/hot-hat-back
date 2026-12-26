@@ -107,6 +107,7 @@ public class StartMatchUseCase {
 
         if(request.intent()==MatchStartIntent.REMATCH)rematches.requireUnanimous(session,rosters);
         engine.start(state, order, rosters, names, words);
+        state.awaitPresentation();
         for (MatchPlayer player : playing) {
             // Боезапас и обойма выдаются заново: прошлая партия к этой отношения не имеет.
             LoadoutRules.arm(player);

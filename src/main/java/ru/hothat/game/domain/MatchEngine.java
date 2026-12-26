@@ -80,6 +80,7 @@ public final class MatchEngine {
     /** Начать ход: объясняющий тянет первое слово, часы идут от этой секунды. */
     public TurnStarted beginTurn(MatchState state, String uid) {
         requireNotPaused(state);
+        if (state.waitingForScreens(now())) throw ApiException.of("GAME_SCREENS_PENDING", 409);
         if (state.getPhase() == MatchPhase.ACTIVE) {
             if (uid.equals(state.getExplainerUid())) {
                 // Повтор при потере связи: ход уже идёт, второе слово тянуть нельзя.

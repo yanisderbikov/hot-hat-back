@@ -394,6 +394,8 @@ public class TestBotsServiceImpl implements TestBotsService {
             return step(room, "waiting", Math.max(500, due - now));
         }
         if ("turnIntro".equals(room.getPhase())) {
+            if (ru.hothat.game.domain.MatchState.waitingForScreens(room.getSabotageLocks(), now))
+                return step(room, "waiting", 750);
             return startTurn(room, user, now);
         }
         if ("active".equals(room.getPhase())) {

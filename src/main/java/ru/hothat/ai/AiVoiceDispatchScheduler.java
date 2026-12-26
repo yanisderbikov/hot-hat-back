@@ -124,6 +124,7 @@ public class AiVoiceDispatchScheduler {
     }
 
     private void launch(Room room) {
+        if (ru.hothat.game.domain.MatchState.waitingForScreens(room.getSabotageLocks(), System.currentTimeMillis())) return;
         List<String> bots=aiUidsForActiveTeam(room);
         if(bots.isEmpty())return;
         boolean duet=bots.size()==2;

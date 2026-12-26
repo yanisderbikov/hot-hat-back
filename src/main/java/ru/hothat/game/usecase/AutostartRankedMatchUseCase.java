@@ -114,6 +114,7 @@ public class AutostartRankedMatchUseCase {
         }
 
         engine.start(state, order, rosters, names, words);
+        state.awaitPresentation();
         allUids.forEach(uid -> LoadoutRules.arm(byUid.get(uid)));
         session.commit();
         order.forEach(teamId -> teamPort.freezeRoster(roomId, teamId, rosters.get(teamId)));
