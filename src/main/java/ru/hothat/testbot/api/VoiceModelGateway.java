@@ -110,6 +110,7 @@ public class VoiceModelGateway {
     // Host's start request is checked outside the transactional StartMatchUseCase.
     // Classic matches and explicitly disabled voice service are not gated.
     public void requireMatchReady(boolean usesVoices){
+        if(usesVoices&&enabled)prepareConferenceInBackground();
         if(usesVoices&&enabled&&!available().containsAll(PROFILES))
             throw ApiException.of("RVC_UNAVAILABLE",503);
     }

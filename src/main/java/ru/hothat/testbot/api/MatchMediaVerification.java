@@ -11,6 +11,7 @@ import ru.hothat.common.storage.ObjectStore;
 import java.util.*;
 import java.nio.*;
 import java.io.*;
+import javax.sound.sampled.AudioSystem;
 
 /** Temporary read-only incident probe. No uploaded media, URLs, storage keys,
  * usernames, transcripts or participant identifiers are returned to clients or logs. */
@@ -45,7 +46,13 @@ class MatchMediaVerification {
                 }
                 var profiles=new ArrayList<>(VoiceModelGateway.PROFILES);
                 profiles.add("bogdan");
-                for(String profile:profiles)runModel(profile);
+                for(int retry=0;retry<5&&!profiles.isEmpty();retry++){
+                    for(var profile:List.copyOf(profiles)){
+                        if(Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT FROM room WHERE phase='active')",Boolean.class)))return;
+                        if(runModel(profile))profiles.remove(profile);
+                    }
+                    if(!profiles.isEmpty())Thread.sleep(12500);
+                }
             }catch(Exception e){log.warn("GAME_MEDIA_CHECK test={}",e.getClass().getSimpleName());}
         });
     }
@@ -69,6 +76,7 @@ class MatchMediaVerification {
         log.info("GAME_MEDIA_CHECK input={}",pitch(input));
         if(r.get("other")!=null){
             var other=storage.get(r.get("other")+"-voice.wav");
+            log.info("GAME_MEDIA_CHECK coincidentAudio={} inputLevels={} otherLevels={}",overlap(input,other),levels(input),levels(other));
             log.info("GAME_MEDIA_CHECK other={} sameBytes={}",pitch(other),Arrays.equals(input,other));
         }
         String video=(String)r.get("video");
@@ -81,11 +89,41 @@ class MatchMediaVerification {
             try{var raw=ff.getInputStream().readNBytes(600000);log.info("GAME_MEDIA_CHECK output={}",pitch(raw));}finally{ff.destroyForcibly();}
         }finally{java.nio.file.Files.deleteIfExists(file);}
     }
+    private double[] series(byte[] wav)throws Exception{
+        try(var stream=AudioSystem.getAudioInputStream(new ByteArrayInputStream(wav))){
+            var b=ByteBuffer.wrap(stream.readAllBytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+            double[] result=new double[b.remaining()/4];
+            for(int i=0;i<result.length;i++)result[i]=(b.get()+b.get()+b.get()+b.get())*.25;
+            return result;
+        }
+    }
+    private String levels(byte[] wav)throws Exception{
+        double[] data=series(wav);
+        var a=new ArrayList<Integer>();var b=new ArrayList<Integer>();
+        for(int i=0;i+3000<=data.length;i+=3000){
+            var pitches=GameVoiceBand.values(wav,i*4,3000*4);
+            double power=0;for(int j=i;j<i+3000;j++)power+=data[j]*data[j];
+            if(pitches.size()>=3)(pitches.get(pitches.size()/2)<155?a:b).add((int)Math.sqrt(power/3000));
+        }
+        return "lo="+a+" hi="+b;
+    }
+    private int overlap(byte[] wav,byte[] other)throws Exception{
+        var a=series(wav);var b=series(other);int count=0;
+        // Count short, strongly correlated blocks even if VAD removed different gaps.
+        for(int start=0;start+600<=a.length;start+=600){
+            double aa=0;for(int i=0;i<600;i++)aa+=a[start+i]*a[start+i];
+            if(aa<600*220*220)continue;
+            for(int s=0;s+600<=b.length;s+=3){
+                double ab=0,bb=0;for(int i=0;i<600;i+=5){double x=b[s+i];ab+=a[start+i]*x;bb+=x*x;}
+                if(bb>0&&5*ab*ab>aa*bb*.56){count++;break;}
+            }
+        }return count;
+    }
     private String pitch(byte[] wav)throws Exception{
         var values=ru.hothat.testbot.usecase.GameVoiceBand.values(wav);int n=values.size();
         return n<3?"unknown":List.of(n,values.get(n/4),values.get(n/2),values.get(3*n/4)).toString();
     }
-    private void runModel(String profile){
+    private boolean runModel(String profile){
         boolean single=profile.equals("bogdan");
         String sid=UUID.randomUUID().toString().replace("-","");
         try {
@@ -100,8 +138,8 @@ class MatchMediaVerification {
             int peak=0;
             var view=ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
             while(view.hasRemaining())peak=Math.max(peak,Math.abs((int)view.get()));
-            log.info("GAME_MEDIA_CHECK model={} hash={} block={} elapsed={} changed={} peak={}",profile,warm.path("sha256").asText(),ms,elapsed,!Arrays.equals(data,out),peak);
-        }catch(Exception e){log.warn("GAME_MEDIA_CHECK model={} error={}",profile,e.getClass().getSimpleName());}
+            log.info("GAME_MEDIA_CHECK model={} hash={} block={} elapsed={} changed={} peak={}",profile,warm.path("sha256").asText(),ms,elapsed,!Arrays.equals(data,out),peak);return true;
+        }catch(Exception e){log.warn("GAME_MEDIA_CHECK model={} error={}",profile,e.getClass().getSimpleName());return false;}
         finally{try{if(single)singlePost("/stream/close",new byte[0],sid);else pool.post(profile,"/close",new byte[0],2048,9,sid,0,0);}catch(Exception ignored){}}
     }
 }

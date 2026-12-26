@@ -9,14 +9,18 @@ import javax.sound.sampled.AudioSystem;
 public final class GameVoiceBand {
     private GameVoiceBand(){}
     public static List<Integer> values(byte[] wav)throws Exception{
+        return values(wav,0,24*30*1000);
+    }
+    public static List<Integer> values(byte[] wav,int from,int length)throws Exception{
         var values=new ArrayList<Integer>();
         try(var in=AudioSystem.getAudioInputStream(new ByteArrayInputStream(wav))){
             var f=in.getFormat();
             if(f.getChannels()!=1||f.getSampleSizeInBits()!=16||f.isBigEndian()||f.getSampleRate()!=24000)return values;
+            in.skipNBytes(2L*from);
             byte[] buf=new byte[2400];
             double[] x=new double[400];
-            while(values.size()<600&&in.readNBytes(buf,0,buf.length)==buf.length){
-                double mean=0;
+            while(length>=1200&&in.readNBytes(buf,0,buf.length)==buf.length){
+                length-=1200; double mean=0;
                 for(int i=0;i<400;i++){
                     double sum=0;
                     for(int j=i*6;j<i*6+6;j+=2)sum+=(short)((buf[j]&255)|(buf[j+1]<<8));
