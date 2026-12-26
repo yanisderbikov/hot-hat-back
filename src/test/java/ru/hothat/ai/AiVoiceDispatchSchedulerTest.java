@@ -43,6 +43,28 @@ class AiVoiceDispatchSchedulerTest {
     }
 
     @Test
+    void onlyReferencePreparationMayStillWarmAfter205Seconds() {
+        enable();
+        var setup=Room.builder().id(ROOM_ID).phase("setup").gameNumber(0).build();
+        when(rooms.getById(ROOM_ID)).thenReturn(Optional.of(setup));
+        for(String uid:List.of(HUMAN,BOT))
+            when(rooms.getPlayer(ROOM_ID,uid)).thenReturn(Optional.of(RoomPlayer.builder().uid(uid).build()));
+        AiVoiceSession s=AiVoiceSession.builder().sessionId("ai_warm").roomId(ROOM_ID)
+                .gameNumber(0).mode("smalltalk").status("running").botUid(BOT).speakerUid(HUMAN)
+                .turnKey("smalltalk:prepare:123").startedAt(java.time.Instant.now().minusSeconds(211)).build();
+        when(usage.activeSessions()).thenReturn(List.of(s));
+        scheduler.reconcile();
+        verify(usage,never()).beginStopping(anyString());
+        s.setTurnKey("smalltalk:123");
+        scheduler.reconcile();
+        verify(usage,times(1)).beginStopping("ai_warm");
+        s.setTurnKey("smalltalk:prepare:123");
+        s.setStartedAt(java.time.Instant.now().minusSeconds(301));
+        scheduler.reconcile();
+        verify(usage,times(2)).beginStopping("ai_warm");
+    }
+
+    @Test
     void dispatchesVoiceWhenAiHumanPairIsTheCurrentTeam() {
         enable();
         when(rooms.getByPhase("turnIntro",100)).thenReturn(List.of(activeRoom()));

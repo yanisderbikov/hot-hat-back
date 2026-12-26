@@ -34,6 +34,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class LiveAvatarSocketHandler extends TextWebSocketHandler {
     private static final int MAX_WATCHED = 32;
     private static final int MAX_FRAME_CHARS = 90_000;
+    // The JSON envelope counts towards the container's message limit too.
+    private static final int MAX_MESSAGE_CHARS = MAX_FRAME_CHARS + 512;
     private static final int MIN_FRAME_INTERVAL_MS = 65;
     private static final long FRAME_TTL_MS = 5_000L;
     private static final String WEBP = "data:image/webp;base64,";
@@ -61,8 +63,12 @@ public class LiveAvatarSocketHandler extends TextWebSocketHandler {
             session.close(CloseStatus.POLICY_VIOLATION);
             return;
         }
+        // Tomcat otherwise closes a valid detailed WebP at 8192 chars (1009)
+        // before handleTextMessage can validate it. Scope to this channel.
+        session.setTextMessageSizeLimit(MAX_MESSAGE_CHARS);
         connected.put(session.getId(), new Client(session, user.uid()));
-        send(session, Map.of("type", "hello", "ttlMs", FRAME_TTL_MS));
+        send(session, Map.of("type", "hello", "ttlMs", FRAME_TTL_MS,
+                "maxFrameChars", MAX_FRAME_CHARS));
     }
 
     @Override
@@ -70,7 +76,7 @@ public class LiveAvatarSocketHandler extends TextWebSocketHandler {
         Client sender = connected.get(session.getId());
         if (sender == null) return;
         String payload = message.getPayload();
-        if (payload.length() > MAX_FRAME_CHARS + 512) return;
+        if (payload.length() > MAX_MESSAGE_CHARS) return;
         JsonNode json;
         try { json = mapper.readTree(payload); }
         catch (Exception ignored) { return; }
@@ -161,6 +167,10 @@ public class LiveAvatarSocketHandler extends TextWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         Client client = connected.remove(session.getId());
         if (client == null) return;
+        if (status.getCode() == CloseStatus.TOO_BIG_TO_PROCESS.getCode()) {
+            log.warn("Avatar frame exceeded WebSocket limit code={} limit={}",
+                    status.getCode(), MAX_MESSAGE_CHARS);
+        }
         Frame frame = latest.get(client.uid);
         if (frame != null && frame.sessionId().equals(session.getId())) {
             latest.remove(client.uid, frame);

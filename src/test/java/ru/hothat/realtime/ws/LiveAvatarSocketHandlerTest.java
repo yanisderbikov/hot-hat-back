@@ -52,6 +52,25 @@ class LiveAvatarSocketHandlerTest {
     }
 
     @Test
+    void detailedPortraitFitsOnlyTheAuthenticatedAvatarSocket() throws Exception {
+        var sender=connect("src","sender-uid",false);
+        var viewer=connect("viewer","viewer-uid",false);
+        verify(sender).setTextMessageSizeLimit(90_512);
+        verify(viewer).setTextMessageSizeLimit(90_512);
+        var guest=connect("blocked","guest-uid",true);
+        verify(guest,never()).setTextMessageSizeLimit(anyInt());
+        handler.handleTextMessage(viewer,new TextMessage(
+                "{\"type\":\"watch\",\"uids\":[\"sender-uid\"]}"));
+        var image="data:image/webp;base64,"+"A".repeat(89_976);
+        handler.handleTextMessage(sender,new TextMessage(
+                "{\"type\":\"frame\",\"data\":\""+image+"AAAA\"}"));
+        verify(viewer,times(1)).sendMessage(any(TextMessage.class));
+        handler.handleTextMessage(sender,new TextMessage(
+                "{\"type\":\"frame\",\"data\":\""+image+"\"}"));
+        verify(viewer,times(2)).sendMessage(any(TextMessage.class));
+    }
+
+    @Test
     void unmatchedViewerReceivesNoFrames() throws Exception {
         var sender=connect("src","sender-uid",false);
         var viewer=connect("viewer","other-uid",false);

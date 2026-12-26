@@ -143,15 +143,15 @@ class Engine:
             self.streams.pop(key,None)
         return timings[1:]
 
-    def warmup(self):
+    def warmup(self,*,adaptive_blocks=True):
         from cpu_features import restore_hubert
         try:
-            self._warmup()
+            self._warmup(adaptive_blocks)
         except Exception:
             if not restore_hubert(self.rvc.model):raise
             log.exception("RVC_HUBERT_BF16_CONVERSION_FALLBACK")
             self.latency_ms.clear()
-            self._warmup()
+            self._warmup(adaptive_blocks)
 
     def probe_synth_precision(self):
         from cpu_features import bf16_supported,audio_similarity,synth_qualifies
@@ -178,8 +178,9 @@ class Engine:
             if not keep:self.rvc.net_g.infer=original
         self.fp32_infer=original if keep else None
 
-    def _warmup(self):
+    def _warmup(self,adaptive_blocks):
         global _tuned_threads
+        fixed_timing=None
         # The first engine owns this startup tuning. No live model has been
         # published yet; never change global torch threading mid-conversation.
         with _cpu_lock:
@@ -193,6 +194,7 @@ class Engine:
                     # The existing quota is already fast enough on actual
                     # full frames. Avoid a costly global retune on every wake.
                     _tuned_threads=ceiling
+                    fixed_timing=full
                     log.warning("RVC_CPU_TUNED threads=%d quota=%d fast_path_full_ms=%.1f",_tuned_threads,cpu_quota(),full)
                 else:
                     for threads in sorted({1,min(2,ceiling),ceiling},reverse=True):
@@ -207,6 +209,11 @@ class Engine:
         if not hasattr(self,"fp32_infer"):self.probe_synth_precision()
         self.live_block_ms=BLOCK_MS
         self.legacy_short=False
+        # GPT-Live uses only 800 ms frames. A verified full-size conversion
+        # at the selected thread count is sufficient for this dedicated worker.
+        if not adaptive_blocks and fixed_timing is not None:
+            self.latency_ms[BLOCK_MS]=[fixed_timing]
+            return
         # Probe the baseline, then bisect around the sustainable boundary.
         # The inference includes fixed context overhead, so smaller frames
         # should not be selected solely because a cold larger frame was slow.
@@ -230,7 +237,8 @@ class Engine:
             self.rvc.net_g.infer=original;self.fp32_infer=None
             self.latency_ms.clear()
             log.exception("RVC_SYNTH_BF16_CONVERSION_FALLBACK")
-            return self._warmup()
+            return self._warmup(adaptive_blocks)
+        if not adaptive_blocks:return
         if shape(400):
             if shape(200):
                 if shape(160) and shape(100):shape(80)

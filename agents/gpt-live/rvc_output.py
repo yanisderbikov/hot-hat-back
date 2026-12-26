@@ -44,6 +44,21 @@ class RVCClient:
         finally:
             conn.close()
 
+    def poll_warmup(self):
+        # Older services may still block on /warmup. A timeout here only
+        # ends this poll, never the single model loader on the service.
+        if self._warm:
+            return "ready"
+        result=json.loads(self._post("/warmup",b"",{"X-RVC-Wait":"0"},6,2048))
+        if result.get("device")!="cpu" or result.get("profile","parody")!="parody":
+            raise ValueError("Unexpected RVC profile")
+        if result.get("ready") is True and result.get("block_ms")==BLOCK_MS:
+            self._warm=True
+            return "ready"
+        if result.get("loading") is True:
+            return result.get("stage","starting")
+        raise ValueError("Unexpected RVC response")
+
     def warmup(self):
         result=json.loads(self._post("/warmup",b"",{},38,2048))
         if result.get("ready") is not True or result.get("device")!="cpu":
@@ -93,6 +108,40 @@ class RVCClient:
                     await asyncio.wait_for(asyncio.to_thread(self.warmup),timeout=40)
                 else:
                     await asyncio.sleep(.15*(attempt+1))
+
+# The CPU worker may be asleep, then load and verify a 77 MB archive. This
+# budget applies BEFORE the paid voice session opens, never to turn time.
+PREPARE_WARMUP_SECONDS=210
+WARMUP_PROGRESS={"starting":10,"files":15,"model":22,"inference":32,"retry":10}
+
+async def wait_for_rvc(client,seconds,progress=None,*,clock=None,sleep=asyncio.sleep):
+    """Retry transient wake/transport errors within a single monotonic budget."""
+    now=clock or asyncio.get_running_loop().time
+    start=now()
+    last_update=start
+    reported=10
+    attempt=0
+    while (remaining:=seconds-(now()-start))>0:
+        attempt+=1
+        try:
+            stage=await asyncio.wait_for(asyncio.to_thread(client.poll_warmup),
+                                         timeout=min(remaining,7))
+        except (OSError,http.client.HTTPException,TimeoutError):
+            stage="starting"
+        except RuntimeError as exc:
+            if str(exc) not in ("RVC HTTP 408","RVC HTTP 429","RVC HTTP 500",
+                                "RVC HTTP 502","RVC HTTP 503","RVC HTTP 504"):
+                raise
+            stage="retry"
+        if stage=="ready":
+            return True
+        percent=max(reported,WARMUP_PROGRESS.get(stage,10))
+        if progress and (percent>reported or now()-last_update>=7):
+            await progress(percent)
+            reported=percent
+            last_update=now()
+        await sleep(max(0,min(.5*attempt,2.5,seconds-(now()-start))))
+    return False
 
 def frame_chunks(data,rate,make_frame):
     size=rate//50*2

@@ -299,8 +299,15 @@ public class AiVoiceDispatchScheduler {
                         && aiUidsForActiveTeam(room).contains(session.getBotUid())
                         && Objects.equals(session.getTeamId(),room.getCurrentTeamId())
                         && Objects.equals(session.getGameNumber(),room.getGameNumber());
+            // Only the owner-only preparation job waits for a cold RVC
+            // container before opening the paid reference analysis. A regular
+            // match or conversation keeps the existing hard deadline.
+            boolean preparation=smalltalk && session.getTurnKey()!=null
+                    && session.getTurnKey().startsWith("smalltalk:prepare:");
+            if (preparation && keep && !"setup".equals(room.getPhase())) keep=false;
+            long deadline=preparation?300:205;
             boolean expired=session.getStartedAt()!=null
-                    && session.getStartedAt().isBefore(Instant.now().minusSeconds(205));
+                    && session.getStartedAt().isBefore(Instant.now().minusSeconds(deadline));
             if(keep && !expired && !"stopping".equals(session.getStatus()))continue;
             if(!"stopping".equals(session.getStatus())){
                 try {livekit.deleteAiDispatch(session.getRoomId(),session.getLivekitDispatchId());}
@@ -313,7 +320,7 @@ public class AiVoiceDispatchScheduler {
                 ((session.getLastUsageAt()!=null &&
                    session.getLastUsageAt().isBefore(Instant.now().minusSeconds(45)))
                  || (session.getStartedAt()!=null &&
-                     session.getStartedAt().isBefore(Instant.now().minusSeconds(240))))) {
+                     session.getStartedAt().isBefore(Instant.now().minusSeconds(deadline+35))))) {
                 usage.report(session.getSessionId(),
                     session.getVoiceSeconds().doubleValue(),
                     session.getBackendInputTokens(),

@@ -157,3 +157,54 @@ class OutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("fallback_factory",output)
         self.assertNotIn("ParodyPCM",output)
         self.assertNotIn("testOwnerCrocodileMute",agent)
+
+
+class WarmupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cold_start_survives_connection_refusal_timeouts_and_long_model_load(self):
+        from rvc_output import PREPARE_WARMUP_SECONDS, wait_for_rvc
+        client=RVCClient("http://hot-hat-rvc-cpu.railway.internal:8080","test")
+        clock=[0.]
+        progress=[]
+        def post(path,body,headers,timeout,limit):
+            self.assertEqual((path,headers["X-RVC-Wait"]),("/warmup","0"))
+            if clock[0]<8:raise ConnectionRefusedError()
+            if clock[0]<18:raise TimeoutError()
+            if clock[0]<32:raise RuntimeError("RVC HTTP 503")
+            if clock[0]<80:return b'{"device":"cpu","loading":true,"stage":"files"}'
+            if clock[0]<130:return b'{"device":"cpu","loading":true,"stage":"model"}'
+            if clock[0]<169:return b'{"device":"cpu","loading":true,"stage":"inference"}'
+            return b'{"device":"cpu","ready":true,"block_ms":800}'
+        client._post=post
+        async def update(percent):
+            progress.append(percent)
+        async def sleep(delay):
+            clock[0]+=delay
+        self.assertTrue(await wait_for_rvc(client,PREPARE_WARMUP_SECONDS,update,
+            clock=lambda:clock[0],sleep=sleep))
+        self.assertTrue(client._warm)
+        self.assertEqual(sorted(set(progress)),[10,15,22,32])
+        self.assertEqual(progress,sorted(progress))
+
+    async def test_stopped_preparation_is_not_retried(self):
+        from rvc_output import wait_for_rvc
+        client=RVCClient("http://hot-hat-rvc-cpu.railway.internal:8080","test")
+        client._post=lambda *a:b'{"device":"cpu","loading":true,"stage":"model"}'
+        async def stop(percent):raise RuntimeError("stopped")
+        with self.assertRaisesRegex(RuntimeError,"stopped"):
+            await wait_for_rvc(client,210,stop)
+        self.assertFalse(client._warm)
+
+    async def test_wrong_profile_cannot_be_declared_ready_and_missing_worker_times_out(self):
+        from rvc_output import wait_for_rvc
+        client=RVCClient("http://hot-hat-rvc-cpu.railway.internal:8080","test")
+        client._post=lambda *a:b'{"device":"cpu","ready":true,"block_ms":800,"profile":"bogdan"}'
+        with self.assertRaises(ValueError):
+            await wait_for_rvc(client,5)
+        self.assertFalse(client._warm)
+        now=[0.]
+        async def sleep(delay):now[0]+=delay
+        def offline(*a):raise OSError("asleep")
+        client._post=offline
+        self.assertFalse(await wait_for_rvc(client,5,clock=lambda:now[0],sleep=sleep))
+        self.assertEqual(now[0],5)
+        self.assertFalse(client._warm)

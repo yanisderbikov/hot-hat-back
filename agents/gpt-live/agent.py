@@ -32,7 +32,7 @@ from config import (
 from game_client import GameClient
 from duet_liveness import DuetLiveness
 from card_prompts import CardPromptCoordinator
-from rvc_output import RVCClient, convert_audio
+from rvc_output import RVCClient, convert_audio, wait_for_rvc, PREPARE_WARMUP_SECONDS
 from zhirik_style import ZHRIK_STYLE, ZHRIK_BACKEND_STYLE
 from voice_reference import (ReferenceAssembler, feed_reference, TOPIC as REFERENCE_TOPIC,
                              STATUS_TOPIC, RATE as REFERENCE_RATE, load_configured_reference)
@@ -663,31 +663,67 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                              recent_words=initial.get("recentWords") or [],
                              parody_voice=initial.get("characterId")=="zhirik",
                               prepared_style=str(initial.get("preparedStyle") or ""))
-        if prepare_only:
-            await game.preparation(10,"warming")
         rvc_warmup_task = None
-        if agent.rvc_client is not None:
-            async def warm_rvc():
-                # Railway may be waking, or another request may own model
-                # initialization. Never permanently disable RVC after one 503.
-                for attempt in range(4):
+        async def warm_rvc():
+            try:
+                agent.rvc_ready=await wait_for_rvc(agent.rvc_client,90)
+                if not agent.rvc_ready:
+                    logger.warning("RVC startup deadline reached")
+            except Exception as exc:
+                logger.warning("RVC warmup failed: %s",type(exc).__name__)
+
+        if prepare_only:
+            # This is a separate, unpaid loading phase. Do not bind the
+            # microphone or start the model if the owner has left or stopped it.
+            async def progress(percent):
+                response=await game.preparation(percent,"warming")
+                if not response.get("accepted"):
+                    raise RuntimeError("PREPARATION_STATE_REJECTED")
+            percent=10
+            failure="RVC_UNAVAILABLE"
+            try:
+                await progress(percent)
+                if agent.rvc_client is None:
+                    failure="RVC_CONFIGURATION"
+                    raise RuntimeError(failure)
+                async def update(value):
+                    nonlocal percent
+                    percent=value
                     try:
-                        await asyncio.wait_for(asyncio.to_thread(agent.rvc_client.warmup),timeout=42)
-                        agent.rvc_ready=True
-                        logger.info("SCRUM-71 RVC ready after attempt=%s",attempt+1)
-                        return
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        logger.warning("SCRUM-71 RVC warmup attempt=%s failed: %s",attempt+1,str(exc))
-                        await asyncio.sleep(1)
-            # The game timer belongs to the server: never delay connection
-            # or microphone processing while waiting on a sleeping CPU worker.
+                        await progress(percent)
+                    except (OSError,asyncio.TimeoutError):
+                        # A lost progress update must not relaunch the worker.
+                        logger.warning("Preparation progress delayed")
+                agent.rvc_ready=await wait_for_rvc(
+                    agent.rvc_client,PREPARE_WARMUP_SECONDS,update)
+                if not agent.rvc_ready:
+                    failure="RVC_WARMUP_TIMEOUT"
+                    raise RuntimeError(failure)
+                fresh=await game.context()
+                if (fresh.get("botUid")!=bot_uid or fresh.get("mode")!="smalltalk"
+                        or fresh.get("prepareOnly") is not True or fresh.get("phase")!="setup"
+                        or fresh.get("characterId")!="zhirik" or fresh.get("humanUid")!=human_uid):
+                    failure="PREPARATION_CANCELLED"
+                    raise RuntimeError(failure)
+                if not (await game.preparation(40,"connecting")).get("accepted"):
+                    raise RuntimeError("PREPARATION_STATE_REJECTED")
+                logger.info("Zhirik RVC ready before reference analysis")
+            except Exception as exc:
+                logger.warning("Zhirik preparation stopped: %s (%s)",failure,type(exc).__name__)
+                try:
+                    await game.preparation(percent,"failed",failure)
+                except Exception:
+                    logger.warning("Preparation session no longer writable")
+                await game.report(0,finished=True,error_code=failure)
+                return
+        elif agent.rvc_client is not None:
+            # Do not hold up a live turn. Its first utterance can wait on
+            # this same task without starting a competing model load.
             rvc_warmup_task=asyncio.create_task(warm_rvc())
             agent.rvc_warmup_task=rvc_warmup_task
             if mode=="smalltalk":
                 try:
-                    await asyncio.wait_for(asyncio.shield(rvc_warmup_task),timeout=45 if prepare_only else 22)
+                    await asyncio.wait_for(asyncio.shield(rvc_warmup_task),timeout=22)
                 except asyncio.TimeoutError:
                     pass
                 try:
@@ -698,13 +734,6 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 except Exception:
                     rvc_warmup_task.cancel()
                     return
-        if prepare_only:
-            if not agent.rvc_ready:
-                await game.preparation(10,"failed")
-                if rvc_warmup_task: rvc_warmup_task.cancel()
-                await game.report(0,finished=True,error_code="RVC_PREP_WARMUP_FAILED")
-                return
-            await game.preparation(40,"connecting")
         # Timed gameplay needs natural barge-in for every character.
         # Keep a slightly longer endpoint for human speech than bot speech;
         # finalized recognition and server-side exact matching still decide scores.

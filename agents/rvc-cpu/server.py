@@ -19,6 +19,11 @@ log=logging.getLogger("rvc")
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
 lock=asyncio.Lock()
 engine=None
+# One cold start per process, independent of HTTP disconnects. Only the
+# dedicated parody service accepts asynchronous status polls.
+loading_task=None
+loading_stage="starting"
+retry_after=0.0
 jwks_client=None
 AUD="hot-hat-rvc-bootstrap"
 ISS="https://token.actions.githubusercontent.com"
@@ -51,14 +56,36 @@ def bootstrap_auth(request):
         raise HTTPException(401,"Unauthorized")
 
 def get_engine():
-    global engine
+    global engine,loading_stage
     if engine is None:
+        loading_stage="files"
         loader=bogdan_store.prepare if PROFILE=="bogdan" else prepare
         model,index=loader(Path(os.getenv("RVC_CACHE_DIR","/tmp/private-rvc")))
+        loading_stage="model"
         candidate=Engine(model,index)
-        candidate.warmup()
+        loading_stage="inference"
+        candidate.warmup(adaptive_blocks=PROFILE=="bogdan")
         engine=candidate
+        loading_stage="ready"
     return engine
+
+async def load_parody():
+    global loading_stage,retry_after
+    started=time.monotonic()
+    try:
+        async with lock:
+            await asyncio.to_thread(get_engine)
+        log.info("Parody RVC ready after %.1fs",time.monotonic()-started)
+    except Exception as exc:
+        loading_stage="retry"
+        retry_after=time.monotonic()+5
+        log.warning("Parody RVC initialization: %s",type(exc).__name__)
+
+def start_parody():
+    global loading_task
+    if (PROFILE=="parody" and engine is None and time.monotonic()>=retry_after
+            and (loading_task is None or loading_task.done())):
+        loading_task=asyncio.create_task(load_parody())
 
 @app.get("/health")
 async def health():
@@ -159,7 +186,11 @@ def warmup_result(ready):
 @app.on_event("startup")
 async def check_bogdan_archive():
     # Inspect only the dedicated private object. Never log storage credentials.
-    if PROFILE!="bogdan":
+    if PROFILE=="parody":
+        # Start on wake, not after several failed agent handshakes. Keep the
+        # bootstrap-only container usable before the archive has been uploaded.
+        if os.getenv("HOT_HAT_RVC_TOKEN") and os.getenv("HOT_HAT_S3_BUCKET"):
+            start_parody()
         return
     async def verify():
         try:
@@ -178,6 +209,9 @@ async def check_bogdan_archive():
 @app.post("/warmup")
 async def warmup(request:Request):
     authenticate(request)
+    if PROFILE=="parody" and request.headers.get("x-rvc-wait")=="0" and engine is None:
+        start_parody()
+        return {**warmup_result(False),"loading":True,"stage":loading_stage}
     if engine is not None:
         return {**warmup_result(True),"block_ms":engine.negotiated_block_ms(request.headers.get("x-rvc-short-blocks")) if PROFILE=="bogdan" else BLOCK_MS,"adaptive_blocks":PROFILE=="bogdan"}
     async with lock:
