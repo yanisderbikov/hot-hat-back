@@ -18,6 +18,35 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GameNeuroTimingTest {
+    @Test void duplicateFailureReturnsOneChargeToTheRequester() throws Exception {
+        var db=mock(JdbcTemplate.class);
+        var matches=mock(MatchStore.class);
+        var session=mock(MatchSession.class);
+        var state=new MatchState("hat-0123456789abcdef",true,false,false,Set.of(),60);
+        state.setPhase(MatchPhase.ACTIVE);
+        state.setGameNumber(1);
+        var player=new MatchPlayer("uid","Игрок",Matches.BLUE,false);
+        when(matches.open("hat-0123456789abcdef")).thenReturn(session);
+        when(session.state()).thenReturn(state);
+        when(session.findPlayer("uid")).thenReturn(java.util.Optional.of(player));
+        var tx=mock(org.springframework.transaction.PlatformTransactionManager.class);
+        when(tx.getTransaction(any())).thenAnswer(c -> new org.springframework.transaction.support.SimpleTransactionStatus());
+        var service=new GameNeuroService(db,matches,null,null,null,null,java.time.Clock.systemUTC());
+        ReflectionTestUtils.setField(service,"transactions",tx);
+        var ctor=Class.forName(GameNeuroService.class.getName()+"$Order").getDeclaredConstructors()[0];
+        ctor.setAccessible(true);
+        Object order=ctor.newInstance("id","hat-0123456789abcdef",1,"uid","target","Игрок","boiling",null,null,null,
+                "processing",100L,101L,false,null,null,null,null,null,null,null,null,null,null,null,null,0,false);
+        when(db.update(startsWith("UPDATE neuro_game_order SET state="),eq("failed"),
+                any(java.sql.Timestamp.class),anyString(),eq("id"))).thenReturn(1,0);
+        for(int n=0;n<2;n++){
+            ReflectionTestUtils.invokeMethod(service,"finish",order,"failed",Map.of("error","NEURO_PROVIDER_TEST"));
+        }
+        assertEquals(1,player.ammo("replacement"));
+        verify(db,times(1)).update("UPDATE neuro_game_order SET charge_returned=true WHERE id=?","id");
+        verify(session,times(1)).commit();
+    }
+
     @Test void eightRequestsFitOneCaptureAndEightProviderSlots(){
         List<String> ids=java.util.stream.IntStream.range(0,8).mapToObj(i->java.util.UUID.randomUUID().toString()).toList();
         assertEquals(ids,GameNeuroService.captureIds(ids.get(0),ids));

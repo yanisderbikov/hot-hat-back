@@ -6182,6 +6182,9 @@ public class NeuroReplacementPilotService {
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build();
         try {
             return requestId(send(request));
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            throw stopped;
         } catch (Exception error) {
             throw new IOException("GenAPI " + model + " submission: " + error.getMessage(), error);
         }
@@ -6204,6 +6207,9 @@ public class NeuroReplacementPilotService {
                 .POST(HttpRequest.BodyPublishers.ofByteArray(bytes.toByteArray())).build();
         try {
             return requestId(send(request));
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            throw stopped;
         } catch (Exception error) {
             throw new IOException("GenAPI " + model + " submission: " + error.getMessage(), error);
         }

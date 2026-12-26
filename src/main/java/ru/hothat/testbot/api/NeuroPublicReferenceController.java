@@ -21,13 +21,21 @@ import ru.hothat.testbot.usecase.NeuroReplacementPilotService;
 public class NeuroPublicReferenceController {
     private final NeuroReplacementPilotService pilot;
 
+    @Schema(description="Уведомление о номере заказа видео")
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown=true)
+    public record WanNotice(@com.fasterxml.jackson.annotation.JsonProperty("request_id")
+                            @Schema(description="Идентификатор заказа Wan у поставщика") String requestId) {}
+
+    @Schema(description="Подтверждение приёма номера заказа")
+    public record WanReceipt(@Schema(description="Номер принят для проверки у поставщика") boolean accepted) {}
+
     @org.springframework.web.bind.annotation.PostMapping(value="/api/v2/public/neuro-references/{token}/wan-id",
             consumes=MediaType.APPLICATION_JSON_VALUE)
-    @ApiResponse(responseCode="200",description="Номер заказа получен",content=@Content)
-    public ResponseEntity<Void> wanId(@Parameter(description="Разовый ключ доставки номера заказа") @PathVariable String token,
-            @org.springframework.web.bind.annotation.RequestBody com.fasterxml.jackson.databind.JsonNode data) {
-        if (!pilot.receiveWanId(token, data.path("request_id").asText(""))) return ResponseEntity.notFound().build();
-        return ResponseEntity.ok().build();
+    public ResponseEntity<WanReceipt> wanId(
+            @Parameter(description="Разовый ключ доставки номера заказа") @PathVariable String token,
+            @org.springframework.web.bind.annotation.RequestBody WanNotice data) {
+        if (!pilot.receiveWanId(token, data.requestId())) return ResponseEntity.notFound().build();
+        return ResponseEntity.ok(new WanReceipt(true));
     }
 
     @GetMapping(value="/api/v2/public/neuro-references/{token}/input.mp4",produces="video/mp4")
