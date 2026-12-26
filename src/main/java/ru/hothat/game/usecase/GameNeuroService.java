@@ -633,6 +633,14 @@ public class GameNeuroService {
             if(db.update("UPDATE neuro_game_order SET state='starting',generation_started_at=now(),updated_at=now() WHERE id=? AND state='queued'",o.id())!=1)continue;
             try{
                 if(NeuroReplacementPilotService.preparedSample(o.reference())){
+                    // The billing owner is not the source of either media track.
+                    // Bind the immutable bundle back to the target before a paid request.
+                    Sample chosen=sample(o.room(),o.game(),o.target());
+                    if(chosen==null || !Objects.equals(chosen.key(),o.reference()) || !Objects.equals(chosen.mime(),o.mime())
+                            || o.requester().equals(o.target())){
+                        finish(o,"failed",Map.of("error","NEURO_GAME_REFERENCE_TARGET_MISMATCH"));
+                        continue;
+                    }
                     pilot.startPreparedGamePhoto(o.requester(),o.id(),o.preset(),o.scenario(),o.reference(),o.mime());
                 }else{
                     if(lastReference==null || !Objects.equals(lastKey,o.reference())){
