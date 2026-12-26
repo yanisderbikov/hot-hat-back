@@ -55,6 +55,22 @@ public final class CampTimeline {
                 r.id().hashCode()&Integer.MAX_VALUE,at,expires,tick,r.rect(),List.copyOf(r.webcams()));
         ledger.put(c.id(),c);return c;
     }
+    public record Spray(int game,String id,double x,double y,boolean stop) {}
+    public record Jet(String roomId,int game,String id,String targetUid,double x,double y,boolean stop,long tick) {}
+    private final Map<String,Long> sprays=new LinkedHashMap<>(64,.75f,true);
+    public synchronized Jet spray(MatchState m,HotHatUser u,Spray r,long now){
+        if(!m.isSabotageMode()||m.isPaused()||!m.isNeuroHuman(u.uid())||r.game()!=m.getGameNumber()
+                ||!(r.x()>=0&&r.x()<=1&&r.y()>=0&&r.y()<=1))throw ApiException.of("WEAPON_INVALID",400);
+        var c=current(m,now).stream().filter(v->v.id().equals(r.id())&&v.targetUid().equals(u.uid())
+                &&now>=v.at()&&Set.of("wash","dance","write").contains(v.type()))
+                .findFirst().orElseThrow(()->ApiException.of("WEAPON_NOT_ELIGIBLE",409));
+        long last=sprays.getOrDefault(c.id(),0L);
+        if(!r.stop()&&now-last<70)throw ApiException.of("WEAPON_NOT_ELIGIBLE",409);
+        sprays.put(c.id(),now);
+        if(sprays.size()>256)sprays.remove(sprays.keySet().iterator().next());
+        long tick=(now+280-m.getSceneEpochMs())*60/1000+1;
+        return new Jet(m.getRoomId(),r.game(),c.id(),u.uid(),r.x(),r.y(),r.stop(),tick);
+    }
     public synchronized List<Cue> current(MatchState state,long now){
         var ledger=games.get(state.getRoomId()+":"+state.getGameNumber());
         if(ledger==null)return List.of();

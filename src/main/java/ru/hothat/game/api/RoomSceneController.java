@@ -38,6 +38,14 @@ public class RoomSceneController {
         publisher.publishEvent(new ru.hothat.realtime.spi.RealtimeEvents.CampCue(roomId,mapper.writeValueAsString(cue)));
         return cue;
     }
+    @PostMapping("/water")
+    @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
+    public CampTimeline.Jet water(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,
+                                    @RequestBody CampTimeline.Spray request) throws com.fasterxml.jackson.core.JsonProcessingException {
+        var jet=timeline.spray(matches.read(roomId),user,request,clock.millis());
+        publisher.publishEvent(new ru.hothat.realtime.spi.RealtimeEvents.CampCue(roomId,mapper.writeValueAsString(jet)));
+        return jet;
+    }
     private final Clock clock;
     private final AtomicLong sequence = new AtomicLong(System.currentTimeMillis());
     private final Map<String,Feed> feeds = new LinkedHashMap<>(16,.75f,true);

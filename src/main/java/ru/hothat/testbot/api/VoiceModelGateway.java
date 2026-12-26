@@ -25,6 +25,9 @@ public class VoiceModelGateway {
     private final HttpClient client=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(12)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final Semaphore admission=new Semaphore(12);
     private final ObjectMapper json;
+    private BogdanVoiceController bogdan;
+    @org.springframework.beans.factory.annotation.Autowired
+    void registerBogdan(BogdanVoiceController provider){bogdan=provider;}
     @Value("${HOT_HAT_VOICES_ENABLED:false}") private boolean enabled;
     @Value("${HOT_HAT_VOICES_TOKEN:}") private String token;
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(VoiceModelGateway.class);
@@ -72,7 +75,7 @@ public class VoiceModelGateway {
     public VoiceModelGateway(ObjectMapper json){this.json=json;}
     public static String profileForWeapon(String type){
         if(type==null||!type.startsWith("voice_"))return null;
-        String p=type.substring(6);return PROFILES.contains(p)?p:null;
+        String p=type.substring(6);return "bogdan".equals(p)||PROFILES.contains(p)?p:null;
     }
     public static void requireProfile(String p){if(!PROFILES.contains(p))throw ApiException.of("WEAPON_INVALID",400);}
     public Set<String> available(){
@@ -120,6 +123,11 @@ public class VoiceModelGateway {
             throw ApiException.of("RVC_UNAVAILABLE",503);
     }
     public void requireAvailable(String p){
+        if("bogdan".equals(p)){
+            if(bogdan!=null&&bogdan.isPrepared())return;
+            if(bogdan!=null)bogdan.prepareInBackground();
+            throw ApiException.of("RVC_MODEL_NOT_READY",409);
+        }
         if(residentProfiles().contains(p))return;
         prepareConferenceInBackground();
         throw ApiException.of("RVC_MODEL_NOT_READY",409);

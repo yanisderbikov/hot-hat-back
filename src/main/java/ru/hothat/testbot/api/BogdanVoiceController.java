@@ -87,6 +87,14 @@ public class BogdanVoiceController {
         return boundStream(user.uid(),roomId,eventId);
     }
 
+    // The browser rotates streamId when the selected microphone changes.
+    // A late close for a previous track cannot erase the new sequence.
+    static String microphoneStream(String bound,String streamId){
+        if(streamId==null)return bound;
+        if(!streamId.matches("[a-f0-9]{32}"))throw ApiException.of("RVC_INVALID_BLOCK",400);
+        return boundStream(bound,"game-mic",streamId);
+    }
+
     static String boundStream(String uid,String roomId,String eventId) {
         try {
             byte[] digest=MessageDigest.getInstance("SHA-256").digest(
@@ -103,7 +111,7 @@ public class BogdanVoiceController {
         if(user==null||user.guest()||!roomId.matches("hat-[a-f0-9]{16}")||!rooms.isMember(roomId,user.uid()))
             throw ApiException.of("RVC_GAME_EFFECT_REQUIRED",403);
         prepareInBackground();
-        return ResponseEntity.accepted().build();
+        return isPrepared()?ResponseEntity.noContent().build():ResponseEntity.accepted().build();
     }
 
     // Caller has already checked room/conference membership. Shared with calls.
@@ -111,17 +119,21 @@ public class BogdanVoiceController {
 
     void prepareInBackground() {
         requireConfigured();
-        if(preparedUntil.get()>System.currentTimeMillis()||!preparing.compareAndSet(false,true))
+        if(preparedUntil.get()>System.currentTimeMillis()+12000||!preparing.compareAndSet(false,true))
             return;
         Thread worker=new Thread(()->{
             long deadline=System.nanoTime()+Duration.ofSeconds(100).toNanos();
             try {
                 while(System.nanoTime()<deadline){
                     try{
-                        proxy("/warmup",new byte[0],2048,false,null,0,0);
+                        var response=proxy("/warmup",new byte[0],2048,false,null,0,0);
+                        var status=new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.getBody());
+                        if(!status.path("ready").asBoolean()||!"bogdan".equals(status.path("profile").asText())
+                           ||!"7881c7488554a31784759b30316a352c049dccf8e4f5fe57a4b93c2c0016086d".equals(status.path("sha256").asText()))
+                            throw new IOException("No verified Bogdan model");
                         preparedUntil.set(System.currentTimeMillis()+30000);
                         return;
-                    }catch(ApiException e){
+                    }catch(ApiException|IOException e){
                         try{Thread.sleep(3000);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();return;}
                     }
                 }
@@ -142,7 +154,7 @@ public class BogdanVoiceController {
     public ResponseEntity<byte[]> gameConvert(@AuthenticationPrincipal HotHatUser user,
             @PathVariable String roomId,@PathVariable String eventId,
             @RequestParam int sampleRate,@RequestParam int sequence,HttpServletRequest request) throws IOException {
-        String stream=gameStream(user,roomId,eventId);
+        String stream=microphoneStream(gameStream(user,roomId,eventId),request.getParameter("streamId"));
         if(!RATES.contains(sampleRate)||sequence<0||sequence>=VoicePcmFormat.maxAdaptiveGameSequence(sampleRate,request.getContentLengthLong()))
             throw ApiException.of("RVC_INVALID_BLOCK",400);
         int size=VoicePcmFormat.bytes(sampleRate,request.getContentLengthLong());
@@ -154,12 +166,12 @@ public class BogdanVoiceController {
 
     @PostMapping("/game/bogdan/{roomId}/{eventId}/close")
     public ResponseEntity<byte[]> gameClose(@AuthenticationPrincipal HotHatUser user,
-            @PathVariable String roomId,@PathVariable String eventId) {
+            @PathVariable String roomId,@PathVariable String eventId,HttpServletRequest request) {
         // Closing is restricted to the caller's derived stream, even after the event expires.
         if(user==null||user.guest()||!roomId.matches("hat-[a-f0-9]{16}")||
                 !eventId.matches("(?:sab_|test-sab-)[a-f0-9]{8,40}"))
             throw ApiException.of("RVC_GAME_EFFECT_REQUIRED",403);
-        return proxy("/stream/close",new byte[0],2048,false,boundStream(user.uid(),roomId,eventId),0,0);
+        return proxy("/stream/close",new byte[0],2048,false,microphoneStream(boundStream(user.uid(),roomId,eventId),request.getParameter("streamId")),0,0);
     }
 
     @Value("${HOT_HAT_BOGDAN_ENABLED:false}") private boolean enabled;

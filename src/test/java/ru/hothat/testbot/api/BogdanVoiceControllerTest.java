@@ -55,4 +55,13 @@ class BogdanVoiceControllerTest {
         ((AtomicBoolean)ReflectionTestUtils.getField(c,"preparing")).set(true);
         assertEquals(202,c.prepare(user,id).getStatusCode().value());
     }
+    @Test void restartingTheMicChangesOnlyItsOwnStream(){
+        String scope=BogdanVoiceController.boundStream("victim","room","shot1");
+        String a=BogdanVoiceController.microphoneStream(scope,"a".repeat(32));
+        String b=BogdanVoiceController.microphoneStream(scope,"b".repeat(32));
+        assertFalse(a.equals(b));
+        assertEquals(a,BogdanVoiceController.microphoneStream(scope,"a".repeat(32)));
+        assertEquals(scope,BogdanVoiceController.microphoneStream(scope,null));
+        assertThrows(ApiException.class,()->BogdanVoiceController.microphoneStream(scope,"invalid"));
+    }
 }

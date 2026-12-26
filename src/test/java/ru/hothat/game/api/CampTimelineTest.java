@@ -24,5 +24,11 @@ class CampTimelineTest {
         var wash=new CampTimeline.Request(2,"turn",UUID.randomUUID().toString(),"wash","target",null,0,rect,List.of(rect));
         assertThrows(ApiException.class,()->timeline.reserve(m,owner,wash,6100L));
         m.setTurnId("next");assertTrue(timeline.current(m,6700L).isEmpty());
+        var id=UUID.randomUUID().toString();
+        timeline.reserve(m,owner,new CampTimeline.Request(2,"next",id,"wash","target",null,0,rect,List.of(rect)),7000L);
+        var spray=new CampTimeline.Spray(2,id,.41,.82,false);
+        assertThrows(ApiException.class,()->timeline.spray(m,owner,spray,16000L));
+        var defender=new HotHatUser("target","","",false,false,false);
+        assertTrue(timeline.spray(m,defender,spray,16000L).tick()>900L);
     }
 }
