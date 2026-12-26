@@ -240,6 +240,7 @@ class RoomFrameFixtureE2ETest extends E2ETest {
         // ── 11: старт партии — хозяин теперь Борис ──
         ApiClient.Response started = api.post("/api/v2/game/" + roomId, boris.token(), Map.of("intent", "FIRST_GAME"));
         assertThat(started.status()).as(started.raw()).isEqualTo(201);
+        presentScreens(roomId, started.number("/gameNumber"), List.of(anya, boris, vera, gleb));
         String firstTeam = started.text("/match/currentTeamId");
         List<String> firstRoster = strings(started.at("/match/rosters/" + firstTeam));
         // Роли зрителей решает партия: кто из Ани и Веры в активном составе,

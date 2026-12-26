@@ -23,7 +23,8 @@ public class NeuroPublicReferenceController {
 
     @org.springframework.web.bind.annotation.PostMapping(value="/api/v2/public/neuro-references/{token}/wan-id",
             consumes=MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<Void> wanId(@PathVariable String token,
+    @ApiResponse(responseCode="200",description="Номер заказа получен",content=@Content)
+    public ResponseEntity<Void> wanId(@Parameter(description="Разовый ключ доставки номера заказа") @PathVariable String token,
             @org.springframework.web.bind.annotation.RequestBody com.fasterxml.jackson.databind.JsonNode data) {
         if (!pilot.receiveWanId(token, data.path("request_id").asText(""))) return ResponseEntity.notFound().build();
         return ResponseEntity.ok().build();

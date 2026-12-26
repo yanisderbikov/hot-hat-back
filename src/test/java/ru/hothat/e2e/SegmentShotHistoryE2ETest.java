@@ -152,6 +152,7 @@ class SegmentShotHistoryE2ETest extends E2ETest {
             assertThat(api.put(game+"/word-submissions/me",players.get(i).token(),Map.of("words",WORDS.get(i))).status()).isEqualTo(200);
         var started=api.post(game,host.token(),Map.of("intent","FIRST_GAME"));
         assertThat(started.status()).as(started.raw()).isEqualTo(201);
+        presentScreens(room, started.number("/gameNumber"), players);
         String active=started.text("/match/currentTeamId");
         String uid=started.at("/match/rosters/"+active).get(0).asText();
         Player speaker=players.stream().filter(p->p.uid().equals(uid)).findFirst().orElseThrow();

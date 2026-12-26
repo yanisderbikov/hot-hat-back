@@ -296,6 +296,8 @@ public final class ErrorMessages {
     public static final Map<String, String> GAME = Map.ofEntries(
             Map.entry("ROOM_INVALID", "Некорректная игровая комната."),
             Map.entry("ROOM_NOT_FOUND", "Комната не найдена."),
+            Map.entry("GAME_CHANGED", "Партия уже сменилась. Обновляем игровой экран."),
+            Map.entry("GAME_SCREENS_PENDING", "Ждём, пока игра загрузится у всех участников."),
             Map.entry("GAME_ALREADY_STARTED", "Игра уже началась."),
             Map.entry("RANKED_ONLY", "Автозапуск доступен только для рейтинговой игры."),
             Map.entry("RANKED_WORDS_UNAVAILABLE", "Не удалось подготовить набор рейтинговых слов."),

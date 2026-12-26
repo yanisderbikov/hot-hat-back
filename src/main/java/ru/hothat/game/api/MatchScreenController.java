@@ -1,5 +1,8 @@
 package ru.hothat.game.api;
 
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -15,6 +18,7 @@ import ru.hothat.game.store.MatchStore;
 
 import java.time.Clock;
 
+@SecurityRequirement(name="Bearer")
 @RestController
 @Validated
 @RequiredArgsConstructor
@@ -23,12 +27,18 @@ import java.time.Clock;
 public class MatchScreenController {
     private final MatchStore matches;
     private final Clock clock;
-    public record Status(int gameNumber, int pending, long epochMs, long serverNowMs) {}
+    @Schema(name="MatchScreenStatus",description="Состояние загрузки игрового экрана у участников текущей партии")
+    public record Status(
+        @Schema(description="Номер партии в комнате") int gameNumber,
+        @Schema(description="Число игроков без подтверждения показа экрана") int pending,
+        @Schema(description="Общий момент начала в миллисекундах Unix, до готовности всех равен нулю") long epochMs,
+        @Schema(description="Время сервера в миллисекундах Unix") long serverNowMs) {}
 
     @PostMapping("/{game}")
     @Transactional
     public Status present(@AuthenticationPrincipal HotHatUser user,
-                          @PathVariable @RoomId String roomId, @PathVariable int game) {
+                          @Parameter(description="Идентификатор комнаты") @PathVariable @RoomId String roomId,
+                          @Parameter(description="Номер партии") @PathVariable int game) {
         MatchSession session = matches.open(roomId);
         MatchState s = session.state();
         if (game != s.getGameNumber()) throw ApiException.of("GAME_CHANGED", 409);
@@ -38,7 +48,8 @@ public class MatchScreenController {
 
     @GetMapping("/{game}")
     @Transactional(readOnly = true)
-    public Status read(@PathVariable @RoomId String roomId, @PathVariable int game) {
+    public Status read(@Parameter(description="Идентификатор комнаты") @PathVariable @RoomId String roomId,
+                          @Parameter(description="Номер партии") @PathVariable int game) {
         MatchState s = matches.read(roomId);
         if (game != s.getGameNumber()) throw ApiException.of("GAME_CHANGED", 409);
         return status(s);

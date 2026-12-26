@@ -115,6 +115,7 @@ class RoomChannelFrameE2ETest extends E2ETest {
         ApiClient.Response started = api.post("/api/v2/game/" + roomId, anya.token(),
                 Map.of("intent", "FIRST_GAME"));
         assertThat(started.status()).as(started.raw()).isEqualTo(201);
+        presentScreens(roomId, started.number("/gameNumber"), table);
         String activeTeam = started.text("/match/currentTeamId");
         String explainerUid = started.at("/match/rosters/" + activeTeam).get(0).asText();
         Player explainer = byUid(table, explainerUid);
@@ -233,6 +234,7 @@ class RoomChannelFrameE2ETest extends E2ETest {
         ApiClient.Response started = api.post("/api/v2/game/" + roomId, anya.token(),
                 Map.of("intent", "FIRST_GAME"));
         assertThat(started.status()).as(started.raw()).isEqualTo(201);
+        presentScreens(roomId, started.number("/gameNumber"), table);
 
         // Четыре роли на одной съёмке: снимаемый объясняет, снимает игрок
         // чужой команды, сосед объясняющего по команде и зритель — третьи лица.

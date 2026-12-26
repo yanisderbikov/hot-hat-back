@@ -85,6 +85,10 @@ class MatchScenarioE2ETest extends E2ETest {
                 .orElseThrow(() -> new AssertionError("объясняющий не из-за стола: " + started.raw()));
 
         // ── ход: слово тянет сервер, оно видно только объясняющему ──
+        ApiClient.Response blocked=api.post("/api/v2/game/"+roomId+"/turn",explainer.token(),null);
+        assertThat(blocked.status()).isEqualTo(409);
+        assertThat(blocked.text("/code")).isEqualTo("GAME_SCREENS_PENDING");
+        presentScreens(roomId, started.number("/gameNumber"), table);
         ApiClient.Response turn = api.post("/api/v2/game/" + roomId + "/turn", explainer.token(), null);
         assertThat(turn.status()).as(turn.raw()).isEqualTo(201);
         assertThat(turn.text("/outcome")).isEqualTo("STARTED");

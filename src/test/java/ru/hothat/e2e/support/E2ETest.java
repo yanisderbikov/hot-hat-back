@@ -62,6 +62,30 @@ public abstract class E2ETest {
 
     protected ApiClient api;
 
+    protected void presentScreens(String roomId, int game, List<Player> players) {
+        String path="/api/v2/game/"+roomId+"/screen/"+game;
+        long release=0;
+        int count=players.size();
+        for(Player player:players){
+            ApiClient.Response screen=api.post(path,player.token(),null);
+            assertThat(screen.status()).as(screen.raw()).isEqualTo(200);
+            assertThat(screen.number("/pending")).isEqualTo(--count);
+            release=screen.at("/epochMs").asLong();
+            if(count>0)assertThat(release).isZero();
+        }
+        assertThat(release).isPositive();
+        ApiClient.Response duplicate=api.post(path,players.get(0).token(),null);
+        assertThat(duplicate.at("/epochMs").asLong()).isEqualTo(release);
+        ApiClient.Response state=api.get(path,players.get(0).token());
+        assertThat(state.at("/epochMs").asLong()).isEqualTo(release);
+        try {
+            Thread.sleep(Math.max(0,release-System.currentTimeMillis()+20));
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(interrupted);
+        }
+    }
+
     /** Порт поднятого приложения — сокетам нужен адрес, а не клиент. */
     protected int port() {
         return port;
