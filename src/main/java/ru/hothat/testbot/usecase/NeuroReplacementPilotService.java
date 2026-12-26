@@ -4062,18 +4062,30 @@ public class NeuroReplacementPilotService {
      */
     private record NeuroVoiceReady(String audioUrl,double tempo) {}
 
+    // Studio jobs use a synthetic room ID. Resolve the real room and game through
+    // the order and verify the requester, target sample and WAV together.
+    private List<String> comparisonKeys(String order,String requester,String waveKey){
+        return jdbc.queryForList("""
+            SELECT r.object_key FROM neuro_game_order o
+             JOIN neuro_game_reference t ON t.room_id=o.room_id AND t.game_number=o.game_number
+                AND t.player_uid=o.target_uid AND t.object_key=o.reference_key
+             JOIN neuro_game_reference r ON r.room_id=o.room_id AND r.game_number=o.game_number
+                AND r.player_uid=o.requester_uid
+             WHERE o.id=? AND o.requester_uid=? AND o.target_uid<>o.requester_uid
+               AND (o.reference_key||'-voice.wav')=? AND r.object_key<>o.reference_key
+               AND r.object_key LIKE 'neuro-replacements/game-samples/%'
+            """,String.class,order,requester,waveKey);
+    }
+
     private byte[] gameVoiceInput(Job job,byte[] target){
         if(jdbc==null||objectStore==null||!gamePhotoMode(job))return target;
         try {
-            var keys=jdbc.queryForList("""
-                SELECT r.object_key FROM neuro_game_order o
-                 JOIN neuro_game_reference r ON r.room_id=o.room_id AND r.game_number=o.game_number
-                    AND r.player_uid=o.requester_uid
-                 WHERE o.id=? AND o.room_id=? AND o.target_uid<>o.requester_uid
-                   AND o.reference_key||'-voice.wav'=? AND r.object_key<>o.reference_key
-                   AND r.object_key LIKE 'neuro-replacements/game-samples/%'
-                """,String.class,job.id,job.roomId,job.sourceVoiceKey);
-            if(keys.size()==1)return GameVoiceBand.isolated(target,objectStore.get(keys.get(0)+"-voice.wav"));
+            var keys=comparisonKeys(job.id,job.ownerUid,job.sourceVoiceKey);
+            if(keys.size()==1){
+                byte[] clean=GameVoiceBand.isolated(target,objectStore.get(keys.get(0)+"-voice.wav"));
+                LOG.info("NEURO_VOICE_INPUT job={} filtered={} guide={}",job.id,clean!=target,GameVoiceBand.guide(clean));
+                return clean;
+            }
         }catch(Exception e){
             LOG.warn("Voice overlap check skipped job={} reason={}",job.id,e.getClass().getSimpleName());
         }

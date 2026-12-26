@@ -178,6 +178,24 @@ class GameNeuroBurstTest {
                     clearInvocations(events);
                     state.setTurnStartedAtMs(clock.millis());
                     assertEquals(1,db.queryForObject("SELECT count(DISTINCT reference_key) FROM neuro_game_order WHERE room_id=?",Integer.class,room));
+                    if(wave==0){
+                        var resolver=new NeuroReplacementPilotService(new com.fasterxml.jackson.databind.ObjectMapper());
+                        resolver.setJdbcTemplate(db);
+                        String selected=db.queryForObject("SELECT reference_key FROM neuro_game_order WHERE id=?",String.class,ids.get(0));
+                        String own="neuro-replacements/game-samples/"+UUID.randomUUID()+".webm";
+                        db.update("INSERT INTO neuro_game_reference(room_id,game_number,player_uid,object_key,content_type) VALUES (?,1,?,?,'video/webm')",
+                            room,users.get(0).uid(),own);
+                        try{
+                            assertEquals(List.of(own),(List<?>)ReflectionTestUtils.invokeMethod(resolver,"comparisonKeys",
+                                ids.get(0),users.get(0).uid(),selected+"-voice.wav"));
+                            assertEquals(List.of(),(List<?>)ReflectionTestUtils.invokeMethod(resolver,"comparisonKeys",
+                                ids.get(0),users.get(0).uid(),own+"-voice.wav"));
+                            assertEquals(List.of(),(List<?>)ReflectionTestUtils.invokeMethod(resolver,"comparisonKeys",
+                                ids.get(0),users.get(1).uid(),selected+"-voice.wav"));
+                        }finally{
+                            db.update("DELETE FROM neuro_game_reference WHERE room_id=? AND player_uid=?",room,users.get(0).uid());
+                        }
+                    }
                 }else{
                     var claim=UUID.randomUUID().toString();
                     for(int n=0;n<2;n++)assertEquals(ids,transaction.execute(s->service.captureStartGroup(target,room,ids.get(0),ids,claim)));
