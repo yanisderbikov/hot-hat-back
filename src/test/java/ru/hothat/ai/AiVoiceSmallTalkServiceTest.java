@@ -117,6 +117,48 @@ class AiVoiceSmallTalkServiceTest {
     }
 
     @Test
+    void ownerCanPrepareFixedReferenceForAnotherTestTeamWithoutChangingTheListener(){
+        eligible();enabled();
+        String bot="ai-gpt-live-222222222222222222";
+        when(rooms.getById(ROOM)).thenReturn(Optional.of(
+            Room.builder().id(ROOM).phase("setup").isTestRoom(true).gameNumber(0).build()));
+        when(rooms.getPlayer(ROOM,bot)).thenReturn(Optional.of(RoomPlayer.builder()
+            .roomId(ROOM).uid(bot).teamId("team-b").isTestBot(true)
+            .name(AiVoiceCharacters.byId("zhirik").name()).build()));
+        AiVoiceSession s=AiVoiceSession.builder().sessionId("ai_test_reference")
+            .roomId(ROOM).botUid(bot).mode("smalltalk").speakerUid(OWNER_UID)
+            .status("running").turnKey("smalltalk:prepare:test").build();
+        when(usage.activeSessions()).thenReturn(List.of(),List.of(s));
+        when(usage.reserve(eq(ROOM),eq(0),eq("team-b"),eq(bot),startsWith("smalltalk:prepare:"),eq(OWNER_UID)))
+            .thenReturn(s);
+        when(livekit.createAiDispatch(eq(ROOM),anyString())).thenReturn(Map.of("id","dispatch-2"));
+        assertEquals(true,service.prepare(owner,ROOM,bot).get("preparing"));
+        assertEquals(true,service.prepare(owner,ROOM,bot).get("preparing"));
+        verify(livekit,times(1)).createAiDispatch(eq(ROOM),argThat(data->
+            data.contains("\"prepareOnly\":true")&&data.contains("\"speakerUid\":\""+OWNER_UID+"\"")
+            &&data.contains("\"maxSessionSeconds\":45")));
+    }
+
+    @Test
+    void preparationStillRequiresOwnerTestRoomSetupAndParodySeat(){
+        eligible();enabled();
+        assertThrows(ApiException.class,()->service.prepare(ordinary,ROOM,AI));
+        when(rooms.getPlayer(ROOM,AI)).thenReturn(Optional.of(RoomPlayer.builder()
+            .roomId(ROOM).uid(AI).teamId("team-b").isTestBot(true)
+            .name(AiVoiceCharacters.byId("zhirik").name()).build()));
+        assertThrows(ApiException.class,()->service.prepare(owner,ROOM,AI));
+        when(rooms.getById(ROOM)).thenReturn(Optional.of(
+            Room.builder().id(ROOM).phase("active").isTestRoom(true).gameNumber(0).build()));
+        assertThrows(ApiException.class,()->service.prepare(owner,ROOM,AI));
+        when(rooms.getById(ROOM)).thenReturn(Optional.of(
+            Room.builder().id(ROOM).phase("setup").isTestRoom(true).gameNumber(0).build()));
+        when(rooms.getPlayer(ROOM,AI)).thenReturn(Optional.of(RoomPlayer.builder()
+            .roomId(ROOM).uid(AI).teamId("team-b").isTestBot(true).name("Плут").build()));
+        assertThrows(ApiException.class,()->service.prepare(owner,ROOM,AI));
+        verifyNoInteractions(usage,livekit);
+    }
+
+    @Test
     void ownerCanStopOnlyTheirManualVoiceSession(){
         eligible();
         AiVoiceSession s=AiVoiceSession.builder().sessionId("ai_test_session")

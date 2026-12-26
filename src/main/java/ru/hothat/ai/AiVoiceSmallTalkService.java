@@ -82,10 +82,13 @@ public class AiVoiceSmallTalkService {
         Room room=requireAccess(owner,roomId,botUid);
         if(prepare){
             var bot=rooms.getPlayer(roomId,botUid).orElseThrow();
-            var speaker=rooms.getPlayer(roomId,owner.uid()).orElseThrow();
+            // Preparation reads only the fixed reference with the microphone
+            // disabled. The owner must be a real player in this test room, but
+            // the selected bot can be partnered with another player or bot.
             if(!"setup".equals(room.getPhase())||!Boolean.TRUE.equals(room.getIsTestRoom())
                     ||!"zhirik".equals(AiVoiceCharacters.byName(bot.getName()).id())
-                    ||bot.getTeamId()==null||!bot.getTeamId().equals(speaker.getTeamId()))
+                    ||Boolean.TRUE.equals(room.getRanked())||!Boolean.TRUE.equals(bot.getIsTestBot())
+                    ||bot.getTeamId()==null||bot.getTeamId().isBlank())
                 throw ApiException.of("AI_PREPARATION_NOT_ALLOWED",403);
             if(ZhirikPreparation.get(roomId,botUid).ready())return status(owner,roomId,botUid);
         }
