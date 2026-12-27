@@ -18,8 +18,10 @@ import static org.mockito.Mockito.*;
 
 class WanReceiptTest {
     @Test void directPayloadKeepsEveryByteAndRejectsWrongFileKinds() throws Exception {
-        byte[] wav="RIFF1234WAVEabcdefgh".getBytes(StandardCharsets.US_ASCII);
-        byte[] jpg=new byte[1024];jpg[0]=(byte)255;jpg[1]=(byte)216;
+        byte[] wav=wavBytes();
+        byte[] jpg=photoBytes(1);
+        assertThrows(java.io.IOException.class,()->NeuroReplacementPilotService.gameFile("image/jpeg",java.util.Arrays.copyOf(jpg,200)));
+        assertThrows(java.io.IOException.class,()->NeuroReplacementPilotService.gameFile("audio/wav",java.util.Arrays.copyOf(wav,9000)));
         for(String type:java.util.List.of("audio/wav","image/jpeg")){
             byte[] source=type.equals("audio/wav")?wav:jpg;
             String uri=NeuroReplacementPilotService.gameFile(type,source);
@@ -28,6 +30,139 @@ class WanReceiptTest {
         }
         assertThrows(java.io.IOException.class,()->NeuroReplacementPilotService.gameFile("image/jpeg",wav));
         assertThrows(java.io.IOException.class,()->NeuroReplacementPilotService.gameFile("audio/wav",jpg));
+    }
+
+    private static byte[] wavBytes(){
+        return java.util.Arrays.copyOf("RIFF1234WAVEabcdefgh".getBytes(StandardCharsets.US_ASCII),12000);
+    }
+    private static byte[] photoBytes(int n){
+        return java.util.Arrays.copyOf(new byte[]{(byte)255,(byte)216,(byte)255,(byte)n},3072);
+    }
+
+    @Test @Timeout(15)
+    @SuppressWarnings({"unchecked","rawtypes"})
+    void lostResponseWithoutCallbackUsesOriginalDeadlineAndOnlyTheSelectedPlayersFiles() throws Exception {
+        var http=mock(HttpClient.class);
+        var json=new ObjectMapper();
+        var pilot=new NeuroReplacementPilotService(json,http);
+        try{
+            ReflectionTestUtils.setField(pilot,"key","unit");
+            ReflectionTestUtils.setField(pilot,"referencePublicOrigin","https://test.invalid");
+            var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+            pilot.setJdbcTemplate(db);
+            var store=mock(ru.hothat.common.storage.ObjectStore.class);
+            pilot.setObjectStore(store);
+            var ctor=Class.forName(NeuroReplacementPilotService.class.getName()+"$Job")
+                    .getDeclaredConstructor(String.class,String.class,String.class);
+            ctor.setAccessible(true);
+            Object job=ctor.newInstance("job-test","hat-fac7edgamephoto-x","owner-1");
+            String target="neuro-replacements/game-samples/selected-person.mp4";
+            ReflectionTestUtils.setField(job,"sourceCameraKey",target);
+            var expected=new ArrayList<String>();
+            for(int i=0;i<3;i++){
+                when(store.get(target+"-photo-"+i+"-kling-still.jpg")).thenReturn(photoBytes(i));
+                expected.add(NeuroReplacementPilotService.gameFile("image/jpeg",photoBytes(i)));
+            }
+            when(store.get("neuro-replacements/owner-1/job-test-lipsync-voice.wav")).thenReturn(wavBytes());
+            Map<String,Object> urls=Map.of("resolution","720p","image_urls",java.util.List.of("url"),
+                    "audio_urls",java.util.List.of("wav"));
+            Map<String,Object> direct=ReflectionTestUtils.invokeMethod(pilot,"gameWanFiles",job,urls);
+            verifyNoMoreInteractions(http);
+            when(db.queryForObject(contains("EXTRACT"),eq(Long.class),eq("job-test"))).thenReturn(900L);
+            when(db.update(contains("SET wan_receipt_hash"),anyString(),eq("job-test"),eq("wan-3"))).thenReturn(1);
+            var posts=new AtomicInteger();
+            when(http.send(any(HttpRequest.class),any(HttpResponse.BodyHandler.class))).thenAnswer(call->{
+                HttpRequest req=call.getArgument(0);
+                assertEquals("POST",req.method());
+                assertEquals(1,posts.incrementAndGet());
+                assertTrue(req.timeout().orElseThrow().toMillis()<=900);
+                var subscriber=HttpResponse.BodySubscribers.ofString(StandardCharsets.UTF_8);
+                req.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<java.nio.ByteBuffer>() {
+                    public void onSubscribe(Flow.Subscription s){subscriber.onSubscribe(s);}
+                    public void onNext(java.nio.ByteBuffer data){subscriber.onNext(java.util.List.of(data));}
+                    public void onComplete(){subscriber.onComplete();}
+                    public void onError(Throwable t){subscriber.onError(t);}
+                });
+                var body=json.readTree(subscriber.getBody().toCompletableFuture().get());
+                assertEquals(json.readTree(json.writeValueAsString(expected)),body.get("image_urls"));
+                assertEquals(NeuroReplacementPilotService.gameFile("audio/wav",wavBytes()),body.get("audio_urls").get(0).asText());
+                assertEquals("720p",body.get("resolution").asText());
+                throw new HttpTimeoutException("no response");
+            });
+            var submit=pilot.getClass().getDeclaredMethod("submitGameWanFiles",job.getClass(),Map.class,Map.class);
+            submit.setAccessible(true);
+            var failure=assertThrows(java.lang.reflect.InvocationTargetException.class,()->submit.invoke(pilot,job,direct,urls));
+            assertEquals("NEURO_GAME_PROVIDER_STATUS_UNCERTAIN",failure.getCause().getMessage());
+            assertEquals(1,posts.get());
+            verify(db,times(1)).queryForObject(contains("EXTRACT"),eq(Long.class),eq("job-test"));
+            assertTrue(((Map<?,?>)ReflectionTestUtils.getField(pilot,"wanReceipts")).isEmpty());
+        }finally{pilot.close();}
+    }
+
+    @Test @Timeout(12)
+    @SuppressWarnings({"unchecked","rawtypes"})
+    void gatewayErrorWithReceiptUsesThatIdEvenWhenMediaWasEchoed() throws Exception {
+        var http=mock(HttpClient.class);
+        var pilot=new NeuroReplacementPilotService(new ObjectMapper(),http);
+        try{
+            ReflectionTestUtils.setField(pilot,"key","unit");
+            ReflectionTestUtils.setField(pilot,"referencePublicOrigin","https://test.invalid");
+            var ctor=Class.forName(NeuroReplacementPilotService.class.getName()+"$Job")
+                    .getDeclaredConstructor(String.class,String.class,String.class);
+            ctor.setAccessible(true);
+            var job=ctor.newInstance("job-test","hat-fac7edgamephoto-x","owner-1");
+            HttpResponse<String> response=mock(HttpResponse.class);
+            when(response.statusCode()).thenReturn(502);
+            when(response.body()).thenReturn("{\"request_id\":953,\"message\":\"data:image/jpeg;base64,not-logged\"}");
+            when(http.send(any(HttpRequest.class),any(HttpResponse.BodyHandler.class))).thenReturn(response);
+            String id=ReflectionTestUtils.invokeMethod(pilot,"submitGameWanFiles",job,Map.of("prompt","test"),Map.of());
+            assertEquals("953",id);
+            verify(http,times(1)).send(any(HttpRequest.class),any(HttpResponse.BodyHandler.class));
+        }finally{pilot.close();}
+    }
+
+    @Test @Timeout(12)
+    @SuppressWarnings({"unchecked","rawtypes"})
+    void onlyExplicitFileValidationFailureEnablesCheckedUrlFallback() throws Exception{
+        var http=mock(HttpClient.class);
+        var pilot=new NeuroReplacementPilotService(new ObjectMapper(),http);
+        try{
+            ReflectionTestUtils.setField(pilot,"key","unit");
+            ReflectionTestUtils.setField(pilot,"referencePublicOrigin","https://test.invalid");
+            var ctor=Class.forName(NeuroReplacementPilotService.class.getName()+"$Job")
+                    .getDeclaredConstructor(String.class,String.class,String.class);
+            ctor.setAccessible(true);
+            var job=ctor.newInstance("job-test","hat-fac7edgamephoto-x","owner-1");
+            String prefix="https://test.invalid/api/v2/public/neuro-references/";
+            var images=java.util.List.of(prefix+"a".repeat(64)+"/input.jpg",prefix+"b".repeat(64)+"/input.jpg",
+                    prefix+"c".repeat(64)+"/input.jpg");
+            var urls=Map.of("image_urls",images,"audio_urls",java.util.List.of(prefix+"d".repeat(64)+"/input.wav"));
+            var posts=new AtomicInteger();
+            var checks=new java.util.HashSet<String>();
+            when(http.send(any(HttpRequest.class),any(HttpResponse.BodyHandler.class))).thenAnswer(call->{
+                HttpRequest req=call.getArgument(0);
+                HttpResponse response=mock(HttpResponse.class);
+                if("POST".equals(req.method())){
+                    boolean first=posts.incrementAndGet()==1;
+                    assertEquals(first?0:8,checks.size());
+                    when(response.statusCode()).thenReturn(first?422:200);
+                    when(response.body()).thenReturn(first?
+                        "{\"errors_validation\":{\"image_urls\":[\"data:image/jpeg;base64,redacted\"]}}":"{\"request_id\":845}");
+                }else{
+                    assertTrue(checks.add(req.method()+req.uri()));
+                    assertEquals("test.invalid",req.uri().getHost());
+                    boolean wav=req.uri().getPath().endsWith("wav");
+                    when(response.statusCode()).thenReturn(200);
+                    when(response.headers()).thenReturn(HttpHeaders.of(Map.of("Content-Type",
+                            java.util.List.of(wav?"audio/wav":"image/jpeg")),(name,value)->true));
+                    when(response.body()).thenReturn(new java.io.ByteArrayInputStream(wav?wavBytes():photoBytes(1)));
+                }
+                return response;
+            });
+            String id=ReflectionTestUtils.invokeMethod(pilot,"submitGameWanFiles",job,Map.of("prompt","test"),urls);
+            assertEquals("845",id);
+            assertEquals(2,posts.get());
+        }finally{pilot.close();}
     }
 
     @Test void onlyShortGameSpeechStagesPollFaster(){

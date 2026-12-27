@@ -4252,7 +4252,8 @@ public class NeuroReplacementPilotService {
                 String prefix=preparedSample(job.sourceCameraKey)?job.sourceCameraKey:"neuro-replacements/"+job.ownerUid+"/"+job.id;
                 for(int i=0;i<3;i++){
                     String url=cleanGenApiInputUrl(job,prefix+"-photo-"+i+"-kling-still.jpg","jpg");
-                    checkGenApiMediaDownload(url,"image/jpeg");
+                    // Game Wan validates the actual bytes below. Test public links only if used.
+                    if(!gamePhotoMode(job)||!usingWan)checkGenApiMediaDownload(url,"image/jpeg");
                     photoUrls.add(url);
                 }
             }else{
@@ -4276,7 +4277,7 @@ public class NeuroReplacementPilotService {
                 NeuroVoiceReady audioReady=preparedVoice;
                 String speech=gameMedia(job,()->alignSpeechToActingTimeline(job,audioReady.audioUrl(),
                         scene,audioReady.tempo()));
-                checkGenApiMediaDownload(speech,"audio/wav");
+                if(!gamePhotoMode(job))checkGenApiMediaDownload(speech,"audio/wav");
                 klingFields=photoNativeMode(job)?wanPhotoNativeFields(job,scene,photoUrls,speech):
                         wanNativeReferenceFields(scene,cleanVideo,cleanImage,speech);
                 job.stage="GenAPI Wan 3: видео и артикуляция по готовой аудиодорожке";
@@ -5360,6 +5361,18 @@ public class NeuroReplacementPilotService {
      */
     private void checkGenApiMediaDownload(String publicUrl,String expectedType)
             throws Exception {
+        checkGenApiMediaDownload(publicUrl,expectedType,null);
+    }
+
+    private static Duration remainingTime(Long deadline,Duration limit) throws IOException {
+        if(deadline==null)return limit;
+        long nanos=deadline-System.nanoTime();
+        if(nanos<=0)throw new IOException("NEURO_GAME_VIDEO_SUBMISSION_DEADLINE");
+        return Duration.ofNanos(Math.min(nanos,limit.toNanos()));
+    }
+
+    private void checkGenApiMediaDownload(String publicUrl,String expectedType,Long deadline)
+            throws Exception {
         if(publicUrl==null ||
                 !("video/mp4".equals(expectedType)||"image/jpeg".equals(expectedType)||
                   "audio/wav".equals(expectedType)))
@@ -5374,7 +5387,7 @@ public class NeuroReplacementPilotService {
                     "/api/v2/public/neuro-references/[a-f0-9]{64}/input\\.(mp4|jpg|wav)"))
             throw new IOException("NEURO_MEDIA_PREFLIGHT_URL_INVALID");
         HttpRequest request=HttpRequest.newBuilder(url)
-                .timeout(Duration.ofSeconds(35))
+                .timeout(remainingTime(deadline,Duration.ofSeconds(35)))
                 .GET().build();
         HttpResponse<java.io.InputStream> response=http.send(request,
                 HttpResponse.BodyHandlers.ofInputStream());
@@ -5417,7 +5430,7 @@ public class NeuroReplacementPilotService {
         // 57179646, reference HEAD returned 401 while GET was 200.
         // Reject the input BEFORE any paid Kling POST if either method fails.
         HttpRequest headRequest=HttpRequest.newBuilder(url)
-                .timeout(Duration.ofSeconds(20))
+                .timeout(remainingTime(deadline,Duration.ofSeconds(20)))
                 .method("HEAD",HttpRequest.BodyPublishers.noBody())
                 .build();
         HttpResponse<Void> head=http.send(headRequest,
@@ -6322,10 +6335,10 @@ public class NeuroReplacementPilotService {
 
     static String gameFile(String type,byte[] bytes) throws IOException {
         boolean wav="audio/wav".equals(type);
-        if(bytes==null || bytes.length<12 || bytes.length>8*1024*1024 ||
+        if(bytes==null || bytes.length<(wav?10000:2048) || bytes.length>(wav?MAX_VOICE_BYTES:8*1024*1024) ||
                 (wav ? !("RIFF".equals(new String(bytes,0,4,StandardCharsets.US_ASCII)) &&
                         "WAVE".equals(new String(bytes,8,4,StandardCharsets.US_ASCII)))
-                     : !"image/jpeg".equals(type) || bytes[0]!=(byte)0xff || bytes[1]!=(byte)0xd8))
+                     : !"image/jpeg".equals(type) || bytes[0]!=(byte)0xff || bytes[1]!=(byte)0xd8 || bytes[2]!=(byte)0xff))
             throw new IOException("NEURO_GAME_MEDIA_INPUT_INVALID");
         return "data:"+type+";base64,"+java.util.Base64.getEncoder().encodeToString(bytes);
     }
@@ -6358,6 +6371,9 @@ public class NeuroReplacementPilotService {
     }
 
     private String submitGameWanFiles(Job job, Map<String,?> fields,Map<String,?> urls) throws Exception {
+        // One deadline for upload, any verified fallback, and waiting for a missing ID.
+        // After an ID is known the paid generation is always allowed to finish.
+        long until=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(receiptMillis(job));
         String token=(UUID.randomUUID().toString()+UUID.randomUUID()).replace("-","");
         var receipt=new java.util.concurrent.CompletableFuture<String>();
         Map<String,Object> payload=new LinkedHashMap<>(fields);
@@ -6372,18 +6388,33 @@ public class NeuroReplacementPilotService {
         try {
             try {
                 try {
-                    return submitJson(WAN_VIDEO_MODEL_ID,payload);
+                    return submitJson(WAN_VIDEO_MODEL_ID,payload,until);
                 } catch(IOException refused) {
                     // Only a definitive validation rejection, never an ambiguous connection loss.
                     String reason=String.valueOf(refused.getMessage());
                     if(urls==null || !reason.contains("GENAPI_HTTP_422 ") ||
                             !(reason.contains("image_urls") || reason.contains("audio_urls")) ||
                             receipt.isDone()) throw refused;
-                    LOG.warn("WAN file validation rejected job={} using verified URLs",job.id);
+                    LOG.warn("WAN file validation rejected job={} checking URL fallback",job.id);
+                    try {
+                        for(Object img:(List<?>)urls.get("image_urls"))
+                            checkGenApiMediaDownload((String)img,"image/jpeg",until);
+                        for(Object audio:(List<?>)urls.get("audio_urls"))
+                            checkGenApiMediaDownload((String)audio,"audio/wav",until);
+                    } catch(InterruptedException stopped) {
+                        Thread.currentThread().interrupt();
+                        throw stopped;
+                    } catch(Exception invalid) {
+                        // The file submission was explicitly rejected. No second POST was sent.
+                        throw new IOException("NEURO_GAME_LINK_PREFLIGHT_FAILED",invalid);
+                    }
+                    if(receipt.isDone())return receipt.get();
                     payload.putAll(urls);
-                    return submitJson(WAN_VIDEO_MODEL_ID,payload);
+                    return submitJson(WAN_VIDEO_MODEL_ID,payload,until);
                 }
             } catch(IOException lost) {
+                if("NEURO_GAME_LINK_PREFLIGHT_FAILED".equals(lost.getMessage()) ||
+                        "NEURO_GAME_VIDEO_SUBMISSION_DEADLINE".equals(lost.getMessage()))throw lost;
                 if (lost.getMessage()!=null && lost.getMessage().contains("GENAPI_HTTP_4")
                         && !lost.getMessage().contains("GENAPI_HTTP_408")) throw lost;
                 job.stage="Wan 3: ждём подтверждение уже отправленного заказа";
@@ -6395,7 +6426,6 @@ public class NeuroReplacementPilotService {
                 checkpoint(job);
                 LOG.warn("WAN receipt pending job={} cause={} (no resubmit)",job.id,kind);
                 try {
-                    long until=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(receiptMillis(job));
                     while(true){
                         long left=until-System.nanoTime();
                         try{return receipt.get(Math.max(1,Math.min(left,TimeUnit.SECONDS.toNanos(4))),TimeUnit.NANOSECONDS);}
@@ -6418,9 +6448,13 @@ public class NeuroReplacementPilotService {
     }
 
     private String submitJson(String model, Map<String, ?> fields) throws Exception {
+        return submitJson(model,fields,null);
+    }
+
+    private String submitJson(String model, Map<String, ?> fields,Long deadline) throws Exception {
         String body = json.writeValueAsString(fields);
         HttpRequest request = baseRequest(GENAPI.resolve("networks/" + model))
-                .timeout(WAN_VIDEO_MODEL_ID.equals(model) ? Duration.ofMinutes(6) : Duration.ofSeconds(100))
+                .timeout(remainingTime(deadline,WAN_VIDEO_MODEL_ID.equals(model) ? Duration.ofMinutes(6) : Duration.ofSeconds(100)))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build();
         try {
@@ -6482,8 +6516,18 @@ public class NeuroReplacementPilotService {
             String reason=response.statusCode()==422 ? validationDetails(data) : errorCode(data);
             if (reason.isBlank()) reason=errorCode(data);
             if (reason.isBlank()) reason="provider rejected request without validation details";
-            if(response.body().contains("base64,"))reason="file validation failed";
-            if(data.hasNonNull("request_id"))throw new IOException("GENAPI_AMBIGUOUS_RESPONSE");
+            if(response.body().contains("base64,")){
+                // Preserve the field name, never echo the uploaded media in a diagnostic.
+                String fieldNames=data.path("errors_validation").toString();
+                reason=fieldNames.contains("image_urls")?"image_urls invalid":
+                        fieldNames.contains("audio_urls")?"audio_urls invalid":"file validation failed";
+            }
+            if(data.hasNonNull("request_id")){
+                if(request.method().equals("POST") && request.uri().equals(GENAPI.resolve("networks/"+WAN_VIDEO_MODEL_ID))
+                        && data.path("request_id").asText("").matches("[0-9]{1,25}"))
+                    return data; // Verify with GET even if the gateway returned a 5xx.
+                throw new IOException("GENAPI_AMBIGUOUS_RESPONSE");
+            }
             throw new IOException("GENAPI_HTTP_" + response.statusCode() + " " + reason);
         }
         return data;
