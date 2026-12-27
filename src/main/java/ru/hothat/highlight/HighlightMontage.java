@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit;
 
 /** CPU-bounded Full HD montage, preserving the actual recorded game scene. */
 final class HighlightMontage {
-    static final int LENGTH=30, SEGMENT=5, MAX_SEGMENTS=6, WIDTH=1920, HEIGHT=1080, FPS=30;
+    static final int LENGTH=HighlightEdit.TOTAL/1000, SEGMENT=5, MAX_SEGMENTS=LENGTH/SEGMENT, WIDTH=1920, HEIGHT=1080, FPS=30;
     private static final String PHOTO_AT=HighlightEdit.seconds(HighlightEdit.TOTAL-HighlightFinale.MS);
     private static final String FONT="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
 
@@ -95,6 +95,9 @@ final class HighlightMontage {
         var shots=HighlightEdit.plan(inputs);
         if(photo==null||shots.isEmpty())return shots;
         List<HighlightEdit.Shot> result=new ArrayList<>();
+        if(inputs.stream().allMatch(s->s.takeMs()>0)){
+            result.addAll(HighlightEdit.conform(inputs,HighlightEdit.TOTAL-HighlightFinale.MS));
+        }else{
         int frames=(HighlightEdit.TOTAL-HighlightFinale.MS)*FPS/1000;
         int elapsed=0,prior=0;
         for(var shot:shots){
@@ -104,6 +107,7 @@ final class HighlightMontage {
             if(s.takeMs()==0)s=new HighlightEdit.Source(s.path(),s.track(),s.hook(),s.score(),s.peakMs(),s.fromMs(),shot.ms());
             result.add(new HighlightEdit.Shot(s,end-prior,shot.replay()));
             prior=end;
+        }
         }
         var still=new HighlightEdit.Source(photo,"",0,0,0,0,HighlightFinale.MS);
         result.add(new HighlightEdit.Shot(still,HighlightFinale.MS,false));
@@ -143,7 +147,7 @@ final class HighlightMontage {
     }
     private static Path remux(Path dir,List<HighlightEdit.Shot> shots)throws Exception {
         int total=shots.stream().mapToInt(shot->shot.source().takeMs()>0?shot.source().takeMs():shot.ms()).sum();
-        if(Math.abs(total-30000)>1750)throw new IOException("Large speed change");
+        if(Math.abs(total-HighlightEdit.TOTAL)>1750)throw new IOException("Large speed change");
         String signature=null;StringBuilder list=new StringBuilder();
         Map<Path,String> signatures=new HashMap<>();Map<Path,Double> durations=new HashMap<>();
         for(HighlightEdit.Shot shot:shots){
@@ -167,15 +171,15 @@ final class HighlightMontage {
         }
         Path playlist=dir.resolve("fast-concat.txt");Files.writeString(playlist,list);
         Path output=dir.resolve("clip.mp4");
-        if(total==30000){
-            run(dir,"-f","concat","-safe","0","-i",playlist.toString(),"-map","0:v:0","-map","0:a:0","-c","copy","-t","30","-movflags","+faststart",output.toString());
+        if(total==HighlightEdit.TOTAL){
+            run(dir,"-f","concat","-safe","0","-i",playlist.toString(),"-map","0:v:0","-map","0:a:0","-c","copy","-t",String.valueOf(LENGTH),"-movflags","+faststart",output.toString());
         }else{
-            run(dir,"-f","concat","-safe","0","-itsscale:v",Double.toString(30000.0/total),"-i",playlist.toString(),
-                    "-map","0:v:0","-map","0:a:0","-c:v","copy","-af","aresample=async=1:first_pts=0,atempo="+(total/30000.0)+",apad,atrim=duration=30",
-                    "-c:a","aac","-b:a","128k","-t","30","-movflags","+faststart",output.toString());
+            run(dir,"-f","concat","-safe","0","-itsscale:v",Double.toString((double)HighlightEdit.TOTAL/total),"-i",playlist.toString(),
+                    "-map","0:v:0","-map","0:a:0","-c:v","copy","-af","aresample=async=1:first_pts=0,atempo="+(total/(double)HighlightEdit.TOTAL)+",apad,atrim=duration="+LENGTH+"",
+                    "-c:a","aac","-b:a","128k","-t",String.valueOf(LENGTH),"-movflags","+faststart",output.toString());
         }
         String duration=probe(output,"format=duration");
-        try{if(Math.abs(Double.parseDouble(duration.trim().substring("duration=".length()))-30)>.05)throw new IOException("Duration mismatch");}
+        try{if(Math.abs(Double.parseDouble(duration.trim().substring("duration=".length()))-LENGTH)>.05)throw new IOException("Duration mismatch");}
         catch(NumberFormatException e){throw new IOException("Invalid output duration");}
         return output;
     }
@@ -222,14 +226,14 @@ final class HighlightMontage {
         boolean finale=photo!=null;
         boolean alreadyBranded=shots.stream().limit(shots.size()-(finale?1:0)).allMatch(shot->shot.source().path().getFileName().toString().endsWith(".branded.mp4"));
         graph.append(concat).append("concat=n=").append(shots.size()).append(":v=1:a=1[scene][sound];");
-        if(alreadyBranded)graph.append("[scene]fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30[v]");
-        else graph.append("[").append(shots.size()).append(":v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto"+(finale?":enable='lt(t,"+PHOTO_AT+")'":"")+",fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30[v]");
+        if(alreadyBranded)graph.append("[scene]fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration="+LENGTH+"[v]");
+        else graph.append("[").append(shots.size()).append(":v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto"+(finale?":enable='lt(t,"+PHOTO_AT+")'":"")+",fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration="+LENGTH+"[v]");
         Path output=dir.resolve("clip.mp4");
         // Decode the selected sources only once for both outputs.
         String masterGraph=graph.toString();
         int graphIndex=args.size()+1;
         args.addAll(List.of("-filter_complex",masterGraph+";[v]split[master][small];[small]scale=768:432:flags=fast_bilinear,setsar=1[screen];[sound]asplit[mainaudio][quiet]",
-                "-map","[master]","-map","[mainaudio]","-t","30"));
+                "-map","[master]","-map","[mainaudio]","-t",String.valueOf(LENGTH)));
         // One encode instead of six encodes plus a second full-length encode.
         var options=new ArrayList<>(videoOptions("21","5500k","11000k"));
         if(shots.get(0).source().takeMs()>0)Collections.replaceAll(options,"superfast","ultrafast");
@@ -237,7 +241,7 @@ final class HighlightMontage {
         args.addAll(List.of("-c:a","aac","-b:a","128k","-movflags","+faststart",output.toString()));
         int primary=args.size();
         Path preview=dir.resolve("screening.mp4");
-        args.addAll(List.of("-map","[screen]","-map","[quiet]","-t","30","-c:v","libx264","-pix_fmt","yuv420p",
+        args.addAll(List.of("-map","[screen]","-map","[quiet]","-t",String.valueOf(LENGTH),"-c:v","libx264","-pix_fmt","yuv420p",
             "-preset","ultrafast","-threads","1","-b:v","850k","-maxrate","1050k","-bufsize","1450k","-g","45","-c:a","aac","-b:a","112k","-movflags","+faststart",preview.toString()));
         try{run(dir,args.toArray(String[]::new));}
         catch(IOException failed){
@@ -272,8 +276,8 @@ final class HighlightMontage {
         Files.writeString(list,String.join("\n",parts.stream().map(p->"file '"+p.getFileName()+"'\nduration 5").toList())+"\n");
         Path output=dir.resolve("clip.mp4");
         List<String> args=new ArrayList<>(List.of("-f","concat","-safe","0","-i",list.toString(),"-i",logo(dir).toString(),
-                "-filter_complex","[0:v]fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30,setpts=PTS-STARTPTS[scene];[1:v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto,fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration=30[v]",
-                "-map","[v]","-map","0:a:0","-af","aresample=48000,apad,atrim=duration=30,asetpts=PTS-STARTPTS","-t","30"));
+                "-filter_complex","[0:v]fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration="+LENGTH+",setpts=PTS-STARTPTS[scene];[1:v]scale=140:-1[brand];[scene][brand]overlay=W-w-30:H-h-30:format=auto,fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration="+LENGTH+"[v]",
+                "-map","[v]","-map","0:a:0","-af","aresample=48000,apad,atrim=duration="+LENGTH+",asetpts=PTS-STARTPTS","-t",String.valueOf(LENGTH)));
         args.addAll(videoOptions("22","5000k","10000k"));
         args.addAll(List.of("-c:a","aac","-b:a","128k","-movflags","+faststart",output.toString()));
         run(dir,args.toArray(String[]::new));
@@ -284,6 +288,10 @@ final class HighlightMontage {
         return vertical(dir,source,focusTrack,false);
     }
     static Path vertical(Path dir,Path source,String focusTrack,boolean finale)throws Exception {
+        return vertical(dir,source,focusTrack,finale,LENGTH);
+    }
+    static Path vertical(Path dir,Path source,String focusTrack,boolean finale,int seconds)throws Exception {
+        String photoAt=HighlightEdit.seconds(seconds*1000-HighlightFinale.MS);
         Path out=dir.resolve("portrait.mp4");
         boolean tracked=!HighlightEdit.points(focusTrack,HighlightEdit.TOTAL,180).isEmpty();
         String crop=tracked?"crop=480:360:x='"+HighlightEdit.cropExpression(focusTrack,true)+"':y='"+HighlightEdit.cropExpression(focusTrack,false)+"'":
@@ -294,17 +302,17 @@ final class HighlightMontage {
         // Allow room at the edges and bottom for a social app's own controls.
         // At the awards replace the moving close-up and game inset with one
         // complete stage, so the last camera position cannot crop a winner.
-        String until=finale?":enable='lt(t,"+PHOTO_AT+")'":"";
+        String until=finale?":enable='lt(t,"+photoAt+")'":"";
         String graph="[0:v:0]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,"
                 +(finale?"split=4[bg][wide][detail][photo];[photo]scale=1080:608:flags=fast_bilinear,setsar=1[stage];":"split=3[bg][wide][detail];")
                 +"[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=18:3,scale=1080:1920,eq=brightness=-0.30:saturation=0.68[b];"
                 +"[wide]scale=1024:576:flags=lanczos[w];[detail]"+crop+",scale=1024:768:flags=lanczos[d];"
                 +"[b]drawbox=x=24:y=134:w=1032:h=776:color=0xefd39c:t=4"+until+",drawbox=x=24:y=958:w=1032:h=584:color=0xefd39c:t=4"+until+"[frame];"
                 +"[frame][d]overlay=28:138"+until+"[front];[front][w]overlay=28:962"+until
-                +(finale?"[game];[game][stage]overlay=0:656:enable='gte(t,"+PHOTO_AT+")'":"")
+                +(finale?"[game];[game][stage]overlay=0:656:enable='gte(t,"+photoAt+")'":"")
                 +"[scene];[1:v]scale=96:-1[brand];[scene][brand]overlay=(W-w)/2:18,setsar=1,fps=30[v]";
         List<String> args=new ArrayList<>(List.of("-threads","1","-i",source.toString(),"-i",logo(dir).toString(),"-filter_complex",graph,
-                "-map","[v]","-map","0:a:0","-t","30"));
+                "-map","[v]","-map","0:a:0","-t",String.valueOf(seconds)));
         args.addAll(videoOptions("22","5500k","11000k"));
         args.addAll(List.of("-c:a","aac","-b:a","128k","-movflags","+faststart",out.toString()));
         run(dir,args.toArray(String[]::new));return out;

@@ -34,6 +34,22 @@ final class HighlightStory {
         return Math.abs(start(a)+length(a)-start(b))<300;
     }
 
+    static Map<String,Object> bestScene(List<Map<String,Object>> candidates,
+            List<Map<String,Object>> rows,List<Map<String,Object>> marks){
+        Map<String,Object> best=null;
+        double high=-1;
+        for(var scene:candidates){
+            long end=((Number)scene.get("end_ms")).longValue();
+            long votes=marks.stream().filter(m->n(m,"at_ms")>=end-10000 && n(m,"at_ms")<=end+4500)
+                .map(m->m.get("uid")).distinct().count();
+            double reaction=rows.stream().filter(r->start(r)+length(r)>end-10000 && start(r)<end+3500)
+                .mapToDouble(r->n(r,"score")+.25*n(r,"audio_score")+.12*n(r,"hook_score")).max().orElse(0);
+            double score=reaction+Math.min(votes,4)*12;
+            if(score>high){best=scene;high=score;}
+        }
+        return best;
+    }
+
     // Reserve coverage for the best example of each activity, team and
     // time window. A room full of loud voices must not evict every prank.
     static List<Map<String,Object>> retain(List<Map<String,Object>> rows){
@@ -110,6 +126,9 @@ final class HighlightStory {
         }
     }
     static List<Cut> edit(List<Map<String,Object>> rows,List<Map<String,Object>> marks){
+        return edit(rows,marks,HighlightEdit.TOTAL);
+    }
+    static List<Cut> edit(List<Map<String,Object>> rows,List<Map<String,Object>> marks,int target){
         var ordered=retain(rows).stream().sorted(Comparator.comparingLong(HighlightStory::start)).toList();
         if(ordered.isEmpty())return List.of();
         var boost=HighlightSelection.boosts(ordered,marks);
@@ -123,7 +142,7 @@ final class HighlightStory {
                 scene.append(row,tag,boost.getOrDefault(row,0.0));
                 tail=tag.speakingAtEnd();
                 if(i==ordered.size()||!near(row,ordered.get(i))||!(tail||info(ordered.get(i)).continuation))break;
-            }while(scene.ms+length(ordered.get(i))<=31300);
+            }while(scene.ms+length(ordered.get(i))<=Math.min(31300,target+1300));
             scene.repair(head,false);scene.repair(false,tail);
             scenes.add(scene);
         }
@@ -147,8 +166,8 @@ final class HighlightStory {
                 total+=s.ms;
 
             }
-            if(total>32600)continue;
-            int delta=Math.abs(total-30000);
+            if(total>target+2600)continue;
+            int delta=Math.abs(total-target);
             double value=-delta*.007-Math.max(0,delta-1000)*.095+scenes.get(opener).opening()*.38;
             // Reserve one sustained exchange in the second act. A pair
             // counts only if the end of the first actually touches the next
@@ -160,13 +179,14 @@ final class HighlightStory {
                 Scene s=scenes.get(i);
                 long team=1L<<s.team,who=1L<<s.subject;
                 value+=(s.quality-40)*s.ms/4300.0+Integer.bitCount(s.kind&~kinds)*20;
-                if(s.broken)value-=225;
+                if(s.broken)value-=480;
                 value-=Math.max(0,s.ms-6300)*.011+Math.max(0,s.ms-9150)*.015;
                 if(s.ms>=1900&&s.ms<=5450)value+=9;
                 if(s.kind==0&&s.quality<16)value-=26;
                 if(s.team>0&&(team&teams)==0)value+=14;
                 if(s.subject>0&&(who&subjects)==0)value+=7;
                 if(previous!=null){
+                    if((previous.ms>=5500 && s.ms<=3700)||(s.ms>=5500 && previous.ms<=3700))value+=14;
                     if(s.kind==previous.kind)value-=10;
                     if((s.kind&previous.kind&124)!=0)value-=9;
                     if((s.kind&124)!=0&&(previous.kind&124)==0 || (s.kind&124)==0&&(previous.kind&124)!=0)value+=6;
@@ -190,14 +210,14 @@ final class HighlightStory {
                 i=rest==0?-1:Integer.numberOfTrailingZeros(rest);rest&=rest-1;
             }
             int episodes=Integer.bitCount(set);
-            value+=Math.min(7,episodes)*9-Math.max(0,episodes-9)*9;
+            value+=Math.min(target/4100,episodes)*9-Math.max(0,episodes-target/3500)*9;
             if(value>best){best=value;chosen=set;first=opener;}
         }
         List<Cut> result=new ArrayList<>();
         for(var c:scenes.get(first).cuts)result.add(new Cut(c.row,c.from,c.until,true));
         for(int i=0;i<count;i++)if(i!=first&&(chosen&(1<<i))!=0)result.addAll(scenes.get(i).cuts);
         // For the lossless MP4 path only spend verified trailing silence.
-        int excess=result.stream().mapToInt(c->c.until-c.from).sum()-30000;
+        int excess=result.stream().mapToInt(c->c.until-c.from).sum()-target;
         for(int i=result.size()-1;i>=0&&excess>0;i--){
             Cut c=result.get(i);
             if(c.until!=length(c.row))continue;

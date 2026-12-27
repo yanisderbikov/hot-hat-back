@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class HighlightMontageTest {
     @TempDir Path dir;
-    @Test void interruptedGameProducesThirtySecondMp4WithPortraitAlternative() throws Exception {
+    @Test void interruptedGameProducesFortyFiveSecondMp4WithPortraitAlternative() throws Exception {
         try { Process check=new ProcessBuilder("ffmpeg","-version").redirectErrorStream(true).start();
             assumeTrue(check.waitFor(5,TimeUnit.SECONDS)&&check.exitValue()==0);
         } catch (java.io.IOException e) { assumeTrue(false,"FFmpeg not installed"); }
@@ -26,11 +26,21 @@ class HighlightMontageTest {
         var source=new HighlightEdit.Source(dir.resolve("game.webm"),"0:500:210",5,40,600,100,5100);
         var photo=dir.resolve("award.jpg");
         var shots=HighlightMontage.plan(java.util.Collections.nCopies(6,source),photo);
-        assertEquals(30000,shots.stream().mapToInt(HighlightEdit.Shot::ms).sum());
+        assertEquals(45000,shots.stream().mapToInt(HighlightEdit.Shot::ms).sum());
         assertEquals(1600,shots.get(shots.size()-1).ms());
         assertEquals(photo,shots.get(shots.size()-1).source().path());
         assertTrue(shots.subList(0,6).stream().allMatch(s->s.source().equals(source)));
         assertTrue(HighlightMontage.plan(List.of(source),null).stream().noneMatch(s->s.source().path().equals(photo)));
+    }
+    @Test void fullSceneIsNeverSpedUpShortenedOrRepeated(){
+        var scene=new HighlightEdit.Source(dir.resolve("full.mp4"),"0:960:540",0,0,0,0,10000,true);
+        var shortShot=new HighlightEdit.Source(dir.resolve("game.webm"),"",0,0,0,0,4100);
+        for(boolean photo:List.of(false,true)){
+            var plan=HighlightMontage.plan(List.of(shortShot,scene,shortShot),photo?dir.resolve("end.jpg"):null);
+            assertEquals(45000,plan.stream().mapToInt(HighlightEdit.Shot::ms).sum());
+            assertEquals(List.of(new HighlightEdit.Shot(scene,10000,false)),
+                plan.stream().filter(s->s.source().fullScene()).toList());
+        }
     }
     @Test void rejectsInvalidOrOversizePhotosBeforeDecoding() throws Exception {
         assertNull(HighlightFinale.jpeg(null));
@@ -56,7 +66,7 @@ class HighlightMontageTest {
             boolean tall=movie.equals(portrait),screen=movie.getFileName().toString().equals("screening.mp4");
             verify(movie,tall?1080:screen?768:1920,tall?1920:screen?432:1080);
             Path frame=dir.resolve("last.png");
-            HighlightMontage.run(dir,"-ss","29.92","-i",movie.toString(),"-frames:v","1","-vf","crop=16:16","-threads","1",frame.toString());
+            HighlightMontage.run(dir,"-ss","44.92","-i",movie.toString(),"-frames:v","1","-vf","crop=16:16","-threads","1",frame.toString());
             var color=new java.awt.Color(javax.imageio.ImageIO.read(frame.toFile()).getRGB(8,8));
             assertTrue(color.getRed()>220&&color.getBlue()<30);
         }
@@ -70,6 +80,6 @@ class HighlightMontageTest {
         assertTrue(out.contains("height="+height),out);
         assertTrue(out.contains("r_frame_rate=30/1"),out);
         double duration=Double.parseDouble(out.lines().filter(l->l.startsWith("duration=")).findFirst().orElseThrow().substring(9));
-        assertEquals(30.0,duration,0.05,out);
+        assertEquals(45.0,duration,0.05,out);
     }
 }

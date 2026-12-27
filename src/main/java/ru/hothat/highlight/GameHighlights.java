@@ -284,10 +284,36 @@ public class GameHighlights {
             List<Map<String,Object>> ranked=db.queryForList(SCORED,id);
             if(ranked.isEmpty()){db.update("UPDATE hh_highlight_game SET status='failed',failure='NO_FOOTAGE' WHERE id=?",id);return;}
             List<Map<String,Object>> marks=db.queryForList("SELECT uid,at_ms FROM hh_highlight_mark WHERE game_id=? ORDER BY at_ms",id);
-            var chosen=HighlightStory.edit(ranked,marks);
+
             var photos=db.queryForList("SELECT object_key FROM hh_highlight_segment WHERE game_id=? AND segment_id=?",String.class,id,HighlightFinale.SEGMENT);
             dir=Files.createTempDirectory("hh-highlight-");
             final Path work=dir;
+            // Rank only acknowledged, played scenes in this game. Never import
+            // a private order, a failed shot, or a non-consenting target.
+            var scenes=db.queryForList("""
+                SELECT j.final_video_key,
+                       CAST(EXTRACT(EPOCH FROM o.played_at)*1000 AS bigint) AS end_ms
+                  FROM hh_highlight_game g JOIN neuro_game_order o
+                    ON o.room_id=g.room_id AND o.game_number=g.game_number
+                  JOIN neuro_replacement_job j ON j.job_id=o.id AND j.owner_uid=o.requester_uid
+                  JOIN hh_highlight_player p ON p.game_id=g.id AND p.uid=o.target_uid AND p.consent
+                 WHERE g.id=? AND o.state='ready' AND j.state='ready'
+                   AND o.applied_at IS NOT NULL AND o.played_at IS NOT NULL
+                   AND j.final_video_key IS NOT NULL ORDER BY o.played_at,o.id
+                """,id);
+            var feature=HighlightStory.bestScene(scenes,ranked,marks);
+            HighlightEdit.Source full=null;
+            var footage=ranked;
+            if(feature!=null){
+                Path path=Files.write(dir.resolve("scene.mp4"),store.get(str(feature.get("final_video_key"))));
+                full=new HighlightEdit.Source(path,"0:960:540",0,0,0,0,10000,true);
+                long end=((Number)feature.get("end_ms")).longValue();
+                var outside=ranked.stream().filter(r->HighlightStory.start(r)>=end ||
+                    HighlightStory.start(r)+HighlightStory.length(r)<=end-10000).toList();
+                if(!outside.isEmpty())footage=outside;
+            }
+            var chosen=HighlightStory.edit(footage,marks,HighlightEdit.TOTAL-(full==null?0:full.takeMs())
+                -(photos.isEmpty()?0:HighlightFinale.MS));
             var pool=java.util.concurrent.Executors.newFixedThreadPool(3);
             List<java.util.concurrent.Future<HighlightEdit.Source>> pending=new ArrayList<>();
             int index=0;
@@ -308,6 +334,12 @@ public class GameHighlights {
             List<HighlightEdit.Source> files=new ArrayList<>();
             try{for(var job:pending){try{var source=job.get(12,java.util.concurrent.TimeUnit.SECONDS);if(source!=null)files.add(source);}catch(Exception e){job.cancel(true);}}}
             finally{pool.shutdownNow();}
+            if(files.isEmpty())throw new java.io.IOException("No usable gameplay");
+            if(full!=null){
+                int opening=(int)chosen.stream().takeWhile(HighlightStory.Cut::opening).count();
+                files.add(Math.min(opening,files.size()),full);
+                log.info("HIGHLIGHT_FULL_SCENE game={} playedCandidates={} durationMs={}",id,scenes.size(),full.takeMs());
+            }
             HighlightEdit.Result edit;
             if(photo!=null)try {
                 edit=HighlightMontage.createEdited(dir,files,photo);
@@ -317,7 +349,7 @@ public class GameHighlights {
                 photo=null;
                 edit=HighlightMontage.createEdited(dir,files);
             }else edit=HighlightMontage.createEdited(dir,files);
-            String base="highlights/"+id+(photo==null?"/":"/podium/");
+            String base="highlights/"+id+"/v45"+(photo==null?"/":"/podium/");
             // Overlap the temporary preview with upload. Publishing the
             // master and enabling all controls is independent of its success.
             var previewJob=preparePreview(id,dir,edit.video());
@@ -351,7 +383,7 @@ public class GameHighlights {
         String id=str(g.get("id"));
         Map<String,Object> d=new LinkedHashMap<>();
         for(String key:List.of("id","room_id","room_name","game_number","test_room","status","created_at","output_bytes","failure"))d.put(key,g.get(key));
-        d.put("duration",30);
+        d.put("duration",duration(str(g.get("output_key"))));
         var players=db.queryForList("SELECT name,team_id,bot FROM hh_highlight_player WHERE game_id=? ORDER BY bot,name",id);
         d.put("participants",players);
         int number=((Number)g.get("game_number")).intValue();
@@ -399,20 +431,23 @@ public class GameHighlights {
         db.update("UPDATE hh_highlight_game SET share_token=COALESCE(share_token,?) WHERE id=?",uuid()+uuid(),id);
         return Map.of("token",str(row(id).get("share_token")));
     }
+    private static int duration(String key){
+        return key==null||key.isBlank()||key.contains("/v45/")?HighlightMontage.LENGTH:30;
+    }
     public Map<String,Object> publicClip(String token) {
         if(!token.matches("[0-9a-f-]{72}"))throw bad("HIGHLIGHT_NOT_FOUND",404);
         Map<String,Object> g=db.queryForList("SELECT * FROM hh_highlight_game WHERE share_token=? AND status='ready'",token).stream().findFirst().orElseThrow(()->bad("HIGHLIGHT_NOT_FOUND",404));
         // Public responses deliberately omit room, roster, user IDs and saved counts.
         String key=str(g.get("output_key"));
         int number=((Number)g.get("game_number")).intValue();
-        return Map.of("duration",30,"game_number",number,"cover",coverUrl(key),"video",store.presignGet(key,Duration.ofHours(1),"video/mp4","inline","private,max-age=300"),"download",store.presignGet(key,Duration.ofHours(1),"video/mp4",HighlightTitle.disposition(number,List.of(),false),"private,max-age=300"));
+        return Map.of("duration",duration(key),"game_number",number,"cover",coverUrl(key),"video",store.presignGet(key,Duration.ofHours(1),"video/mp4","inline","private,max-age=300"),"download",store.presignGet(key,Duration.ofHours(1),"video/mp4",HighlightTitle.disposition(number,List.of(),false),"private,max-age=300"));
     }
     public byte[] portrait(HotHatUser u,String id) throws Exception {
         Map<String,Object> g=authorized(u,id);
         if(!"ready".equals(g.get("status")))throw bad("HIGHLIGHT_NOT_READY",409);
         if(!encoder.tryAcquire())throw bad("HIGHLIGHT_ENCODER_BUSY",429);
         Path dir=null;
-        try {dir=Files.createTempDirectory("hh-portrait-");Path in=dir.resolve("input.mp4");Files.write(in,store.get(str(g.get("output_key"))));Path movie=HighlightMontage.vertical(dir,in,str(g.get("focus_track")),str(g.get("output_key")).contains("/podium/"));
+        try {dir=Files.createTempDirectory("hh-portrait-");Path in=dir.resolve("input.mp4");Files.write(in,store.get(str(g.get("output_key"))));Path movie=HighlightMontage.vertical(dir,in,str(g.get("focus_track")),str(g.get("output_key")).contains("/podium/"),duration(str(g.get("output_key"))));
             try{movie=HighlightMontage.cover(dir,movie,((Number)g.get("game_number")).intValue(),true);}
             catch(Exception e){log.warn("Portrait cover unavailable for {}",id,e);}
             return Files.readAllBytes(movie);}

@@ -6,13 +6,16 @@ import java.util.*;
 /** Small, validated metadata for the actual capture. No participant IDs or media here. */
 final class HighlightEdit {
     record Point(int ms,int x,int y){}
-    record Source(Path path,String track,double hook,double score,int peakMs,int fromMs,int takeMs){
+    record Source(Path path,String track,double hook,double score,int peakMs,int fromMs,int takeMs,boolean fullScene){
+        Source(Path path,String track,double hook,double score,int peakMs,int fromMs,int takeMs){
+            this(path,track,hook,score,peakMs,fromMs,takeMs,false);
+        }
         Source(Path path,String track,double hook,double score,int peakMs){this(path,track,hook,score,peakMs,0,0);}
         Source(Path path,String track,double hook,double score){this(path,track,hook,score,0);}
     }
     record Shot(Source source,int ms,boolean replay){}
     record Result(Path video,String focusTrack){}
-    static final int TOTAL=30000,SEGMENT=5000,TEASER=1500;
+    static final int TOTAL=45000,SEGMENT=5000,TEASER=1500;
     private static final Point CENTER=new Point(0,960,540);
     static List<Point> points(String raw,int maxTime,int maxSamples){
         if(raw==null||raw.length()>12000)return List.of();
@@ -34,21 +37,30 @@ final class HighlightEdit {
         return String.join(";",p.stream().map(a->a.ms+":"+a.x+":"+a.y).toList());
     }
     private static List<Shot> conform(List<Source> sources){
-        // The edit already contains the opener and the complete dialogue.
-        // Distribute the small duration difference over the whole sequence.
+        return conform(sources,TOTAL);
+    }
+    static List<Shot> conform(List<Source> sources,int target){
+        var flexible=sources.stream().filter(s->!s.fullScene).toList();
+        int budget=target-sources.stream().filter(Source::fullScene).mapToInt(Source::takeMs).sum();
         List<Source> order=new ArrayList<>(sources);
-        int raw=order.stream().mapToInt(Source::takeMs).sum();
+        int raw=flexible.stream().mapToInt(Source::takeMs).sum();
         int next=0;
-        while(raw<27500&&order.size()<20){
-            Source s=sources.get(next++%sources.size());
-            if(raw>=24500&&Math.abs(raw+s.takeMs-TOTAL)>TOTAL-raw)break;
+        // Only repeat gameplay in a short match, never the featured scene.
+        while(raw>0 && raw<budget-2400 && order.size()<32){
+            Source s=flexible.get(next++%flexible.size());
+            if(raw>=budget-5500 && Math.abs(raw+s.takeMs-budget)>budget-raw)break;
             order.add(s);raw+=s.takeMs;
         }
         int elapsed=0,offset=0;
         List<Shot> result=new ArrayList<>();
         for(int i=0;i<order.size();i++){
-            Source s=order.get(i);elapsed+=s.takeMs;
-            int until=raw==TOTAL?elapsed:(int)Math.round(Math.round(900.0*elapsed/raw)*1000.0/30);
+            Source s=order.get(i);
+            if(s.fullScene){
+                result.add(new Shot(s,s.takeMs,false));
+                continue;
+            }
+            elapsed+=s.takeMs;
+            int until=(int)Math.round(Math.round(budget*.03*elapsed/raw)*1000.0/30);
             result.add(new Shot(s,until-offset,i>=sources.size()));offset=until;
         }
         return result;
@@ -56,7 +68,7 @@ final class HighlightEdit {
     static List<Shot> plan(List<Source> sources){
         if(sources.isEmpty())return List.of();
         if(sources.stream().allMatch(s->s.takeMs>0))return conform(sources);
-        List<Source> originals=new ArrayList<>(sources.stream().limit(8).toList());
+        List<Source> originals=new ArrayList<>(sources.stream().limit(12).toList());
         // Sources are chronological. Only the strongest complete shot is
         // moved to the opening; the other shots keep the match's timeline.
         Source hook=originals.stream().max(Comparator.comparingDouble(s->s.score+s.hook*.22)).orElseThrow();
@@ -66,7 +78,7 @@ final class HighlightEdit {
         // always spending five seconds on every event. Keep late peaks intact.
         List<Source> sequence=new ArrayList<>();sequence.add(hook);sequence.addAll(story);
         Map<Source,Integer> durations=new IdentityHashMap<>();
-        if(sequence.size()>6){
+        if(sequence.size()>9){
             int base=TOTAL/sequence.size();int extra=TOTAL-base*sequence.size();
             for(Source source:sequence)durations.put(source,base+(extra-->0?1:0));
             for(Source source:sequence){
@@ -89,7 +101,7 @@ final class HighlightEdit {
             int amount=Math.min(remaining,durations.getOrDefault(source,SEGMENT));
             result.add(new Shot(source,amount,false));remaining-=amount;
         }
-        // Very short test games have fewer than six pieces. Any necessary
+        // Very short test games have fewer than nine pieces. Any necessary
         // replay cycles follow chronology, and are explicitly marked.
         int index=0;
         while(remaining>0){
@@ -126,7 +138,7 @@ final class HighlightEdit {
         if(p.isEmpty())return x?"(iw-ow)/2":"(ih-oh)/2";
         int crop=x?480:360,max=x?1920-crop:1080-crop;
         // Fixed 4:3 crop follows the actual recorded inset/seat. Build a
-        // balanced expression tree so a busy 30s clip cannot exceed FFmpeg's
+        // balanced expression tree so a busy 45s clip cannot exceed FFmpeg's
         // expression parser recursion limit. A large move is a camera cut;
         // a small move eases over at most 230ms.
         String initial=Integer.toString(value(p.get(0),x,crop,max)),last=Integer.toString(value(p.get(p.size()-1),x,crop,max));

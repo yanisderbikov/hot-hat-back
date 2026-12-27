@@ -191,6 +191,20 @@ class WanReceiptTest {
         }finally{pilot.close();}
     }
 
+    @Test void onlyFinalZeroCostAndNonModeratedRejectionCanRetry()throws Exception{
+        var data=new ObjectMapper().createObjectNode().put("status","error").put("id",61365242)
+            .put("cost",0).put("is_moderation_error",false);
+        data.putArray("result").add("Параметры сформированы некорректно. Подробности");
+        String id="61365242";
+        assertTrue(NeuroReplacementPilotService.rejectedFreeSpeech(data,id));
+        assertFalse(NeuroReplacementPilotService.rejectedFreeSpeech(data,"other"));
+        assertFalse(NeuroReplacementPilotService.rejectedFreeSpeech(data.deepCopy().put("cost",0.01),id));
+        assertFalse(NeuroReplacementPilotService.rejectedFreeSpeech(data.deepCopy().put("is_moderation_error",true),id));
+        assertFalse(NeuroReplacementPilotService.rejectedFreeSpeech(data.deepCopy().put("status","processing"),id));
+        data.remove("cost");
+        assertFalse(NeuroReplacementPilotService.rejectedFreeSpeech(data,id));
+    }
+
     @Test void onlyShortGameSpeechStagesPollFaster(){
         for(String model:new String[]{"tts","chatterbox-speech"}){
             assertEquals(2000,NeuroReplacementPilotService.statusIntervalMs(true,model,0));

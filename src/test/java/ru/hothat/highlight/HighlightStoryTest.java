@@ -5,6 +5,15 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HighlightStoryTest {
+    @Test void choosesOnePlayedSceneWithStrongReaction(){
+        var a=Map.<String,Object>of("end_ms",20000L);
+        var b=Map.<String,Object>of("end_ms",70000L);
+        var candidates=List.of(a,b);
+        var rows=List.of(Map.<String,Object>of("start_ms",68000L,"duration_ms",3000,"audio_score",40));
+        assertSame(b,HighlightStory.bestScene(candidates,rows,List.of()));
+        assertSame(a,HighlightStory.bestScene(candidates,rows,List.of(Map.of("uid","x","at_ms",22000))));
+        assertNull(HighlightStory.bestScene(List.of(),rows,List.of()));
+    }
     Map<String,Object> piece(int t,int type,int team,int score,boolean link,String voice){
         return Map.of("start_ms",t,"duration_ms",voice.length()*50,"score",score,"rank",score,"hook_score",score,
             "story",type+":"+team+":"+team+":"+(link?1:0)+":"+voice);

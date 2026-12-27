@@ -4105,11 +4105,7 @@ public class NeuroReplacementPilotService {
         byte[] selected=gamePhotoMode(job)&&"audio/wav".equals(voiceMime)?gameVoiceInput(job,referenceVoice):referenceVoice;
         job.state="processing";
         job.stage="GenAPI Gemini TTS: проверяю точную короткую речь";checkpoint(job);
-        String tts=paidStage(job,"tts",()->submitJson(TTS_MODEL_ID,Map.of(
-                "prompt",scene.spokenText(),"voice",gamePhotoMode(job)?GameVoiceBand.guide(selected):"Puck",
-                "style_instructions",scene.speechStyle(),
-                "language_code","Russian (Russia)",
-                "model","gemini-2.5-flash-tts","output_format","mp3")));
+        String tts=gameSpeech(job,scene,gamePhotoMode(job)?GameVoiceBand.guide(selected):"Puck");
         job.stage=keyboardGpuMode(job)
                 ? "Проверка длительности TTS перед Chatterbox и Wan 3"
                 : "Проверка длины TTS до Chatterbox и Kling";
@@ -4139,6 +4135,38 @@ public class NeuroReplacementPilotService {
         double tempo=gameMedia(job,()->verified==null?verifyExpressiveSpeechDuration(transferred,scene,maxTempo):
                 verifySpeechBytes(verified,scene,maxTempo));
         return new NeuroVoiceReady(transferred,tempo,verified);
+    }
+
+    private String gameSpeech(Job job,NeuroScenePlan scene,String guide) throws Exception {
+        // A terminal zero-cost rejection is the only result which permits another
+        // synthesis. Keep both IDs, including across a restart during submission.
+        String rejected=job.providerRequests.get("__diag.ttsRejectedFree");
+        if(rejected==null || !rejected.equals(job.providerRequests.get("tts"))){
+            try{
+                return paidStage(job,"tts",()->submitJson(TTS_MODEL_ID,Map.of(
+                    "prompt",scene.spokenText(),"voice",guide,"style_instructions",scene.speechStyle(),
+                    "language_code","Russian (Russia)","model","gemini-2.5-flash-tts","output_format","mp3")));
+            }catch(FreeSpeechRejection e){
+                if(!gamePhotoMode(job))throw e;
+                job.providerRequests.put("__diag.ttsRejectedFree",job.providerRequests.get("tts"));
+                checkpoint(job);
+            }
+        }
+        job.stage="Готовим озвучку с упрощёнными параметрами";
+        return paidStage(job,"tts-simple",()->submitJson(TTS_MODEL_ID,Map.of(
+                "prompt",scene.spokenText(),"voice",guide,
+                "style_instructions","Произнеси реплику дословно, естественным разговорным голосом.",
+                "language_code","Russian (Russia)","model","gemini-2.5-flash-tts","output_format","mp3")));
+    }
+    private static final class FreeSpeechRejection extends IOException {
+        FreeSpeechRejection(String id){super("NEURO_GAME_TTS_PARAMETERS request_id="+id);}
+    }
+    static boolean rejectedFreeSpeech(JsonNode data,String id){
+        var cost=data.path("cost");
+        return "error".equals(data.path("status").asText()) && id.equals(data.path("id").asText())
+            && cost.isNumber() && cost.decimalValue().signum()==0
+            && data.path("is_moderation_error").isBoolean() && !data.path("is_moderation_error").booleanValue()
+            && data.path("result").path(0).asText("").startsWith("Параметры сформированы некорректно.");
     }
 
     /** Serialize native game finalization and preserve the original billable ID. */
@@ -6796,7 +6824,7 @@ public class NeuroReplacementPilotService {
 
     static long statusIntervalMs(boolean game,String model,long elapsedSeconds){
         if(!game)return 6500;
-        if("tts".equals(model)||"chatterbox-speech".equals(model))
+        if("tts".equals(model)||"tts-simple".equals(model)||"chatterbox-speech".equals(model))
             return elapsedSeconds<30?2000:6500;
         return 6500;
     }
@@ -6863,6 +6891,8 @@ public class NeuroReplacementPilotService {
                 return url;
             }
             if ("error".equals(status) || "failed".equals(status) || "failure".equals(status) || "canceled".equals(status)) {
+                if(gamePhotoMode(job) && ("tts".equals(model)||"tts-simple".equals(model)) && rejectedFreeSpeech(data,id))
+                    throw new FreeSpeechRejection(id);
                 String details = errorCode(data);
                 throw new IOException("GenAPI " + model + " status=" + status +
                         ", request_id=" + id + ": " +
