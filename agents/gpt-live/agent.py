@@ -236,7 +236,7 @@ class HotHatPlayer(Agent):
             if isinstance(row, dict) and row.get("actionId")
         }
         base_voice=DUET_VOICE_INSTRUCTIONS if duet_role else VOICE_INSTRUCTIONS
-        etiquette = " Не здоровайся повторно. "
+        etiquette = " Не здоровайся повторно. Если человек НАЖАЛ кнопку, не произноси подтверждение. Сразу играй дальше. "
         smalltalk_rules = ""
         if smalltalk:
             base_voice = "Ты ИИ-персонаж HOT-HAT. Отвечай по-русски одной живой фразой. Слушай собеседника."
