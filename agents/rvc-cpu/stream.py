@@ -265,6 +265,11 @@ class Engine:
         else:
             if shape(560):shape(480)
             else:shape(640)
+        # Keep kernels on the measured audio shapes warm. Benchmark the
+        # first step down as well so a temporary load spike need not lock
+        # every subsequent shot to a long latency.
+        if self.live_block_ms>=560 and 320 not in self.latency_ms:
+            shape(320)
         # Prime the actual frame shapes used during overload, including
         # the first fallback. Otherwise the first real syllable pays setup.
         if self.live_block_ms<800:
@@ -277,6 +282,15 @@ class Engine:
     def observe_live_cost(self,ms,elapsed):
         # Repeated real-speech overruns promote subsequent streams without
         # expensive re-benchmarking or touching a currently running model.
+        if 18<elapsed<ms*.63 and ms==self.live_block_ms:
+            self._fast_live=getattr(self,"_fast_live",0)+1
+            if self._fast_live>=5:
+                lower=[n for n in sorted(getattr(self,"latency_ms",{})) if n<ms and max(self.latency_ms[n])<n]
+                if lower:
+                    self.live_block_ms=lower[-1]
+                    log.warning("RVC_LIVE_FRAME_RECOVERED frame_ms=%d",self.live_block_ms)
+                self._fast_live=0
+        elif elapsed>18:self._fast_live=0
         if elapsed>=ms*.88:
             self._slow_live=getattr(self,"_slow_live",0)+1
         else:

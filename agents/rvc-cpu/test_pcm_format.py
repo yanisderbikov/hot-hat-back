@@ -37,6 +37,14 @@ class PcmFormatTest(unittest.TestCase):
         self.assertEqual(negotiated_block_ms("1",80,True),400)
         self.assertEqual(negotiated_block_ms("1",80,False),800)
         self.assertEqual(negotiated_block_ms(None,80,True),800)
+    def test_live_recovery_needs_measured_smaller_shape_and_real_frames(self):
+        engine=object.__new__(Engine)
+        engine.live_block_ms=800
+        engine.latency_ms={560:[400,420],640:[820,700]}
+        for _ in range(10):engine.observe_live_cost(800,1)
+        self.assertEqual(engine.live_block_ms,800)
+        for _ in range(5):engine.observe_live_cost(800,380)
+        self.assertEqual(engine.live_block_ms,560)
     def test_live_sustained_overruns_promote_frame(self):
         engine=object.__new__(Engine)
         engine.live_block_ms=400
