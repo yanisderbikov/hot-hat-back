@@ -19,6 +19,22 @@ async def collect(frames,convert):
     return b"".join([f.data async for f in convert_audio(source(frames),convert,Frame,logging.getLogger("test"))])
 
 class OutputTests(unittest.IsolatedAsyncioTestCase):
+    async def test_adaptive_first_syllable_and_unpadded_tail(self):
+        for ms in (80,100,160,200,320,400,480,560,640,800):
+            raw=b"\x10\x20"*32419
+            tail=bytes(2400)
+            sizes=[]
+            async def convert(stream,seq,rate,data):
+                nonlocal tail
+                sizes.append(len(data)//48)
+                result=tail+data[:-len(tail)]
+                tail=data[-len(tail):]
+                return result
+            out=b"".join([f.data async for f in convert_audio(source([Frame(raw)]),
+                  convert,Frame,logging.getLogger("test"),strict=True,block_ms=ms)])
+            self.assertEqual(sizes[0],min(ms,320))
+            self.assertEqual(out,raw)
+
     async def test_short_and_long_preserve_delay_and_duration(self):
         for length in (480,18000,19200,19320,40000):
             raw=b"".join((i%30000).to_bytes(2,"little") for i in range(length))

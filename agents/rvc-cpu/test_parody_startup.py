@@ -10,6 +10,19 @@ import stream
 
 
 class ParodyStartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shirik_worker_uses_pinned_archive_and_negotiates_frames(self):
+        proc=Mock(live_block_ms=200)
+        proc.negotiated_block_ms.return_value=200
+        with patch.multiple(server,PROFILE="parody",engine=None,loading_stage="starting"), \
+             patch.object(server.voices_store,"prepare",return_value=("weights","features")) as prepare, \
+             patch.object(server,"Engine",return_value=proc),patch.dict(os.environ,HOT_HAT_RVC_TOKEN="test"):
+            server.get_engine()
+            self.assertEqual(prepare.call_args.args[0],"shirik")
+            proc.warmup.assert_called_once_with(adaptive_blocks=True)
+            ready=await server.warmup(SimpleNamespace(headers={"authorization":"Bearer test","x-rvc-short-blocks":"3"}))
+            self.assertEqual(ready["block_ms"],200)
+            self.assertEqual(ready["sha256"],server.voices_store.spec("shirik")["sha256"])
+
     async def test_simultaneous_polls_and_wake_share_one_model(self):
         gate=threading.Event()
         def load():

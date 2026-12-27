@@ -7,6 +7,8 @@ import uuid
 from urllib.parse import urlsplit
 
 BLOCK_MS=800
+BLOCKS=(80,100,160,200,320,400,480,560,640,800)
+VOICE_DIGEST="e47c05eab002da92e0ee83adfc4f66499bc804a6f87df91193f719f54ff45038"
 DELAY_MS=50
 RATES={16000,24000,32000,40000,48000}
 INTERNAL_HOST="hot-hat-rvc-cpu.railway.internal"
@@ -20,6 +22,7 @@ class RVCClient:
         self.port=parts.port
         self.token=token
         self._warm=False
+        self.block_ms=BLOCK_MS
 
     @classmethod
     def from_env(cls):
@@ -44,27 +47,37 @@ class RVCClient:
         finally:
             conn.close()
 
+    def _accept(self,result):
+        if (result.get("profile","parody")!="parody" or
+            result.get("sha256",VOICE_DIGEST)!=VOICE_DIGEST):
+            raise ValueError("Wrong parody model")
+        ms=result.get("block_ms",BLOCK_MS)
+        if type(ms) is not int or ms not in BLOCKS:
+            raise ValueError("Unsupported RVC block")
+        self.block_ms=ms
+        self._warm=True
+
     def poll_warmup(self):
         # Older services may still block on /warmup. A timeout here only
         # ends this poll, never the single model loader on the service.
         if self._warm:
             return "ready"
-        result=json.loads(self._post("/warmup",b"",{"X-RVC-Wait":"0"},6,2048))
+        result=json.loads(self._post("/warmup",b"",{"X-RVC-Wait":"0","X-RVC-Short-Blocks":"3"},6,2048))
         if result.get("device")!="cpu" or result.get("profile","parody")!="parody":
             raise ValueError("Unexpected RVC profile")
-        if result.get("ready") is True and result.get("block_ms")==BLOCK_MS:
-            self._warm=True
+        if result.get("ready") is True:
+            self._accept(result)
             return "ready"
         if result.get("loading") is True:
             return result.get("stage","starting")
         raise ValueError("Unexpected RVC response")
 
     def warmup(self):
-        result=json.loads(self._post("/warmup",b"",{},38,2048))
+        result=json.loads(self._post("/warmup",b"",{"X-RVC-Short-Blocks":"3"},38,2048))
         if result.get("ready") is not True or result.get("device")!="cpu":
             self._warm=False
             raise RuntimeError("RVC is not ready")
-        self._warm=True
+        self._accept(result)
 
     async def close_stream(self,stream):
         try:
@@ -148,14 +161,14 @@ def frame_chunks(data,rate,make_frame):
     for i in range(0,len(data),size):
         yield make_frame(data[i:i+size],rate)
 
-async def convert_audio(frames,request,make_frame,logger,*,close_stream=None,fallback_factory=None,strict=False,fast_playout=False):
+async def convert_audio(frames,request,make_frame,logger,*,close_stream=None,fallback_factory=None,strict=False,fast_playout=False,block_ms=None):
     stream=uuid.uuid4().hex
     try:
-        output=_convert_audio(frames,request,make_frame,logger,stream,fallback_factory,strict)
+        output=_convert_audio(frames,request,make_frame,logger,stream,fallback_factory,strict,block_ms)
         # Strict learned-voice playback uses an independent conversion task.
         # SDK playout no longer stalls the next HTTP request.
         if strict or fast_playout:
-            output=_prefetch_playout(output, **({"target_seconds":0.35,"startup_wait":0.25} if fast_playout else {}))
+            output=_prefetch_playout(output, **({"target_seconds":min(0.35,(block_ms or BLOCK_MS)/1600),"startup_wait":min(0.25,(block_ms or BLOCK_MS)/1600)} if fast_playout else {}))
         try:
             async for frame in output:
                 yield frame
@@ -216,11 +229,18 @@ async def _prefetch_playout(frames, target_seconds=1.2, startup_wait=1.25):
         await asyncio.gather(producer,return_exceptions=True)
         await frames.aclose()
 
-async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factory,strict):
+async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factory,strict,block_ms):
     """For mono streams, consume bounded 800 ms chunks; keep all not-yet-played raw PCM.
     Cancelled generators never flush old speech. Any transport error preserves pending
     source audio and disables conversion for the rest of that utterance.
     """
+    if block_ms is not None and block_ms not in BLOCKS:
+        raise ValueError("Invalid negotiated frame duration")
+    def size_for(seq):
+        ms=block_ms or BLOCK_MS
+        if seq==0 and block_ms is not None:
+            ms=min(ms,320)
+        return rate*ms//1000*2
     pending=bytearray()
     incoming=bytearray()
     rate=None
@@ -294,9 +314,8 @@ async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factor
             continue
         pending.extend(raw)
         incoming.extend(raw)
-        size=rate*BLOCK_MS//1000*2
         try:
-            while len(incoming)>=size:
+            while len(incoming)>=(size:=size_for(seq)):
                 block=bytes(incoming[:size])
                 del incoming[:size]
                 converted=await submit(block)
@@ -319,6 +338,10 @@ async def _convert_audio(frames,request,make_frame,logger,stream,fallback_factor
         for _ in range(2):
             if not pending:
                 break
+            if block_ms is not None:
+                required=len(pending)+(0 if seq else rate*DELAY_MS//1000*2)
+                size=next((rate*ms//1000*2 for ms in BLOCKS if rate*ms//1000*2>=required),
+                          rate*BLOCK_MS//1000*2)
             block=bytes(incoming).ljust(size,b"\x00")
             incoming.clear()
             converted=await submit(block)

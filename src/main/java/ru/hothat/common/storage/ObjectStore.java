@@ -126,6 +126,13 @@ public class ObjectStore {
                 .bucket(bucket).key(key).build()).asByteArray();
     }
 
+    /** Stream an authorized object without a full-size heap copy per player. */
+    public void copyTo(String key, java.io.OutputStream out) throws java.io.IOException {
+        try (var body=client().getObject(GetObjectRequest.builder().bucket(bucket).key(key).build())) {
+            body.transferTo(out);
+        }
+    }
+
     public void delete(String key) {
         client().deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
     }

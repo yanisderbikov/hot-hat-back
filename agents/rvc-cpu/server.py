@@ -8,7 +8,8 @@ import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from model_store import DIGEST, ARCHIVE_BYTES, upload_url, prepare
+import voices_store
+PARODY_DIGEST = voices_store.spec("shirik")["sha256"]
 import bogdan_store
 PROFILE=os.getenv("RVC_MODEL_PROFILE","parody")
 if PROFILE not in ("parody","bogdan"):
@@ -59,12 +60,15 @@ def get_engine():
     global engine,loading_stage
     if engine is None:
         loading_stage="files"
-        loader=bogdan_store.prepare if PROFILE=="bogdan" else prepare
-        model,index=loader(Path(os.getenv("RVC_CACHE_DIR","/tmp/private-rvc")))
+        root=Path(os.getenv("RVC_CACHE_DIR","/tmp/private-rvc"))
+        if PROFILE=="bogdan":
+            model,index=bogdan_store.prepare(root)
+        else:
+            model,index=voices_store.prepare("shirik",root/"cast")
         loading_stage="model"
         candidate=Engine(model,index)
         loading_stage="inference"
-        candidate.warmup(adaptive_blocks=PROFILE=="bogdan")
+        candidate.warmup(adaptive_blocks=True)
         engine=candidate
         loading_stage="ready"
     return engine
@@ -75,7 +79,7 @@ async def load_parody():
     try:
         async with lock:
             await run_inference(get_engine)
-        log.info("Parody RVC ready after %.1fs",time.monotonic()-started)
+        log.warning("SHIRIK_MODEL_READY sha256=%s block_ms=%d seconds=%.1f",PARODY_DIGEST,getattr(engine,"live_block_ms",BLOCK_MS),time.monotonic()-started)
     except Exception as exc:
         loading_stage="retry"
         retry_after=time.monotonic()+5
@@ -94,9 +98,8 @@ async def health():
 @app.post("/bootstrap/upload-url")
 async def bootstrap(request:Request):
     await asyncio.to_thread(bootstrap_auth,request)
-    if engine is not None:
-        raise HTTPException(409,"Already initialized")
-    return {"url":await asyncio.to_thread(upload_url),"sha256":DIGEST,"bytes":ARCHIVE_BYTES}
+    # Provision through the checksum-pinned shared voice archive only.
+    raise HTTPException(409,"Use the shared shirik archive")
 
 @app.post("/bootstrap/verify")
 async def verify(request:Request):
@@ -107,7 +110,7 @@ async def verify(request:Request):
         try:
             t=time.monotonic()
             await run_inference(get_engine)
-            return {"ready":True,"device":"cpu","sha256":DIGEST,"load_ms":round((time.monotonic()-t)*1000)}
+            return {"ready":True,"device":"cpu","sha256":PARODY_DIGEST,"load_ms":round((time.monotonic()-t)*1000)}
         except Exception:
             log.exception("Model initialization failed")
             raise HTTPException(503,"Model unavailable")
@@ -181,7 +184,14 @@ def warmup_result(ready):
     result={"ready":bool(ready),"device":"cpu"}
     if PROFILE=="bogdan":
         result.update(profile="bogdan",sha256=bogdan_store.DIGEST if ready else None)
+    else:
+        result.update(profile="parody",sha256=PARODY_DIGEST if ready else None)
     return result
+
+def negotiated(proc,request):
+    if proc is None or request.headers.get("x-rvc-short-blocks") is None:
+        return BLOCK_MS
+    return proc.negotiated_block_ms(request.headers.get("x-rvc-short-blocks"))
 
 @app.on_event("startup")
 async def check_bogdan_archive():
@@ -213,11 +223,11 @@ async def warmup(request:Request):
         start_parody()
         return {**warmup_result(False),"loading":True,"stage":loading_stage}
     if engine is not None:
-        return {**warmup_result(True),"block_ms":engine.negotiated_block_ms(request.headers.get("x-rvc-short-blocks")) if PROFILE=="bogdan" else BLOCK_MS,"adaptive_blocks":PROFILE=="bogdan"}
+        return {**warmup_result(True),"block_ms":negotiated(engine,request),"adaptive_blocks":True}
     async with lock:
         try:
             proc=await run_inference(get_engine)
-            return {**warmup_result(proc is not None),"block_ms":proc.negotiated_block_ms(request.headers.get("x-rvc-short-blocks")) if PROFILE=="bogdan" else BLOCK_MS,"adaptive_blocks":PROFILE=="bogdan"}
+            return {**warmup_result(proc is not None),"block_ms":negotiated(proc,request),"adaptive_blocks":True}
         except Exception:
             log.exception("Model initialization failed")
             raise HTTPException(503,"Model unavailable")

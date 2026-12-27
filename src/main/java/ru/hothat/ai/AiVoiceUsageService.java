@@ -31,8 +31,14 @@ public class AiVoiceUsageService {
 
     private final AiVoiceSessionRepository sessions;
 
-    @Value("${hot-hat.gpt-live.monthly-budget-usd:5.00}")
+    @Value("${HOT_HAT_GPT_LIVE_MONTHLY_BUDGET_USD:${hot-hat.gpt-live.monthly-budget-usd:5.00}}")
     private BigDecimal monthlyBudget;
+
+    @jakarta.annotation.PostConstruct
+    void reportBudget() {
+        org.slf4j.LoggerFactory.getLogger(AiVoiceUsageService.class)
+            .info("GPT-Live monthly internal budget USD {}",monthlyBudget);
+    }
     @Value("${hot-hat.gpt-live.input-usd-per-million:0}")
     private BigDecimal inputRate;
     @Value("${hot-hat.gpt-live.output-usd-per-million:0}")

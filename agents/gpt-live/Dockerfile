@@ -12,7 +12,7 @@ RUN python agent.py download-files
 # discover missing model assets only after its paid 60-second turn begins.
 RUN python -c "from livekit.plugins import silero; silero.VAD.load(min_speech_duration=0.12, min_silence_duration=0.35, activation_threshold=0.55); print('Silero VAD preload smoke PASS')"
 RUN python -m compileall -q /app && python -m unittest -q test_config test_duet_liveness test_card_prompts test_guess_guidance test_parody_pcm test_rvc_output test_voice_reference \
-    && python -c "import agent; import game_client; from livekit.agents import Agent; assert callable(Agent.default.realtime_audio_output_node); print('HOT-HAT GPT-Live import smoke PASS')"
+    && python -c "import agent; import game_client; from livekit.plugins import openai; assert callable(openai.realtime.GPTLiveModel); print(agent.live_model_id()); from livekit.agents import Agent; assert callable(Agent.default.realtime_audio_output_node); print('HOT-HAT GPT-Live import smoke PASS')"
 # Worker is always registered by name but NEVER receives game jobs unless
 # the backend dispatch flag is explicitly enabled and a room team is active.
 CMD ["python", "agent.py", "start"]

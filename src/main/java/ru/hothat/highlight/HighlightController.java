@@ -80,6 +80,15 @@ public class HighlightController {
     @Operation(summary="Посмотреть клип по публичной ссылке")
     @SecurityRequirements
     @GetMapping("/share/{token}") public ResponseEntity<Map<String,Object>> shared(@Parameter(description="Непредсказуемый токен публичной ссылки") @PathVariable String token){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(highlights.publicClip(token));}
+    @Operation(summary="Скачать готовый клип без перехода со страницы церемонии")
+    @GetMapping("/{id}/download")
+    public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> download(
+            @AuthenticationPrincipal HotHatUser user,@PathVariable String id) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .contentType(MediaType.parseMediaType("video/mp4"))
+            .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\"HOT-HAT.mp4\"")
+            .body(highlights.original(user,id));
+    }
     @Operation(summary="Скачать вертикальный MP4")
     @GetMapping("/{id}/portrait") public ResponseEntity<byte[]> portrait(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id)throws Exception{
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.parseMediaType("video/mp4")).header(HttpHeaders.CONTENT_DISPOSITION,highlights.portraitTitle(user,id)).body(highlights.portrait(user,id));

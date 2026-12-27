@@ -57,7 +57,7 @@ preparation_attempted={}
 feature_lock=threading.Lock()
 shared_features=None
 CALL_PROFILES=("vini","toretto","dasha","ghost")
-PREPARE_PROFILES=CALL_PROFILES+tuple(p for p in store.PROFILES if p not in CALL_PROFILES)
+PREPARE_PROFILES=tuple(dict.fromkeys(("toretto","vitya",*CALL_PROFILES,*store.PROFILES)))
 
 def prepare_files(profile):
     with file_locks[profile]:

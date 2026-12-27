@@ -394,7 +394,10 @@ public class GameHighlights {
         String cover=coverUrl(str(g.get("output_key")));
         if(!cover.isEmpty())d.put("cover",cover);
         d.put("savedCount",db.queryForObject("SELECT count(*) FROM hh_highlight_save WHERE game_id=?",Long.class,id));
-        d.put("saved",u!=null&&Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM hh_highlight_save WHERE game_id=? AND uid=?)",Boolean.class,id,u.uid())));
+        d.put("saved",u!=null&&Boolean.TRUE.equals(db.queryForObject("""
+            SELECT EXISTS(SELECT 1 FROM hh_highlight_save WHERE game_id=? AND uid=?)
+                OR EXISTS(SELECT 1 FROM hh_highlight_player WHERE game_id=? AND uid=? AND NOT bot)
+            """,Boolean.class,id,u.uid(),id,u.uid())));
         if(urls&&"ready".equals(g.get("status"))) {
             String key=str(g.get("output_key"));
 
@@ -416,7 +419,14 @@ public class GameHighlights {
         registered(u); if(archive&&!u.owner())throw bad("OWNER_ONLY",403);
         List<Map<String,Object>> games=archive
             ?db.queryForList("SELECT * FROM hh_highlight_game ORDER BY created_at DESC LIMIT 30 OFFSET ?",Math.max(0,offset))
-            :db.queryForList("SELECT g.* FROM hh_highlight_game g WHERE EXISTS(SELECT 1 FROM hh_highlight_save s WHERE s.game_id=g.id AND s.uid=?) OR (g.test_room AND ? AND EXISTS(SELECT 1 FROM hh_highlight_player p WHERE p.game_id=g.id AND p.uid=? AND p.auto_test_profile)) ORDER BY g.created_at DESC LIMIT 30 OFFSET ?",u.uid(),u.owner(),u.uid(),Math.max(0,offset));
+            :db.queryForList("""
+                SELECT g.* FROM hh_highlight_game g
+                 WHERE EXISTS (SELECT 1 FROM hh_highlight_player p
+                               WHERE p.game_id=g.id AND p.uid=? AND NOT p.bot)
+                    OR EXISTS (SELECT 1 FROM hh_highlight_save s
+                               WHERE s.game_id=g.id AND s.uid=?)
+                 ORDER BY g.created_at DESC,g.id DESC LIMIT 30 OFFSET ?
+                """,u.uid(),u.uid(),Math.max(0,offset));
         return games.stream().map(g->dto(g,u,false)).toList();
     }
     public Map<String,Object> save(HotHatUser u,String id) {
@@ -441,6 +451,12 @@ public class GameHighlights {
         String key=str(g.get("output_key"));
         int number=((Number)g.get("game_number")).intValue();
         return Map.of("duration",duration(key),"game_number",number,"cover",coverUrl(key),"video",store.presignGet(key,Duration.ofHours(1),"video/mp4","inline","private,max-age=300"),"download",store.presignGet(key,Duration.ofHours(1),"video/mp4",HighlightTitle.disposition(number,List.of(),false),"private,max-age=300"));
+    }
+    public org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody original(HotHatUser u,String id) {
+        Map<String,Object> g=authorized(u,id);
+        if(!"ready".equals(g.get("status")))throw bad("HIGHLIGHT_NOT_READY",409);
+        String key=str(g.get("output_key"));
+        return output -> store.copyTo(key,output);
     }
     public byte[] portrait(HotHatUser u,String id) throws Exception {
         Map<String,Object> g=authorized(u,id);

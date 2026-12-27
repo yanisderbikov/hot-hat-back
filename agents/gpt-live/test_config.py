@@ -437,7 +437,11 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("симуляцию", source)
 
     def test_correct_model_and_named_dispatch(self):
-        self.assertEqual(MODEL_ID, "openai/gpt-live-1")
+        from config import live_model_id
+        self.assertEqual(MODEL_ID, "gpt-live-1.2")
+        self.assertEqual(live_model_id({"OPENAI_API_KEY":"test"}), MODEL_ID)
+        self.assertEqual(live_model_id({}), "openai/gpt-live-1.1")
+        self.assertEqual(live_model_id({"OPENAI_API_KEY":" "}), "openai/gpt-live-1.1")
         self.assertEqual(AGENT_NAME, "hot-hat-gpt-live")
         self.assertTrue(BACKEND_MODEL)
 
