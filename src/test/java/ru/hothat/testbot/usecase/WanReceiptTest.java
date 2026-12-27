@@ -338,4 +338,98 @@ class WanReceiptTest {
             pilot.close();
         }
     }
+    private static byte[] fixture(String ext,String... args)throws Exception{
+        var file=java.nio.file.Files.createTempFile("hh-wan-scene-",ext);
+        try{
+            var cmd=new ArrayList<>(java.util.List.of("ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y"));
+            cmd.addAll(java.util.List.of(args));
+            cmd.add(file.toString());
+            var proc=new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            if(!proc.waitFor(30,TimeUnit.SECONDS)){proc.destroyForcibly();fail("fixture timeout");}
+            assertEquals(0,proc.exitValue(),new String(proc.getInputStream().readAllBytes()));
+            return java.nio.file.Files.readAllBytes(file);
+        }finally{java.nio.file.Files.deleteIfExists(file);}
+    }
+
+    @Test @Timeout(100)
+    @SuppressWarnings({"unchecked","rawtypes"})
+    void gameSyrupReachesPlayableArchiveAfterLostPostAndInterruptedDownload() throws Exception {
+        var http=mock(HttpClient.class);
+        var pilot=new NeuroReplacementPilotService(new ObjectMapper(),http);
+        try{
+            ReflectionTestUtils.setField(pilot,"key","unit");
+            ReflectionTestUtils.setField(pilot,"referencePublicOrigin","https://test.invalid");
+            var db=mock(org.springframework.jdbc.core.JdbcTemplate.class);
+            pilot.setJdbcTemplate(db);
+            var store=mock(ru.hothat.common.storage.ObjectStore.class);
+            pilot.setObjectStore(store);
+            when(store.configured()).thenReturn(true);
+            String id="order-syrup",target="neuro-replacements/game-samples/target.webm";
+            var ctor=Class.forName(NeuroReplacementPilotService.class.getName()+"$Job")
+                    .getDeclaredConstructor(String.class,String.class,String.class);
+            ctor.setAccessible(true);
+            Object job=ctor.newInstance(id,"hat-fac7edgamephoto-01","owner");
+            ReflectionTestUtils.setField(job,"sceneAssignment","syrup");
+            ReflectionTestUtils.setField(job,"sourceCameraKey",target);
+            ReflectionTestUtils.setField(job,"sourceVoiceKey",target+"-voice.wav");
+            var ids=(Map<String,String>)ReflectionTestUtils.getField(job,"providerRequests");
+            ids.put("__diag.videoModel","wan-3");
+            ids.put("character-mode","genapi-upload-video-10");
+            var files=new ConcurrentHashMap<String,byte[]>();
+            byte[] voice=fixture(".wav","-f","lavfi","-i","sine=frequency=220:sample_rate=24000","-t","6.6","-ac","1","-c:a","pcm_s16le");
+            byte[] camera=fixture(".webm","-f","lavfi","-i","testsrc2=size=320x180:rate=12","-t","10","-an","-c:v","libvpx","-deadline","realtime","-b:v","180k");
+            byte[] video=fixture(".mp4","-f","lavfi","-i","color=c=red:size=320x180:rate=24","-t","10","-an","-c:v","libx264","-preset","ultrafast","-pix_fmt","yuv420p");
+            byte[] photo=fixture(".jpg","-f","lavfi","-i","testsrc=size=320x180:rate=1","-frames:v","1","-threads","1");
+            for(int i=0;i<3;i++)files.put(target+"-photo-"+i+"-kling-still.jpg",photo);
+            when(store.get(anyString())).thenAnswer(c->files.get(c.getArgument(0,String.class)));
+            doAnswer(c->{files.put(c.getArgument(0,String.class),c.getArgument(1,byte[].class));return null;})
+                .when(store).put(anyString(),any(byte[].class),anyString());
+            when(db.update(contains("SET wan_receipt_hash"),anyString(),eq(id),eq("wan-3"))).thenReturn(1);
+            when(db.update(contains("SET wan_receipt_id"),eq("303"),anyString(),eq("303"))).thenReturn(1);
+            when(db.queryForObject(contains("EXTRACT"),eq(Long.class),eq(id))).thenReturn(5000L);
+            var paid=new ArrayList<String>();
+            var videoGets=new AtomicInteger();
+            var voiceGets=new AtomicInteger();
+            var connects=new AtomicInteger();
+            when(http.send(any(HttpRequest.class),any(HttpResponse.BodyHandler.class))).thenAnswer(c->{
+                HttpRequest req=c.getArgument(0);
+                String path=req.uri().getPath();
+                HttpResponse res=mock(HttpResponse.class);
+                when(res.statusCode()).thenReturn(200);
+                if(req.method().equals("POST")){
+                    String model=path.substring(path.lastIndexOf('/')+1);
+                    if(model.equals("gemini-tts") && connects.incrementAndGet()==1)
+                        throw new java.net.ConnectException("refused before upload");
+                    paid.add(model);
+                    if(model.equals("wan-3")){
+                        var slots=(Map<?,?>)ReflectionTestUtils.getField(pilot,"wanReceipts");
+                        assertTrue(pilot.receiveWanId((String)slots.keySet().iterator().next(),"303"));
+                        throw new java.io.IOException("connection reset");
+                    }
+                    when(res.body()).thenReturn(model.equals("gemini-tts")?"{\"request_id\":101}":"{\"request_id\":202}");
+                }else if(path.contains("/request/get/")){
+                    var media=path.substring(path.lastIndexOf('/')+1);
+                    when(res.body()).thenReturn("{\"status\":\"success\",\"result\":[\"https://cdn.gen-api.ru/"+media+"\"]}");
+                }else if(path.equals("/303")){
+                    if(videoGets.incrementAndGet()==1)throw new java.io.EOFException();
+                    when(res.body()).thenReturn(video);
+                }else{
+                    assertTrue(path.equals("/101")||path.equals("/202"),path);
+                    voiceGets.incrementAndGet();
+                    when(res.body()).thenReturn(voice);
+                }
+                return res;
+            });
+            ReflectionTestUtils.invokeMethod(pilot,"processGenApiVisualReference",job,camera,"video/webm",voice,"audio/wav");
+            assertEquals("ready",ReflectionTestUtils.getField(job,"state"),String.valueOf(ReflectionTestUtils.getField(job,"error")));
+            assertEquals(java.util.List.of("gemini-tts","chatterbox-speech","wan-3"),paid);
+            assertEquals("303",ids.get("wan-3"));
+            assertEquals("CONNECTION_RESET",ids.get("__diag.wanTransport"));
+            assertEquals(2,videoGets.get());
+            assertEquals(2,voiceGets.get());
+            byte[] result=files.get("neuro-replacements/owner/"+id+".mp4");
+            assertNotNull(result);
+            ReflectionTestUtils.invokeMethod(pilot,"verifyPlayableMp4",result,10);
+        }finally{pilot.close();}
+    }
 }

@@ -353,7 +353,7 @@ public class GameNeuroService {
             Object x=pilotStatus.get("stage");if(x!=null)stage=String.valueOf(x);
             boolean delayed=clock.millis()-o.created()>=360000L;
             out.put("delayed",delayed);
-            out.put("stage",delayed?"Дольше 6 минут · проверяем результат в фоне":stage);
+            out.put("stage",stage); // Keep the real stage visible even beyond the estimate.
             out.put("etaSeconds",waiting||delayed?0:Math.max(0,estimateSeconds-(clock.millis()-o.created())/1000));
         }
         return out;

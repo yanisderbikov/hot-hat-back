@@ -153,6 +153,15 @@ class GameNeuroBurstTest {
                 }
                 var ids=new ArrayList<String>();
                 for(var f:results)ids.add(f.get(20,TimeUnit.SECONDS));
+                // Distinct senders may share a target. Even an unlimited sender
+                // cannot start a second order until the first has left the queue.
+                if(mixed){
+                    var second=assertThrows(ApiException.class,()->transaction.execute(txStatus->
+                            service.order(users.get(0),room,UUID.randomUUID().toString(),"syrup",target.uid(),null)));
+                    assertEquals("NEURO_GAME_BUSY",second.getCode());
+                    assertEquals(1,db.queryForObject("SELECT count(*) FROM neuro_game_order WHERE room_id=? AND requester_uid=? AND state IN ('queued','capturing','starting','processing')",
+                            Integer.class,room,users.get(0).uid()));
+                }
                 if(prepare){
                     if(wave==0){
                         if(mixed){
