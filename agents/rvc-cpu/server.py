@@ -73,12 +73,43 @@ def get_engine():
         loading_stage="ready"
     return engine
 
+# A Railway wake can coincide with CPU-heavy application startup. Recheck
+# only sluggish profiles after load settles. Stop between probes on demand.
+idle_check=None
+audio_requested=False
+
+async def check_idle_model(candidate):
+    global audio_requested
+    await asyncio.sleep(15)
+    if candidate is not engine or candidate.streams or lock.locked():return
+    async with lock:
+        audio_requested=False
+        def yield_on_live():
+            if audio_requested:raise InterruptedError()
+        candidate.before_probe=yield_on_live
+        try:
+            await run_inference(candidate.remeasure_idle)
+            log.warning("RVC_IDLE_TUNED profile=%s block_ms=%d",PROFILE,candidate.live_block_ms)
+        except InterruptedError:
+            pass
+        except Exception:
+            log.exception("RVC_IDLE_TUNE_SKIPPED")
+        finally:
+            candidate.before_probe=None
+
+def tune_when_idle():
+    global idle_check
+    if getattr(engine,"live_block_ms",0)>=560 and hasattr(engine,"remeasure_idle"):
+        if idle_check is None or idle_check.done():
+            idle_check=asyncio.create_task(check_idle_model(engine))
+
 async def load_parody():
     global loading_stage,retry_after
     started=time.monotonic()
     try:
         async with lock:
             await run_inference(get_engine)
+        tune_when_idle()
         log.warning("SHIRIK_MODEL_READY sha256=%s block_ms=%d seconds=%.1f",PARODY_DIGEST,getattr(engine,"live_block_ms",BLOCK_MS),time.monotonic()-started)
     except Exception as exc:
         loading_stage="retry"
@@ -209,6 +240,7 @@ async def check_bogdan_archive():
             started=time.monotonic()
             async with lock:
                 await run_inference(get_engine)
+            tune_when_idle()
             log.warning("BOGDAN_MODEL_READY sha256=%s elapsed_ms=%d block_ms=%d",bogdan_store.DIGEST,round((time.monotonic()-started)*1000),engine.live_block_ms)
         except Exception as error:
             code=getattr(error,"response",{}).get("Error",{}).get("Code","")
@@ -259,6 +291,7 @@ async def bootstrap_convert(request:Request):
     return await convert_block(request)
 
 async def convert_block(request:Request):
+    global audio_requested
     try:
         rate=int(request.headers.get("x-sample-rate",""))
         seq=int(request.headers.get("x-sequence",""))
@@ -279,6 +312,7 @@ async def convert_block(request:Request):
         raise HTTPException(400,"Wrong block size")
     # Two browser requests may be in flight across the WAN. Preserve RVC
     # stream order even when HTTP requests reach this worker out of order.
+    audio_requested=True
     deadline=time.monotonic()+6
     while True:
         try:
@@ -300,7 +334,7 @@ async def convert_block(request:Request):
             pcm=await run_inference(proc.process,stream,seq,rate,bytes(raw))
             elapsed=round((time.monotonic()-started)*1000)
             proc.observe_live_cost(ms,elapsed)
-            if elapsed>ms:log.warning("BOGDAN_BLOCK_SLOW frame_ms=%d compute_ms=%d",ms,elapsed)
+            if elapsed>ms:log.warning("RVC_BLOCK_SLOW profile=%s frame_ms=%d compute_ms=%d",PROFILE,ms,elapsed)
             return Response(pcm,media_type="application/octet-stream",headers={"X-RVC-Compute-Ms":str(elapsed)})
         except ValueError:
             raise HTTPException(400,"Invalid stream")

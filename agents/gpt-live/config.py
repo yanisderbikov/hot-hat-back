@@ -1,4 +1,4 @@
-"""HOT-HAT GPT-Live 1 voice worker settings. Pure Python; safe to unit-test offline."""
+"""HOT-HAT GPT-Live voice worker settings. Pure Python; safe to unit-test offline."""
 from dataclasses import dataclass
 import os
 
@@ -50,7 +50,7 @@ BACKEND_INSTRUCTIONS = (
     "matching, tools or request errors. When an answer is not confirmed, "
     "stay in character, keep explaining with a different kind of clue. "
     "For a partially guessed compound answer, affirm ONLY the correctly "
-    "identified concept and ask for the missing modifier; never claim "
+    "identified concept and hint at the missing modifier; never claim "
     "a full score without the server confirming the COMPLETE answer. "
 )
 
@@ -74,7 +74,7 @@ DUET_BACKEND_INSTRUCTIONS = (
     "The guesser must SPEAK a concrete Russian "
     "guess AS SOON AS it knows the answer, even if it INTERRUPTS the "
     "explainer mid-clue. When uncertain, use the strongest available clue for one concrete guess. "
-    "The explainer MUST respond to that question before changing topic. "
+    "The explainer responds to the guess with the most useful missing trait. "
     "When a component of a compound answer was guessed, keep building "
     "on it rather than asking for an unrelated new clue. "
     "Never repeat robotic requests for another hint. "

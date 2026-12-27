@@ -1,4 +1,4 @@
-"""HOT-HAT: explicit per-active-team GPT-Live 1 with server-authoritative game tools.
+"""HOT-HAT: explicit per-active-team GPT-Live with server-authoritative game tools.
 
 This worker NEVER joins a room automatically and never starts an inference
 session unless HOT_HAT_GPT_LIVE_ENABLED=true AND a valid server-dispatched
@@ -12,7 +12,6 @@ import inspect
 import json
 import logging
 import os
-import re
 import time
 from types import SimpleNamespace
 
@@ -203,6 +202,22 @@ def _ai_committed_to_explaining(phrase: str) -> bool:
         r"объясняю|начну|начинаю)|давай я|я первый|"
         r"сейчас объясню|беру на себя|"
         r"(?:ладно|хорошо|окей|да),? (?:я )?начинаю)\b",text))
+
+
+def build_voice_model(voice,mode,options):
+    model_id = live_model_id()
+    if model_id == MODEL_ID:
+        from livekit.plugins import openai
+        factory = openai.realtime.GPTLiveModel
+        kwargs = {}
+        if "speech_eagerness" in inspect.signature(factory).parameters:
+            kwargs["speech_eagerness"] = "high" if mode == "game" else "medium"
+        llm = factory(model=model_id, voice=voice, responses_options=options, **kwargs)
+    else:
+        llm = inference.DuplexModel(model=model_id, voice=voice,
+                                    extra_kwargs={"responses_options": options})
+    logger.info("GPT-Live session model=%s mode=%s", model_id, mode)
+    return llm
 
 
 class HotHatPlayer(Agent):
@@ -630,18 +645,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                  else BACKEND_INSTRUCTIONS) + (" " + ZHRIK_BACKEND_STYLE if agent.parody_voice else "")
                 + (" Descriptive acting observations from the audio reference: "+str(initial.get("preparedStyle") or "")[:600] if agent.parody_voice else ""),
         }
-        model_id = live_model_id()
-        if model_id == MODEL_ID:
-            from livekit.plugins import openai
-            factory = openai.realtime.GPTLiveModel
-            kwargs = {}
-            if "speech_eagerness" in inspect.signature(factory).parameters:
-                kwargs["speech_eagerness"] = "high" if mode == "game" else "medium"
-            llm = factory(model=model_id, voice=voice, responses_options=options, **kwargs)
-        else:
-            llm = inference.DuplexModel(model=model_id, voice=voice,
-                                        extra_kwargs={"responses_options": options})
-        logger.info("GPT-Live session model=%s mode=%s", model_id, mode)
+        llm = build_voice_model(voice,mode,options)
         session = AgentSession(
             **duet_turn_settings,
             vad=ctx.proc.userdata["vad"],
@@ -1267,16 +1271,16 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 "missing_modifier": (
                     "Ты уже правильно определил ОСНОВНОЙ ПРЕДМЕТ "
                     "составного ответа, но не его обязательную разновидность. "
-                    "НЕ начинай искать новый предмет. Спроси о его "
+                    "НЕ начинай искать новый предмет. Подумай о его "
                     "состоянии, материале, цвете, способе приготовления "
                     "или виде и предложи ПОЛНОЕ словосочетание."),
                 "missing_object": (
                     "Ты назвал верный ПРИЗНАК составного ответа, но ещё "
-                    "не сам предмет. Спроси, что это за объект, или "
+                    "не сам предмет. Сразу "
                     "предложи предмет с уже названным признаком."),
                 "partial": (
                     "Часть твоей версии близка к ответу. Доработай "
-                    "эту версию уточняющим вопросом; не начинай "
+                    "эту версию по следующей зацепке. Не начинай "
                     "поиск сначала и не проси новую подсказку шаблоном."),
             }[kind]
             agent.duplex_session.append_thinking(suggestion)
@@ -1859,7 +1863,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                              "назначена заранее; не обсуждай и не меняй её. "
                              "Дождись активного хода."
                              if is_duo else
-                             "Сейчас выбор роли. Спроси, кто объясняет. "
+                             "Выбор роли. Молча жди решения человека. "
                              "Если человек говорит, что объясняешь ты, "
                              "вызови choose_to_explain и только затем объясняй.")
                         )

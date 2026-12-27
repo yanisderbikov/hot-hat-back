@@ -23,6 +23,23 @@ class ParodyStartupTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ready["block_ms"],200)
             self.assertEqual(ready["sha256"],server.voices_store.spec("shirik")["sha256"])
 
+    async def test_idle_recheck_yields_to_conversion_before_next_probe(self):
+        import unittest.mock
+        proc=Mock(streams={})
+        probes=[]
+        def measure():
+            proc.before_probe()
+            probes.append(1)
+            server.audio_requested=True
+            proc.before_probe()
+            probes.append(2)
+        proc.remeasure_idle.side_effect=measure
+        with patch.multiple(server,engine=proc,lock=asyncio.Lock(),audio_requested=False), \
+             patch.object(asyncio,"sleep",new=unittest.mock.AsyncMock()):
+            await server.check_idle_model(proc)
+        self.assertEqual(probes,[1])
+        self.assertIsNone(proc.before_probe)
+
     async def test_simultaneous_polls_and_wake_share_one_model(self):
         gate=threading.Event()
         def load():

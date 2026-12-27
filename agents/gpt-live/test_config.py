@@ -14,6 +14,20 @@ class SettingsTests(unittest.TestCase):
         self.assertNotIn('            import inspect',source)
         self.assertIn('if (not is_duo and not scripted_partner',source)
 
+    def test_both_voice_providers_construct_offline(self):
+        from unittest.mock import patch
+        from agent import build_voice_model
+        import os
+        for key,version in (("", "openai/gpt-live-1.1"),("fixture","gpt-live-1.2")):
+            with patch.dict(os.environ,OPENAI_API_KEY=key,LIVEKIT_URL="wss://test.invalid",
+                            LIVEKIT_API_KEY="fixture",LIVEKIT_API_SECRET="fixture"):
+                llm=build_voice_model("stone","game",{"model":BACKEND_MODEL,"instructions":"Тест."})
+                self.assertTrue(callable(llm.session))
+                from config import live_model_id
+                self.assertEqual(live_model_id(),version)
+        source=Path(__file__).with_name("agent.py").read_text()
+        self.assertNotIn("Спроси, кто объясняет",source)
+
     def test_disabled_by_default(self):
         settings = read_settings({})
         self.assertFalse(settings.enabled)
