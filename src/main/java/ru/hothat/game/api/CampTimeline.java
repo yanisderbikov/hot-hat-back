@@ -58,6 +58,16 @@ public final class CampTimeline {
     public record Spray(int game,String id,double x,double y,boolean stop) {}
     public record Jet(String roomId,int game,String id,String targetUid,double x,double y,boolean stop,long tick) {}
     private final Map<String,Long> sprays=new LinkedHashMap<>(64,.75f,true);
+    // Short redundancy for an out-of-order or lost live water command. Keep
+    // only accepted game actions, bounded by match count, tick and queue size.
+    private final Map<String,Deque<Jet>> recent=new LinkedHashMap<>(16,.75f,true);
+    public synchronized List<Jet> recentJets(MatchState m,long now){
+        var jets=recent.get(m.getRoomId()+":"+m.getGameNumber());
+        if(jets==null)return List.of();
+        long from=(now-m.getSceneEpochMs())*60/1000-90;
+        while(!jets.isEmpty()&&jets.getFirst().tick()<from)jets.removeFirst();
+        return List.copyOf(jets);
+    }
     public synchronized Jet spray(MatchState m,HotHatUser u,Spray r,long now){
         if(!m.isSabotageMode()||m.isPaused()||!m.isNeuroHuman(u.uid())||r.game()!=m.getGameNumber()
                 ||!(r.x()>=0&&r.x()<=1&&r.y()>=0&&r.y()<=1))throw ApiException.of("WEAPON_INVALID",400);
@@ -69,7 +79,12 @@ public final class CampTimeline {
         sprays.put(c.id(),now);
         if(sprays.size()>256)sprays.remove(sprays.keySet().iterator().next());
         long tick=(now+280-m.getSceneEpochMs())*60/1000+1;
-        return new Jet(m.getRoomId(),r.game(),c.id(),u.uid(),r.x(),r.y(),r.stop(),tick);
+        var jet=new Jet(m.getRoomId(),r.game(),c.id(),u.uid(),r.x(),r.y(),r.stop(),tick);
+        var jets=recent.computeIfAbsent(m.getRoomId()+":"+r.game(),k->new ArrayDeque<>());
+        if(recent.size()>256)recent.remove(recent.keySet().iterator().next());
+        if(jets.size()>=96)jets.removeFirst();
+        jets.addLast(jet);
+        return jet;
     }
     public synchronized List<Cue> current(MatchState state,long now){
         var ledger=games.get(state.getRoomId()+":"+state.getGameNumber());

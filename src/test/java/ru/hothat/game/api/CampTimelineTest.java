@@ -29,6 +29,31 @@ class CampTimelineTest {
         var spray=new CampTimeline.Spray(2,id,.41,.82,false);
         assertThrows(ApiException.class,()->timeline.spray(m,owner,spray,16000L));
         var defender=new HotHatUser("target","","",false,false,false);
-        assertTrue(timeline.spray(m,defender,spray,16000L).tick()>900L);
+        var jet=timeline.spray(m,defender,spray,16000L);
+        assertTrue(jet.tick()>900L);
+        assertEquals(List.of(jet),timeline.recentJets(m,17100L));
+        m.setGameNumber(3);
+        assertTrue(timeline.recentJets(m,17100L).isEmpty());
+        m.setGameNumber(2);
+        assertTrue(timeline.recentJets(m,18000L).isEmpty());
+    }
+
+    @Test void pollBracketsStoreDelayEvenBeforeTheFirstWorldFrame(){
+        var m=new MatchState("hat-0123456789abcdef",true,false,false,Set.of(),60);
+        m.setPhase(MatchPhase.ACTIVE);
+        m.setGameNumber(2);
+        m.setSceneEpochMs(1000L);
+        var clock=org.mockito.Mockito.mock(java.time.Clock.class);
+        org.mockito.Mockito.when(clock.millis()).thenReturn(4010L,4290L,4295L);
+        var matches=org.mockito.Mockito.mock(ru.hothat.game.store.MatchStore.class);
+        org.mockito.Mockito.when(matches.read(m.getRoomId())).thenReturn(m);
+        var api=new RoomSceneController(matches,new CampTimeline(),null,null,clock);
+        var player=new HotHatUser("sender","","",true,true,false);
+        var batch=api.poll(player,m.getRoomId(),2,0);
+        assertEquals(1000L,batch.epoch());
+        assertEquals(4010L,batch.receivedMs());
+        assertEquals(4295L,batch.serverNowMs());
+        assertTrue(batch.jets().isEmpty());
+        assertEquals(0,api.poll(player,m.getRoomId(),3,0).epoch());
     }
 }

@@ -51,7 +51,11 @@ public class RoomSceneController {
     private final Map<String,Feed> feeds = new LinkedHashMap<>(16,.75f,true);
     public record Publish(int game, String kind, String to, String payload) {}
     public record Frame(long seq, long at, String uid, String kind, String to, String payload) {}
-    public record Update(long cursor, List<Frame> frames, List<SabotageEvent> events,List<CampTimeline.Cue> cues,long epoch) {}
+    // Both stamps are in the same clock domain as the scene epoch. Clients
+    // can remove time spent waiting for the match store from round-trip time.
+    public record Update(long cursor, List<Frame> frames, List<SabotageEvent> events,
+                         List<CampTimeline.Cue> cues, long epoch, long receivedMs,
+                         long serverNowMs, List<CampTimeline.Jet> jets) {}
     private static final class Feed {
         final Deque<Frame> actions = new ArrayDeque<>();
         final Map<String,Frame> latest = new HashMap<>();
@@ -95,24 +99,26 @@ public class RoomSceneController {
     @PreAuthorize("@gameAuthz.isMemberOrSpectator(#roomId)")
     public Update poll(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,
                        @RequestParam int game,@RequestParam(defaultValue="0") long after){
+        long received=clock.millis();
         var state=matches.read(roomId);
         long now=clock.millis();
-        if(!state.getPhase().live()||state.getGameNumber()!=game)return new Update(0,List.of(),List.of(),List.of(),0);
+        if(!state.getPhase().live()||state.getGameNumber()!=game)return new Update(0,List.of(),List.of(),List.of(),0,received,now,List.of());
         var events=state.getRecentEvents().stream().filter(e->e.gameNumber()==game&&e.visibleTo(user.uid())
             &&!SabotageEvent.RECORD_TYPE.equals(e.type())&&e.createdAtMs()+Math.max(3000,e.durationMs())>now
             &&(state.getTurnStartedAtMs()==null||state.getTurnStartedAtMs()<=e.createdAtMs())).toList();
         var cues=timeline.current(state,now);
+        var jets=timeline.recentJets(state,now);
         synchronized(feeds){
             long cursor=sequence.get();
             long since=after>cursor?0:after;
             Feed feed=feeds.get(roomId+":"+game);
-            if(feed==null)return new Update(cursor,List.of(),events,cues,state.getSceneEpochMs());
+            if(feed==null)return new Update(cursor,List.of(),events,cues,state.getSceneEpochMs(),received,clock.millis(),jets);
             feed.expire(now);
             var frames=java.util.stream.Stream.concat(feed.latest.values().stream(),feed.actions.stream())
                 .filter(f->f.seq()>since&&!user.uid().equals(f.uid())&&
                     (f.to()==null||f.to().isEmpty()||user.uid().equals(f.to())))
                 .sorted(Comparator.comparingLong(Frame::seq)).toList();
-            return new Update(cursor,frames,events,cues,state.getSceneEpochMs());
+            return new Update(cursor,frames,events,cues,state.getSceneEpochMs(),received,clock.millis(),jets);
         }
     }
 }
