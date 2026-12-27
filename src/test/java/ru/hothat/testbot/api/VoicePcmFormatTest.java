@@ -3,6 +3,16 @@ import org.junit.jupiter.api.Test;
 import ru.hothat.config.ApiException;
 import static org.junit.jupiter.api.Assertions.*;
 class VoicePcmFormatTest {
+    @Test void cachedPreflightNeverOverridesLegacySequence(){
+        assertEquals(23,VoicePcmFormat.sequence(23,null));
+        assertEquals(23,VoicePcmFormat.sequence(0,"23"));
+        assertThrows(ApiException.class,()->VoicePcmFormat.sequence(2,"23"));
+        assertThrows(ApiException.class,()->VoicePcmFormat.sequence(0,"-1"));
+        assertThrows(ApiException.class,()->VoicePcmFormat.sequence(0,"1024"));
+        var warm=VoicePcmFormat.gameWarmup(org.springframework.http.ResponseEntity.ok(new byte[]{1}));
+        assertEquals("1",warm.getHeaders().getFirst("X-HH-Sequence"));
+        assertArrayEquals(new byte[]{1},warm.getBody());
+    }
     @Test void onlyNegotiatedOrLegacySizeAccepted(){
         for(int rate:new int[]{16000,24000,32000,40000,48000}){
             int full=rate*800/1000*2;

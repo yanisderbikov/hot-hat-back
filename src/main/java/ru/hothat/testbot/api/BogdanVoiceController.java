@@ -147,13 +147,14 @@ public class BogdanVoiceController {
     public ResponseEntity<byte[]> gameWarmup(@AuthenticationPrincipal HotHatUser user,
             @PathVariable String roomId,@PathVariable String eventId) {
         gameStream(user,roomId,eventId);
-        return proxy("/warmup",new byte[0],2048,false,null,0,0);
+        return VoicePcmFormat.gameWarmup(proxy("/warmup",new byte[0],2048,false,null,0,0));
     }
 
     @PostMapping(value="/game/bogdan/{roomId}/{eventId}/convert",consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
     public ResponseEntity<byte[]> gameConvert(@AuthenticationPrincipal HotHatUser user,
             @PathVariable String roomId,@PathVariable String eventId,
             @RequestParam int sampleRate,@RequestParam int sequence,HttpServletRequest request) throws IOException {
+        sequence=VoicePcmFormat.sequence(sequence,request.getHeader("X-HH-Sequence"));
         String stream=microphoneStream(gameStream(user,roomId,eventId),request.getParameter("streamId"));
         if(!RATES.contains(sampleRate)||sequence<0||sequence>=VoicePcmFormat.maxAdaptiveGameSequence(sampleRate,request.getContentLengthLong()))
             throw ApiException.of("RVC_INVALID_BLOCK",400);

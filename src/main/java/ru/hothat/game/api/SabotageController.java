@@ -92,7 +92,12 @@ public class SabotageController {
         if (request.type() == WeaponType.NEGATIVE || request.type() == WeaponType.REPLACEMENT) {
             throw ApiException.of("WEAPON_REMOVED",409);
         }
-        return ResponseEntity.status(HttpStatus.CREATED).body(useWeapon.run(user, roomId, request));
+        var result=useWeapon.run(user, roomId, request);
+        if(result!=null && result.event()!=null && String.valueOf(result.event().type()).startsWith("voice_"))
+            org.slf4j.LoggerFactory.getLogger(SabotageController.class).info(
+                "GAME_VOICE_ACCEPTED room={} event={} model={} durationMs={}",roomId,result.event().eventId(),
+                result.event().type(),result.event().durationMs());
+        return ResponseEntity.status(HttpStatus.CREATED).body(result);
     }
 
     @Operation(summary = "Заказать съёмку клипа Подмены",
