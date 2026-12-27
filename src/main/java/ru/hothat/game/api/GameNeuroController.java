@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import ru.hothat.config.HotHatUser;
 import ru.hothat.game.usecase.GameNeuroService;
+import ru.hothat.game.usecase.NeuroTrace;
 import java.util.*;
 import java.io.IOException;
 
@@ -19,6 +20,13 @@ import java.io.IOException;
 @RequestMapping("/api/v2/game")
 public class GameNeuroController {
     private final GameNeuroService service;
+    @PostMapping("/{roomId}/neuro/trace")
+    @PreAuthorize("@gameAuthz.isMemberOrSpectator(#roomId)")
+    public ResponseEntity<Void> trace(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,
+            @RequestBody NeuroTrace.Batch batch){
+        NeuroTrace.record(roomId,user.uid(),batch);
+        return ResponseEntity.noContent().build();
+    }
     public record OrderRequest(String id,String preset,String targetUid,String scenario){}
     @GetMapping("/{roomId}/neuro")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
@@ -76,12 +84,12 @@ public class GameNeuroController {
     @PostMapping("/{roomId}/neuro/orders")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public Map<String,Object> order(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@RequestBody OrderRequest req){
-        return service.order(user,roomId,req.id(),req.preset(),req.targetUid(),req.scenario());
+        return NeuroTrace.action("order",roomId,user.uid(),req.id(),()->service.order(user,roomId,req.id(),req.preset(),req.targetUid(),req.scenario()));
     }
     @PostMapping("/{roomId}/neuro/orders/{id}/apply")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public Map<String,Object> apply(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id){
-        return service.apply(user,roomId,id);
+        return NeuroTrace.action("apply",roomId,user.uid(),id,()->service.apply(user,roomId,id));
     }
     public record ObservedTiming(Long elapsedMs){}
     @PostMapping("/{roomId}/neuro/orders/{id}/observed")
@@ -115,14 +123,17 @@ public class GameNeuroController {
     }
     @GetMapping("/{roomId}/neuro/orders/{id}/scene")
     @PreAuthorize("@gameAuthz.isMemberOrSpectator(#roomId)")
-    public ResponseEntity<byte[]> scene(@PathVariable String roomId,@PathVariable String id,@RequestParam String eventId){
-        return video(service.scene(roomId,id,eventId));
+    public ResponseEntity<byte[]> scene(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,@PathVariable String id,@RequestParam String eventId){
+        return NeuroTrace.action("scene",roomId,user.uid(),id,()->video(service.scene(roomId,id,eventId,user.uid())));
     }
     @PostMapping("/{roomId}/neuro/orders/{id}/scene-result")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public ResponseEntity<Void> sceneResult(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,
             @PathVariable String id,@RequestBody PlaybackResult req){
-        service.sceneResult(user,roomId,id,req.eventId(),req.played(),req.errorCode());
+        NeuroTrace.action("ack",roomId,user.uid(),id,()->{
+            service.sceneResult(user,roomId,id,req.eventId(),req.played(),req.errorCode());
+            return true;
+        });
         return ResponseEntity.noContent().build();
     }
     public record PlaybackResult(String eventId,boolean played,String errorCode){}

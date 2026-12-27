@@ -185,6 +185,7 @@ public class GameNeuroService {
             }));
         }catch(ApiException e){pilot.discardGameSample(key);throw e;}
         if(!published)pilot.discardGameSample(key);
+        else log.info("NEURO_SAMPLE room={} game={} actor={} splitVoice={}",room,game,NeuroTrace.ref(room,uid),voice!=null);
     }
 
     // Remove unused recordings from abandoned rooms, never the input of a paid job.
@@ -466,6 +467,9 @@ public class GameNeuroService {
         session.commit();
         if(ready!=null)events.publishEvent(new OrdersQueued());
         Order accepted=owned(user.uid(),id);
+        log.info("NEURO_ACCEPT room={} game={} order={} test={} preset={} requester={} target={} sample={}",
+            room,accepted.game(),accepted.id(),testOrder,accepted.preset(),NeuroTrace.ref(room,user.uid()),
+            NeuroTrace.ref(room,target),ready!=null?"ready":sharing?"collecting":"turn");
         if(testOrder)log.info("NEURO_GAME_TEST_ORDER room={} game={} order={} preset={} createdAtMs={}",room,accepted.game(),accepted.id(),accepted.preset(),accepted.created());
         return view(accepted,s,user.uid());
     }
@@ -525,8 +529,8 @@ public class GameNeuroService {
             result,finished,failureCode(status),o.id());
         if(updated==1){
             long base=o.captureFinished()==null?o.created():o.captureFinished();
-            log.info("NEURO_GAME_TIMING test={} state={} readyOnOrder={} waitForSampleMs={} queueMs={} generationMs={} orderToResultMs={}",
-                o.testOrder(),result,o.captureDeadline()==null,
+            log.info("NEURO_GAME_TIMING room={} game={} order={} failure={} test={} state={} readyOnOrder={} waitForSampleMs={} queueMs={} generationMs={} orderToResultMs={}",
+                o.room(),o.game(),o.id(),failureCode(status),o.testOrder(),result,o.captureDeadline()==null,
                 o.captureFinished()==null&&o.captureDeadline()!=null?null:Math.max(0L,base-o.created()),
                 o.started()==null?null:Math.max(0,o.started()-base),
                 o.started()==null?null:Math.max(0,finished.getTime()-o.started()),Math.max(0,finished.getTime()-o.created()));
@@ -609,7 +613,11 @@ public class GameNeuroService {
                      AND j.state='ready' AND j.final_video_key IS NOT NULL)
             """);
         // Completion is reported after the full clip, with room for a delayed/retried ACK.
-        db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL,playback_failure_code='NEURO_PLAYBACK_NO_ACK' WHERE applied_at < now()-interval '30 seconds' AND played_at IS NULL");
+        for(String timedOut:db.queryForList("""
+            UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL,playback_failure_code='NEURO_PLAYBACK_NO_ACK'
+             WHERE applied_at < now()-interval '30 seconds' AND played_at IS NULL RETURNING id
+            """,String.class))
+            log.warn("NEURO_NO_ACK order={} timeoutMs=30000",timedOut);
         for(Order o:query("WHERE state='capturing' AND capture_deadline_at<=now() ORDER BY created_at LIMIT 100"))
             finish(o,"failed",Map.of("error","NEURO_GAME_CAPTURE_TIMEOUT"));
         for(Order o:query("WHERE state IN ('starting','processing') ORDER BY created_at LIMIT 100")){
@@ -683,11 +691,21 @@ public class GameNeuroService {
         if(!o.room().equals(room)||o.game()!=s.getGameNumber())throw ApiException.of("NEURO_GAME_EXPIRED",409);
         if(o.applied()!=null)return view(o,s,user.uid());
         if(!"ready".equals(o.state()))throw ApiException.of("NEURO_GAME_NOT_READY",409);
-        SabotageEvent event=sabotage.fireNeuro(s,session.player(user.uid()),o.id(),o.target());
+        SabotageEvent event;
+        try{event=sabotage.fireNeuro(s,session.player(user.uid()),o.id(),o.target());}
+        catch(ApiException rejected){
+            long now=clock.millis();
+            log.info("NEURO_BLOCK order={} phase={} paused={} targetActive={} requesterActive={} turnMs={} conflict={}",
+                o.id(),s.getPhase(),s.isPaused(),s.activeRoster().contains(o.target()),s.activeRoster().contains(o.requester()),
+                TurnRules.remainingMs(s,now),SabotageEngine.hasConflictingEffect(s,now));
+            throw rejected;
+        }
         if(db.update("UPDATE neuro_game_order SET applied_at=now(),applied_event_id=?,playback_attempts=playback_attempts+1,playback_failure_code=NULL WHERE id=? AND state='ready' AND applied_at IS NULL",event.id(),o.id())!=1)
             throw ApiException.of("NEURO_GAME_ALREADY_USED",409);
         session.commit();events.publishEvent(new MatchEvents.SabotageApplied(room,event));
         Order applied=owned(user.uid(),id);
+        log.info("NEURO_SHOT room={} game={} order={} event={} turnMs={} attempt={}",room,o.game(),o.id(),event.id(),
+            TurnRules.remainingMs(s,clock.millis()),applied.playbackAttempts());
         if(applied.testOrder())log.info("NEURO_GAME_TEST_APPLY room={} game={} order={} event={} appliedAtMs={}",
             room,applied.game(),applied.id(),event.id(),applied.applied());
         return view(applied,s,user.uid());
@@ -703,7 +721,9 @@ public class GameNeuroService {
 
     // Room members can fetch a shot only during its live turn. Preview and
     // history remain private, and the storage key never reaches the browser.
-    public byte[] scene(String room,String id,String eventId){
+    public byte[] scene(String room,String id,String eventId){return scene(room,id,eventId,null);}
+    public byte[] scene(String room,String id,String eventId,String viewer){
+        long started=System.nanoTime();
         MatchState s=matches.read(room);
         Order o=query("WHERE id=? AND room_id=? AND applied_event_id=? AND applied_at IS NOT NULL",
             validId(id),room,eventId).stream().findFirst().orElseThrow(()->ApiException.of("NEURO_GAME_NOT_FOUND",404));
@@ -715,7 +735,12 @@ public class GameNeuroService {
                 &&Objects.equals(s.getTurnId(),e.recordedTurnId())
                 &&e.createdAtMs()<=now&&now<e.createdAtMs()+e.durationMs()))
             throw ApiException.of("NEURO_GAME_NOT_APPLICABLE",409);
-        return pilot.gamePhotoVideo(o.requester(),o.id());
+        byte[] body=pilot.gamePhotoVideo(o.requester(),o.id());
+        if(viewer!=null)log.info("NEURO_SCENE order={} event={} actor={} role={} bytes={} readMs={}",
+            o.id(),NeuroTrace.event(eventId),NeuroTrace.ref(room,viewer),
+            o.target().equals(viewer)?"target":o.requester().equals(viewer)?"requester":"viewer",
+            body==null?0:body.length,(System.nanoTime()-started)/1000000L);
+        return body;
     }
 
     /** Only the selected, consenting target publishes the clip via existing LiveKit replacement. */
@@ -747,6 +772,9 @@ public class GameNeuroService {
             .orElseThrow(()->ApiException.of("NEURO_GAME_NOT_FOUND",404));
         if(!Objects.equals(o.appliedEvent(),eventId)||o.game()!=s.getGameNumber()||o.applied()==null)
             throw ApiException.of("NEURO_GAME_NOT_APPLICABLE",409);
+        log.info("NEURO_ACK order={} event={} role={} played={} code={} elapsedMs={} alreadyDone={}",o.id(),
+            NeuroTrace.event(eventId),o.target().equals(user.uid())?"target":"requester",played,NeuroTrace.code(errorCode),
+            Math.max(0,clock.millis()-o.applied()),o.played()!=null);
         if(o.played()!=null)return;
         if(shared && played){
             // The match row serializes both ACKs. Repeated requests cannot

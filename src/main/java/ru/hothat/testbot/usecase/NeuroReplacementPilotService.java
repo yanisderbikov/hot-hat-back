@@ -4115,7 +4115,8 @@ public class NeuroReplacementPilotService {
                 : "Проверка длины TTS до Chatterbox и Kling";
         checkpoint(job);
         double maxTempo=(songNativeMode(job)||photoNativeMode(job))?MAX_NATIVE_SONG_SPEECH_TEMPO:MAX_SAFE_SPEECH_TEMPO;
-        byte[] line=gamePhotoMode(job)?downloadGameResult(tts,MAX_VOICE_BYTES):null;
+        gameStep(job,"verify_tts");
+        byte[] line=gamePhotoMode(job)?downloadGameResult(job,tts,MAX_VOICE_BYTES):null;
         byte[] refVoice=gameMedia(job,()->{
             if(line==null)verifyExpressiveSpeechDuration(tts,scene,maxTempo);
             else verifySpeechBytes(line,scene,maxTempo);
@@ -4133,7 +4134,8 @@ public class NeuroReplacementPilotService {
                 ? "Проверка полного голоса и темпа перед Wan 3"
                 : "Проверка полного голоса и темпа до Kling";
         checkpoint(job);
-        byte[] verified=gamePhotoMode(job)?downloadGameResult(transferred,MAX_VOICE_BYTES):null;
+        gameStep(job,"verify_voice");
+        byte[] verified=gamePhotoMode(job)?downloadGameResult(job,transferred,MAX_VOICE_BYTES):null;
         double tempo=gameMedia(job,()->verified==null?verifyExpressiveSpeechDuration(transferred,scene,maxTempo):
                 verifySpeechBytes(verified,scene,maxTempo));
         return new NeuroVoiceReady(transferred,tempo,verified);
@@ -4142,20 +4144,26 @@ public class NeuroReplacementPilotService {
     /** Serialize native game finalization and preserve the original billable ID. */
     private void finishGamePhotoWan(Job job, NeuroScenePlan scene, byte[] camera,
                                     String cameraMime, String videoUrl) throws Exception {
+        gameStep(job,"media_queued");
         gameFinalizationPermit.acquire();
         try {
+            gameStep(job,"read_paid_video");
             String prefix="neuro-replacements/"+job.ownerUid+"/"+job.id;
             byte[] acting;
             try{acting=objectStore.get(prefix+"-paid-kling.mp4");}
             catch(Exception missing){acting=null;}
             if(acting==null||acting.length<256){
-                acting=downloadGameResult(videoUrl,MAX_RESULT_BYTES);
+                gameStep(job,"download_video");
+                acting=downloadGameResult(job,videoUrl,MAX_RESULT_BYTES);
+                gameStep(job,"validate_video");
                 MediaProbe media=probeMp4(acting);
                 if(!media.video||media.seconds<scene.durationSeconds()-0.8||
                         media.seconds>scene.durationSeconds()+0.8||media.seconds>10.05)
                     throw new IOException("NEURO_GENAPI_REFERENCE_VIDEO_DURATION_INVALID "+media.seconds);
+                gameStep(job,"save_original");
                 objectStore.put(prefix+"-paid-kling.mp4",acting,"video/mp4");
             }
+            gameStep(job,"compare_source");
             job.stage="Проверяю и сохраняю уже оплаченное видео";
             checkpoint(job);
             double copy=measureSourceCopySsim(camera,cameraMime,acting,job.startSeconds);
@@ -4163,13 +4171,16 @@ public class NeuroReplacementPilotService {
                 throw new IOException("NEURO_GENAPI_REFERENCE_COPIED_SOURCE "+copy);
             // Keep the exact target-specific dialogue submitted for lip sync. The
             // video model may synthesize a different voice in its own soundtrack.
+            gameStep(job,"mux_audio");
             acting=muxWanAndVoice(acting,objectStore.get(prefix+"-lipsync-voice.wav"),scene.durationSeconds());
+            gameStep(job,"verify_final");
             verifyPlayableMp4(acting,scene.durationSeconds());
             if(probeMp4(acting).seconds>10.0)acting=capGamePhotoDuration(acting);
             MediaProbe finalMedia=probeMp4(acting);
             if(finalMedia.seconds>10.0)throw new IOException("NEURO_GAME_RESULT_OVER_TEN_SECONDS");
             if(!finalMedia.audio)throw new IOException("NEURO_NATIVE_WAN_AUDIO_MISSING");
             String finalKey=prefix+".mp4";
+            gameStep(job,"save_final");
             objectStore.put(finalKey,acting,"video/mp4");
             job.finalVideo=videoUrl;
             job.finalVideoKey=finalKey;
@@ -4178,6 +4189,7 @@ public class NeuroReplacementPilotService {
             job.error=null;
             checkpoint(job);
             rememberClip(finalKey,acting);
+            LOG.info("NEURO_ARCHIVE order={} bytes={} audio={} duration={}",job.id,acting.length,finalMedia.audio,finalMedia.seconds);
         } finally {gameFinalizationPermit.release();}
     }
 
@@ -4278,6 +4290,7 @@ public class NeuroReplacementPilotService {
                 if(!usingWan || preparedVoice==null)
                     throw new IOException("NEURO_NATIVE_WAN_AND_VOICE_REQUIRED");
                 // Use the complete aligned WAV BEFORE the expensive video POST.
+                gameStep(job,"align_voice");
                 NeuroVoiceReady audioReady=preparedVoice;
                 String speech=gameMedia(job,()->audioReady.verifiedGameAudio()==null
                         ?alignSpeechToActingTimeline(job,audioReady.audioUrl(),scene,audioReady.tempo())
@@ -4297,6 +4310,7 @@ public class NeuroReplacementPilotService {
                     String.valueOf(scene.durationSeconds()));
             checkpoint(job);
             // Build the lossless payload before arming the paid submission guard.
+            gameStep(job,"prepare_wan");
             Map<String,Object> direct=gamePhotoMode(job)&&usingWan ? gameWanFiles(job,klingFields) : null;
             String videoUrl=paidStage(job,videoModel,
                     ()->direct!=null ? submitGameWanFiles(job,direct,klingFields)
@@ -4423,8 +4437,11 @@ public class NeuroReplacementPilotService {
                     ? "GenAPI Нейроподмена: ошибка, оплаченные ID не повторять"
                     : "GenAPI: проверка до оплаты не пройдена; генерация не запускалась";
             checkpoint(job);
-            LOG.warn("GenAPI visual reference job={} failed with {}",job.id,
-                    e.getClass().getSimpleName());
+            if(gamePhotoMode(job)){
+                LOG.warn("NEURO_FAILURE order={} step={} stageCode={} transport={} type={} receiptPending={}",
+                    job.id,job.providerRequests.get("__diag.gameStep"),gameErrorCode(e),transportKind(e),
+                    e.getClass().getSimpleName(),job.submittingModel);
+            }else LOG.warn("GenAPI visual reference job={} failed with {}",job.id,e.getClass().getSimpleName());
         }
     }
 
@@ -6292,6 +6309,7 @@ public class NeuroReplacementPilotService {
         } catch(InterruptedException stopped) {
             Thread.currentThread().interrupt();
         } catch(Exception unavailable) {
+            LOG.warn("NEURO_RECOVERY_FAILED order={} stageCode={} cause={}",job.id,gameErrorCode(unavailable),transportKind(unavailable));
             job.state="interrupted";
             job.error="NEURO_GAME_PROVIDER_STATUS_UNCERTAIN";
             checkpoint(job);
@@ -6338,6 +6356,7 @@ public class NeuroReplacementPilotService {
         // This is only a wake-up. The provider GET remains the authority for status,
         // result URL and errors, even if the notice is repeated or arrives early.
         if(accepted){
+            LOG.info("NEURO_WAN_CALLBACK request_id={} liveWaiter={}",id,pending!=null);
             var waiter=wanStatusWaiters.get(id);
             if(waiter!=null)waiter.countDown();
         }
@@ -6406,7 +6425,7 @@ public class NeuroReplacementPilotService {
         try {
             try {
                 try {
-                    return submitJson(WAN_VIDEO_MODEL_ID,payload,until);
+                    return submitJson(WAN_VIDEO_MODEL_ID,payload,until,job);
                 } catch(IOException refused) {
                     // Only a definitive validation rejection, never an ambiguous connection loss.
                     String reason=String.valueOf(refused.getMessage());
@@ -6429,7 +6448,7 @@ public class NeuroReplacementPilotService {
                     }
                     if(receipt.isDone())return receipt.get();
                     payload.putAll(urls);
-                    return submitJson(WAN_VIDEO_MODEL_ID,payload,until);
+                    return submitJson(WAN_VIDEO_MODEL_ID,payload,until,job);
                 }
             } catch(IOException lost) {
                 if("NEURO_GAME_LINK_PREFLIGHT_FAILED".equals(lost.getMessage()) ||
@@ -6446,13 +6465,20 @@ public class NeuroReplacementPilotService {
                 try {
                     while(true){
                         long left=until-System.nanoTime();
-                        try{return receipt.get(Math.max(1,Math.min(left,TimeUnit.SECONDS.toNanos(4))),TimeUnit.NANOSECONDS);}
+                        try{
+                            String received=receipt.get(Math.max(1,Math.min(left,TimeUnit.SECONDS.toNanos(4))),TimeUnit.NANOSECONDS);
+                            LOG.info("NEURO_WAN_ID order={} source=callback request_id={}",job.id,received);
+                            return received;
+                        }
                         catch(java.util.concurrent.TimeoutException waiting){
                             // A different replica may have accepted the callback.
                             if(jdbc!=null){
                                 try{
                                     String saved=jdbc.queryForObject("SELECT wan_receipt_id FROM neuro_replacement_job WHERE job_id=?",String.class,job.id);
-                                    if(saved!=null && saved.matches("[0-9]{1,25}"))return saved;
+                                    if(saved!=null && saved.matches("[0-9]{1,25}")){
+                                        LOG.info("NEURO_WAN_ID order={} source=database request_id={}",job.id,saved);
+                                        return saved;
+                                    }
                                 }catch(org.springframework.dao.DataAccessException temporary){
                                     LOG.warn("WAN receipt read deferred job={}",job.id);
                                 }
@@ -6461,6 +6487,7 @@ public class NeuroReplacementPilotService {
                         }
                     }
                 } catch(java.util.concurrent.TimeoutException timeout) {
+                    LOG.warn("NEURO_WAN_NO_ID order={} elapsedMs={} cause={}",job.id,(System.nanoTime()-began)/1000000L,kind);
                     throw new IOException("NEURO_GAME_PROVIDER_STATUS_UNCERTAIN",lost);
                 }
             }
@@ -6469,11 +6496,38 @@ public class NeuroReplacementPilotService {
         }
     }
 
+    static String gameErrorCode(Throwable failure){
+        var m=java.util.regex.Pattern.compile("^(NEURO_[A-Z0-9_]{1,80})(?: |$)").matcher(String.valueOf(failure.getMessage()));
+        return m.find()?m.group(1):"-";
+    }
+    private static void gameStep(Job job,String step){
+        if(!gamePhotoMode(job))return;
+        job.providerRequests.put("__diag.gameStep",step);
+        LOG.info("NEURO_STEP order={} step={}",job.id,step);
+    }
+    // Only count bytes supplied to Java HTTP, never inspect them. This is
+    // deliberately distinct from receiving HTTP headers or an accepted ID.
+    static final class UploadProbe implements HttpRequest.BodyPublisher {
+        final HttpRequest.BodyPublisher source;
+        final java.util.concurrent.atomic.AtomicLong bytes=new java.util.concurrent.atomic.AtomicLong();
+        volatile boolean complete;
+        UploadProbe(HttpRequest.BodyPublisher source){this.source=source;}
+        public long contentLength(){return source.contentLength();}
+        public void subscribe(java.util.concurrent.Flow.Subscriber<? super java.nio.ByteBuffer> next){
+            source.subscribe(new java.util.concurrent.Flow.Subscriber<java.nio.ByteBuffer>(){
+                public void onSubscribe(java.util.concurrent.Flow.Subscription s){next.onSubscribe(s);}
+                public void onNext(java.nio.ByteBuffer b){bytes.addAndGet(b.remaining());next.onNext(b);}
+                public void onError(Throwable t){next.onError(t);}
+                public void onComplete(){complete=true;next.onComplete();}
+            });
+        }
+    }
+
     // Log bounded categories only. Raw messages can contain signed URLs and media.
     static String transportKind(Throwable failure) {
         for(Throwable e=failure;e!=null && e.getCause()!=e;e=e.getCause()){
             String msg=String.valueOf(e.getMessage()).toLowerCase(java.util.Locale.ROOT);
-            var code=java.util.regex.Pattern.compile("GENAPI_[A-Z0-9_]+").matcher(String.valueOf(e.getMessage()));
+            var code=java.util.regex.Pattern.compile("GENAPI_(?:HTTP_[1-5][0-9]{2}|REQUEST_ID_MISSING|AMBIGUOUS_RESPONSE|EMPTY_RESPONSE)\\b").matcher(String.valueOf(e.getMessage()));
             if(code.find())return code.group();
             if(e instanceof java.net.http.HttpConnectTimeoutException)return "CONNECT_TIMEOUT";
             if(e instanceof java.net.http.HttpTimeoutException)return "RESPONSE_TIMEOUT";
@@ -6491,22 +6545,30 @@ public class NeuroReplacementPilotService {
     }
 
     private String submitJson(String model, Map<String, ?> fields) throws Exception {
-        return submitJson(model,fields,null);
+        return submitJson(model,fields,null,null);
     }
 
-    private String submitJson(String model, Map<String, ?> fields,Long deadline) throws Exception {
+    private String submitJson(String model, Map<String, ?> fields,Long deadline,Job wan) throws Exception {
         String body = json.writeValueAsString(fields);
+        var publisher=HttpRequest.BodyPublishers.ofString(body,StandardCharsets.UTF_8);
+        UploadProbe progress=wan==null?null:new UploadProbe(publisher);
         HttpRequest request = baseRequest(GENAPI.resolve("networks/" + model))
                 .timeout(remainingTime(deadline,WAN_VIDEO_MODEL_ID.equals(model) ? Duration.ofMinutes(6) : Duration.ofSeconds(100)))
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build();
+                .POST(progress==null?publisher:progress).build();
+        long started=System.nanoTime();
+        if(wan!=null)LOG.info("NEURO_WAN_POST order={} bytes={} mode={}",wan.id,publisher.contentLength(),
+            body.contains(";base64,")?"direct":"links");
         try {
-            return requestId(send(request));
+            return requestId(send(request,wan));
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
             throw stopped;
         } catch (Exception error) {
             throw new IOException("GenAPI " + model + " submission: " + error.getMessage(), error);
+        }finally{
+            if(wan!=null)LOG.info("NEURO_WAN_TRANSFER order={} suppliedBytes={} expectedBytes={} bodyComplete={} elapsedMs={}",
+                wan.id,progress.bytes.get(),progress.contentLength(),progress.complete,(System.nanoTime()-started)/1000000L);
         }
     }
 
@@ -6544,15 +6606,17 @@ public class NeuroReplacementPilotService {
                 .header("Authorization", "Bearer " + key).header("Accept", "application/json");
     }
 
-    private JsonNode send(HttpRequest request) throws Exception {
+    private JsonNode send(HttpRequest request) throws Exception {return send(request,null);}
+    private JsonNode send(HttpRequest request,Job wan) throws Exception {
         HttpResponse<String> response;
         for(int attempt=0;;attempt++){
             try{
                 response=http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if(wan!=null)LOG.info("NEURO_WAN_RESPONSE order={} http={} attempt={}",wan.id,response.statusCode(),attempt+1);
                 break;
             }catch(java.net.ConnectException | java.net.UnknownHostException | java.net.http.HttpConnectTimeoutException beforeSend){
                 if(attempt>=2 || !"POST".equals(request.method()))throw beforeSend;
-                LOG.warn("GenAPI connection not established cause={} retry={}",transportKind(beforeSend),attempt+1);
+                LOG.warn("GenAPI connection not established order={} cause={} retry={}",wan==null?"-":wan.id,transportKind(beforeSend),attempt+1);
                 Thread.sleep(350L << attempt);
             }
         }
@@ -6717,6 +6781,7 @@ public class NeuroReplacementPilotService {
         }
         job.submittingModel = model;
         persist(job);
+        gameStep(job,"submit_"+model);
         String id = submit.call();
         job.providerRequests.put("__diag.providerSubmittedAt."+model,
                 java.time.Instant.now().toString());
@@ -6756,6 +6821,7 @@ public class NeuroReplacementPilotService {
         } else {
             persist(job);
         }
+        gameStep(job,"poll_"+model);
         LOG.info("Neuro provider started job={} model={} request_id={}", job.id, model, id);
         long started=System.nanoTime();
         long deadline = started + TimeUnit.MINUTES.toNanos(30);
@@ -6783,6 +6849,8 @@ public class NeuroReplacementPilotService {
             }
             String status = data.path("status").asText("").toLowerCase();
             if(!status.equals(job.providerRequests.get("__diag.providerState."+model))) {
+                if(gamePhotoMode(job))LOG.info("NEURO_STATUS order={} model={} request_id={} status={} elapsedMs={}",
+                    job.id,model,id,status.matches("[a-z_]{1,32}")?status:"other",(System.nanoTime()-started)/1000000L);
                 job.providerRequests.put("__diag.providerState."+model,status);
                 job.providerRequests.put("__diag.providerAt."+model,
                         java.time.Instant.now().toString());
@@ -6852,13 +6920,13 @@ public class NeuroReplacementPilotService {
         }
     }
 
-    private byte[] downloadGameResult(String url,int maxBytes) throws Exception {
+    private byte[] downloadGameResult(Job job,String url,int maxBytes) throws Exception {
         validatedResultUri(url);
         for(int attempt=0;;attempt++){
             try{return download(url,maxBytes);}
             catch(IOException error){
                 if(attempt>=3)throw error;
-                LOG.warn("Game media GET deferred cause={} retry={}",transportKind(error),attempt+1);
+                LOG.warn("NEURO_MEDIA_RETRY order={} step={} cause={} retry={}",job.id,job.providerRequests.get("__diag.gameStep"),transportKind(error),attempt+1);
                 Thread.sleep(400L << attempt);
             }
         }

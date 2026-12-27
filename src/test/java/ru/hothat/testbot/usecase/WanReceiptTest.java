@@ -17,6 +17,32 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class WanReceiptTest {
+    @Test void separatesHttpErrorsConnectionLossAndMediaValidation() {
+        assertEquals("CONNECTION_RESET",NeuroReplacementPilotService.transportKind(new java.io.IOException("outer",
+            new java.net.SocketException("Connection reset"))));
+        assertEquals("GENAPI_HTTP_502",NeuroReplacementPilotService.transportKind(new java.io.IOException("GenAPI wan-3 submission: GENAPI_HTTP_502 INVALID_JSON")));
+        assertEquals("RESPONSE_TIMEOUT",NeuroReplacementPilotService.transportKind(new HttpTimeoutException("no response")));
+        assertEquals("NEURO_GAME_RESULT_OVER_TEN_SECONDS",NeuroReplacementPilotService.gameErrorCode(
+            new java.io.IOException("NEURO_GAME_RESULT_OVER_TEN_SECONDS 12")));
+        assertEquals("-",NeuroReplacementPilotService.gameErrorCode(new java.io.IOException("https://private.invalid/NEURO_INTERNAL")));
+    }
+    @Test void probeForwardsExactBytesAndDistinguishesUnsentBodyFromMissingReply() throws Exception{
+        var original="hello ПРИВЕТ".getBytes(StandardCharsets.UTF_8);
+        var probe=new NeuroReplacementPilotService.UploadProbe(HttpRequest.BodyPublishers.ofByteArray(original));
+        assertFalse(probe.complete);
+        assertEquals(0,probe.bytes.get());
+        var sink=new java.io.ByteArrayOutputStream();
+        probe.subscribe(new Flow.Subscriber<java.nio.ByteBuffer>(){
+            public void onSubscribe(Flow.Subscription s){s.request(Long.MAX_VALUE);}
+            public void onNext(java.nio.ByteBuffer b){byte[] part=new byte[b.remaining()];b.get(part);sink.writeBytes(part);}
+            public void onComplete(){}
+            public void onError(Throwable t){fail(t);}
+        });
+        assertTrue(probe.complete);
+        assertEquals(probe.contentLength(),probe.bytes.get());
+        assertArrayEquals(original,sink.toByteArray());
+    }
+
     @Test void directPayloadKeepsEveryByteAndRejectsWrongFileKinds() throws Exception {
         byte[] wav=wavBytes();
         byte[] jpg=photoBytes(1);
