@@ -48,26 +48,37 @@ class MatchPresenceReconciler {
             return new Result(Outcome.NOT_LIVE, List.of(), null, 0);
         }
         List<String> expected = expectedTransportParticipants(state);
-        List<String> missing = expected.stream().filter(uid -> !connected.contains(uid)).toList();
+        List<String> offline = expected.stream().filter(uid -> !connected.contains(uid)).toList();
+        // Переподключение медиа может опережать первый кадр игры на десятки секунд.
+        // Повторный обрыв отменяет подтверждение, пока не увидим новый экран.
+        state.getConfirmedReturns().removeAll(offline);
+        List<String> missing = expected.stream().filter(uid -> !connected.contains(uid)
+                || (state.getPauseMissingUids().contains(uid) && state.getReturnScreenClients().contains(uid)
+                    && !state.getConfirmedReturns().contains(uid))).toList();
         long limit = state.isRanked() ? RANKED_LIMIT_MS : CASUAL_LIMIT_MS;
 
         if (missing.isEmpty()) {
             return whenEverybodyIsBack(session, state);
         }
-        if (mayCloseRoom && !state.isRanked() && missing.size() == expected.size() && !expected.isEmpty()) {
+        if (mayCloseRoom && !state.isRanked() && offline.size() == expected.size() && !expected.isEmpty()) {
             // Из обычной партии исчезли разом все: доигрывать её некому.
             events.publishEvent(new MatchEvents.MatchTerminated(state.getRoomId(), state.getGameNumber(),
                     "all_players_disconnected"));
             rooms.closeRoom(state.getRoomId(), "all_players_disconnected");
             return new Result(Outcome.ROOM_CLOSED, missing, null, limit);
         }
-        boolean waitedEnough = state.isPaused() && state.getPauseStartedAtMs() > 0
-                && now - state.getPauseStartedAtMs() >= limit;
-        if (waitedEnough) {
-            return terminate(session, state, missing, expected.size(), now, limit);
+        // У каждого свой срок с момента разрыва. Ручная пауза его не расходует.
+        List<String> expired = missing.stream()
+                .filter(uid -> now - state.getDisconnectedSince().getOrDefault(uid, now) >= limit).toList();
+        if (!expired.isEmpty()) {
+            return terminate(state, expired, missing.size(), expected.size(), now, limit);
         }
-        engine.pauseForMissing(state, missing, missing.stream().map(state::nameOf).toList());
+        awaitPlayers(state, missing);
         return new Result(Outcome.PAUSED, missing, null, limit);
+    }
+
+    void awaitPlayers(MatchState state, List<String> missing) {
+        engine.pauseForMissing(state, missing, missing.stream().map(state::nameOf).toList());
     }
 
     /**
@@ -87,6 +98,7 @@ class MatchPresenceReconciler {
     private Result whenEverybodyIsBack(MatchSession session, MatchState state) {
         if (state.isHostPaused()) {
             // Пауза хозяина переживает сверку: снять её может только он сам.
+            state.clearDisconnects();
             engine.pauseByHost(state);
             return new Result(Outcome.PAUSED, List.of(), null, 0);
         }
@@ -103,9 +115,9 @@ class MatchPresenceReconciler {
      * <p>Массовый обрыв никого не наказывает: когда исчезла половина стола,
      * дело не в человеке, а в связи, и рейтинг такой партии аннулируется.
      */
-    private Result terminate(MatchSession session, MatchState state, List<String> missing,
+    private Result terminate(MatchState state, List<String> missing, int waitingCount,
                              int expectedCount, long now, long limit) {
-        boolean massFailure = missing.size() >= Math.max(MASS_FAILURE_MINIMUM, (int) Math.ceil(expectedCount / 2.0));
+        boolean massFailure = waitingCount >= Math.max(MASS_FAILURE_MINIMUM, (int) Math.ceil(expectedCount / 2.0));
         TechnicalTermination termination = new TechnicalTermination(
                 state.isRanked() ? TechnicalTermination.RANKED : TechnicalTermination.CASUAL,
                 List.copyOf(missing),

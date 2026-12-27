@@ -65,9 +65,27 @@ public class ReportDisconnectionUseCase {
 
         return transactions.execute(status -> {
             MatchSession session = matchStore.open(roomId);
+            if (session.state().getGameNumber() != before.getGameNumber()) {
+                throw ApiException.of("GAME_CHANGED", 409);
+            }
+            if (!roster.available()) {
+                // Известен только сам уходящий. Недоступный LiveKit ничего
+                // не говорит о других игроках и не подтверждает их возврат.
+                MatchState state = session.state();
+                if (state.getPhase().pausable()) {
+                    var missing = new java.util.LinkedHashSet<>(state.getPauseMissingUids());
+                    missing.add(user.uid());
+                    state.getConfirmedReturns().remove(user.uid());
+                    reconciler.awaitPlayers(state, List.copyOf(missing));
+                    session.commit();
+                }
+                return new MatchDisconnectionResponseDTO(state.isPaused() ? DisconnectionOutcome.PAUSED
+                        : DisconnectionOutcome.RUNNING, views.pause(state), List.copyOf(state.getPauseMissingUids()),
+                        views.termination(state.getTermination()), views.state(state, user.uid()));
+            }
             // Комнату закрываем только тогда, когда список участников удалось
             // получить: по молчащей видеосвязи «ушли все» неотличимо от «связь легла».
-            MatchPresenceReconciler.Result result = reconciler.reconcile(session, connected, roster.available());
+            MatchPresenceReconciler.Result result = reconciler.reconcile(session, connected, true);
             if (result.outcome() == MatchPresenceReconciler.Outcome.ROOM_CLOSED) {
                 return new MatchDisconnectionResponseDTO(DisconnectionOutcome.ROOM_CLOSED,
                         PauseView.running(), result.missing(), null, null);

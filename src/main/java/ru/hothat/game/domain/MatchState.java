@@ -57,8 +57,34 @@ public final class MatchState {
     // null denotes a match already in progress before the presentation barrier was deployed.
     private java.util.Set<String> pendingScreens;
     private long sceneEpochMs;
+    // Только новые клиенты подтверждают повторный показ. Уже открытые старые
+    // вкладки не должны получить техпоражение из-за незнакомого протокола.
+    private Set<String> returnScreenClients = new LinkedHashSet<>();
+    private Set<String> confirmedReturns = new LinkedHashSet<>();
+    private Map<String, Long> disconnectedSince = new LinkedHashMap<>();
+
+    public boolean confirmScreen(String uid, long now, Long resume) {
+        if (resume == null) return screenPresented(uid, now);
+        if (!isNeuroHuman(uid)) return false;
+        if (resume == 0) {
+            boolean first = returnScreenClients.add(uid);
+            return screenPresented(uid, now) || first;
+        }
+        // Подтверждение возврата никогда не запускает часы лагеря заново.
+        return paused && resume == pauseStartedAtMs && pauseMissingUids.contains(uid)
+                && returnScreenClients.contains(uid) && confirmedReturns.add(uid);
+    }
+
+    public void clearDisconnects() {
+        disconnectedSince.clear();
+        confirmedReturns.clear();
+        pauseMissingUids = new ArrayList<>();
+        pauseMissingNames = new ArrayList<>();
+    }
 
     public void awaitPresentation() {
+        returnScreenClients.clear();
+        clearDisconnects();
         pendingScreens = new java.util.LinkedHashSet<>();
         for (String uid : allPlayers()) if (isNeuroHuman(uid)) pendingScreens.add(uid);
         sceneEpochMs = 0;

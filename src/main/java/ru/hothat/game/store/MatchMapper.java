@@ -96,6 +96,13 @@ final class MatchMapper {
 
         state.setLocks(locks(room.getSabotageLocks()));
         Map<String,Object> launch = Json.map(room.getSabotageLocks());
+        state.getReturnScreenClients().addAll(Json.strings(launch.get("returnScreenClients")));
+        if (state.isPaused()) {
+            state.getConfirmedReturns().addAll(Json.strings(launch.get("confirmedReturns")));
+            Json.map(launch.get("disconnectedSince")).forEach((uid, value) -> {
+                if (Json.num(value) > 0) state.getDisconnectedSince().put(uid, Json.num(value));
+            });
+        }
         if (launch.containsKey("pendingScreens")) {
             state.setPendingScreens(new java.util.LinkedHashSet<>(Json.strings(launch.get("pendingScreens"))));
             state.setSceneEpochMs(Json.num(launch.get("sceneEpochMs")));
@@ -190,6 +197,13 @@ final class MatchMapper {
         room.setTechnicalTermination(terminationAsJson(state.getTermination()));
 
         Map<String,Object> locksAndLaunch = locksAsJson(state.getLocks());
+        if (!state.getReturnScreenClients().isEmpty()) {
+            locksAndLaunch.put("returnScreenClients", new ArrayList<>(state.getReturnScreenClients()));
+        }
+        if (!state.getDisconnectedSince().isEmpty()) {
+            locksAndLaunch.put("disconnectedSince", new LinkedHashMap<>(state.getDisconnectedSince()));
+            locksAndLaunch.put("confirmedReturns", new ArrayList<>(state.getConfirmedReturns()));
+        }
         if (state.getPendingScreens() != null) {
             locksAndLaunch.put("pendingScreens", new ArrayList<>(state.getPendingScreens()));
             locksAndLaunch.put("sceneEpochMs", state.getSceneEpochMs());

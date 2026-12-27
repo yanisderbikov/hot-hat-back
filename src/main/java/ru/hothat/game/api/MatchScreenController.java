@@ -38,11 +38,13 @@ public class MatchScreenController {
     @Transactional
     public Status present(@AuthenticationPrincipal HotHatUser user,
                           @Parameter(description="Идентификатор комнаты") @PathVariable @RoomId String roomId,
-                          @Parameter(description="Номер партии") @PathVariable int game) {
+                          @Parameter(description="Номер партии") @PathVariable int game,
+                          @Parameter(description="При первом показе 0, при возврате время начала текущей паузы")
+                          @RequestParam(required=false) Long resume) {
         MatchSession session = matches.open(roomId);
         MatchState s = session.state();
         if (game != s.getGameNumber()) throw ApiException.of("GAME_CHANGED", 409);
-        if (s.screenPresented(user.uid(), clock.millis())) session.commit();
+        if (s.confirmScreen(user.uid(), clock.millis(), resume)) session.commit();
         return status(s);
     }
 

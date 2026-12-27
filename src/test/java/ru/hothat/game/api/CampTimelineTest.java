@@ -21,6 +21,10 @@ class CampTimelineTest {
         assertTrue(cue.at()>=7200L);
         assertEquals(cue,timeline.reserve(m,owner,ask,6070L));
         assertEquals(List.of(cue),timeline.current(m,6100L));
+        m.setPaused(true);
+        assertEquals(List.of(cue),timeline.current(m,6200L));
+        assertThrows(ApiException.class,()->timeline.reserve(m,owner,ask,6200L));
+        m.setPaused(false);
         var wash=new CampTimeline.Request(2,"turn",UUID.randomUUID().toString(),"wash","target",null,0,rect,List.of(rect));
         assertThrows(ApiException.class,()->timeline.reserve(m,owner,wash,6100L));
         m.setTurnId("next");assertTrue(timeline.current(m,6700L).isEmpty());

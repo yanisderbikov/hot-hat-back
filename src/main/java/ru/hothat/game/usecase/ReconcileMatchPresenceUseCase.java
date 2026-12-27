@@ -52,7 +52,7 @@ public class ReconcileMatchPresenceUseCase {
             throw ApiException.of("PLAYER_NOT_FOUND", 403);
         }
         if (!before.getPhase().pausable()) {
-            return apply(user, roomId, null);
+            return apply(user, roomId, before.getGameNumber(), null);
         }
         MatchPresencePort.Roster roster = presence.roster(roomId);
         if (!roster.available()) {
@@ -68,12 +68,13 @@ public class ReconcileMatchPresenceUseCase {
             connected.remove(identity);
             presence.disconnect(roomId, identity);
         });
-        return apply(user, roomId, connected);
+        return apply(user, roomId, before.getGameNumber(), connected);
     }
 
-    private MatchPresenceResponseDTO apply(HotHatUser user, String roomId, Set<String> connected) {
+    private MatchPresenceResponseDTO apply(HotHatUser user, String roomId, int game, Set<String> connected) {
         return transactions.execute(status -> {
             MatchSession session = matchStore.open(roomId);
+            if (session.state().getGameNumber() != game) throw ApiException.of("GAME_CHANGED", 409);
             session.findPlayer(user.uid()).ifPresent(player -> player.setLastSeenAt(clock.millis()));
             if (connected == null) {
                 session.commit();

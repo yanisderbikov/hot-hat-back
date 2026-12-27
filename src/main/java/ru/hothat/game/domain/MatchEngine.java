@@ -479,13 +479,18 @@ public final class MatchEngine {
     /** Пауза хозяина комнаты: снять её может только он же. */
     public void pauseByHost(MatchState state) {
         requirePausablePhase(state);
-        freeze(state, "host_paused", List.of(), List.of());
+        if (state.getPauseMissingUids().isEmpty()) {
+            freeze(state, "host_paused", List.of(), List.of());
+        }
         state.setHostPaused(true);
     }
 
     /** Пауза из-за пропавших игроков: держится, пока они не вернулись. */
     public void pauseForMissing(MatchState state, List<String> missingUids, List<String> missingNames) {
         requirePausablePhase(state);
+        state.getDisconnectedSince().keySet().retainAll(missingUids);
+        state.getConfirmedReturns().retainAll(missingUids);
+        for (String uid : missingUids) state.getDisconnectedSince().putIfAbsent(uid, now());
         freeze(state, "player_disconnected", missingUids, missingNames);
     }
 
@@ -645,8 +650,7 @@ public final class MatchEngine {
         state.setPaused(false);
         state.setHostPaused(false);
         state.setPauseReason(null);
-        state.setPauseMissingUids(new ArrayList<>());
-        state.setPauseMissingNames(new ArrayList<>());
+        state.clearDisconnects();
         state.setPauseStartedAtMs(0);
         state.setPausedTurnRemainingMs(0);
         state.setPausedAppealRemainingMs(0);

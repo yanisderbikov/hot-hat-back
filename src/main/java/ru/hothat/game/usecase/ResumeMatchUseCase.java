@@ -39,6 +39,7 @@ public class ResumeMatchUseCase {
         if (resumed) {
             engine.resume(state);
         } else {
+            state.setHostPaused(false);
             engine.pauseForMissing(state, stillMissing, List.copyOf(state.getPauseMissingNames()));
         }
         session.commit();

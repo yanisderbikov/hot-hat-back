@@ -51,6 +51,7 @@ public class ReportDepartureUseCase {
         if (!missing.contains(user.uid())) {
             missing.add(user.uid());
         }
+        state.getConfirmedReturns().remove(user.uid());
         engine.pauseForMissing(state, missing, missing.stream().map(state::nameOf).toList());
         session.commit();
         return new MatchDepartureResponseDTO(true, views.pause(state));
