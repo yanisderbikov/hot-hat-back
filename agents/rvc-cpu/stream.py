@@ -4,6 +4,10 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
+# PyTorch and FAISS share the process quota. Never spin an idle OpenMP
+# team on the vCPUs needed by the next PCM block.
+os.environ.setdefault("OMP_WAIT_POLICY","PASSIVE")
+os.environ["KMP_BLOCKTIME"]="0"
 import time
 import logging
 import threading
@@ -59,6 +63,14 @@ def gated_silence(peak,gain,hold):
 def sustainable(ms,timings):
     # Keep headroom for the HTTP hop, scheduling and concurrent live audio.
     return bool(timings) and max(timings)<=min(ms*.80,ms-20)
+
+def tune_for_realtime(measured):
+    # During cold start a single 800ms probe can make two threads look
+    # faster even when short frames are slower and neither passes. Keep
+    # the full quota for one voice instead of scheduling two slow copies.
+    if not any(sustainable(800,[full]) for full,_ in measured.values()):
+        return max(measured)
+    return pick_threads(measured)
 
 def pick_threads(measured):
     # Choose against measured real-time throughput at both short and full
@@ -177,6 +189,10 @@ class Engine:
     def probe_synth_precision(self):
         from cpu_features import bf16_supported,audio_similarity,synth_qualifies
         self.fp32_infer=None
+        if getattr(self,"before_probe",None) is not None:
+            # The shared pool stays at full precision. Benchmarking two
+            # precision modes on every profile stalls unrelated voices.
+            return
         if not bf16_supported():return
         original=self.rvc.net_g.infer
         torch=self.torch
@@ -228,21 +244,21 @@ class Engine:
                     fixed_timing=full
                     log.warning("RVC_CPU_TUNED threads=%d quota=%d fast_path_full_ms=%.1f",_tuned_threads,cpu_quota(),full)
                 else:
-                    for threads in sorted({1,min(2,ceiling),ceiling},reverse=True):
+                    for threads in sorted({min(2,ceiling),ceiling},reverse=True):
                         self.torch.set_num_threads(threads)
                         try:
                             long_ms=full if threads==ceiling else max(self.benchmark(800,3,"threads-full"))
                             measured[threads]=(long_ms,max(self.benchmark(400,3,"threads-short")))
                         except Exception:
                             log.exception("RVC_THREAD_PROBE_FAILED threads=%d",threads)
-                    _tuned_threads=pick_threads(measured) if measured else ceiling
+                    _tuned_threads=tune_for_realtime(measured) if measured else ceiling
                     log.warning("RVC_CPU_TUNED threads=%d quota=%d probe_ms=%s",_tuned_threads,cpu_quota(),measured)
                 self.torch.set_num_threads(_tuned_threads)
         self.torch.set_num_threads(cpu_threads())
         if not hasattr(self,"fp32_infer"):self.probe_synth_precision()
         self.live_block_ms=BLOCK_MS
         self.legacy_short=False
-        # GPT-Live uses only 800 ms frames. A verified full-size conversion
+        # For legacy fixed-frame consumers a verified full-size conversion
         # at the selected thread count is sufficient for this dedicated worker.
         if not adaptive_blocks and fixed_timing is not None:
             self.latency_ms[BLOCK_MS]=[fixed_timing]
@@ -272,6 +288,12 @@ class Engine:
             log.exception("RVC_SYNTH_BF16_CONVERSION_FALLBACK")
             return self._warmup(adaptive_blocks)
         if not adaptive_blocks:return
+        if getattr(self,"before_probe",None) and min(self.latency_ms[800])>800:
+            # No point warming all eight short and intermediate shapes on
+            # a saturated host. Retest under normal load after startup.
+            shape(320)
+            log.warning("RVC_LATENCY_BUSY frame_ms=%d",self.live_block_ms)
+            return
         if shape(400):
             if shape(200):
                 if shape(160) and shape(100):shape(80)
@@ -292,6 +314,18 @@ class Engine:
                 try:self.benchmark(fallback,2,"fallback")
                 except Exception:log.warning("RVC_FALLBACK_SHAPE_COLD frame_ms=%d",fallback)
         log.warning("RVC_LATENCY_SELECTED frame_ms=%d steady_ms=%s",self.live_block_ms,self.latency_ms.get(self.live_block_ms,[]))
+
+    def remeasure_idle(self):
+        # Called only under the per-model lock on an idle pool. This uses
+        # isolated synthetic streams and leaves the live pitch cache intact.
+        for ms in dict.fromkeys((self.live_block_ms,560,400,320,200,160,100,80)):
+            if ms>self.live_block_ms:continue
+            timing=self.benchmark(ms,3,"settled")
+            self.latency_ms[ms]=timing
+            if not sustainable(ms,timing):break
+            self.live_block_ms=ms
+            if ms==400:self.legacy_short=True
+        log.warning("RVC_SETTLED frame_ms=%d measured_ms=%s",self.live_block_ms,self.latency_ms.get(self.live_block_ms))
 
     def observe_live_cost(self,ms,elapsed):
         # Repeated real-speech overruns promote subsequent streams without

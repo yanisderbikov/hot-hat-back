@@ -37,6 +37,18 @@ class PcmFormatTest(unittest.TestCase):
         self.assertEqual(negotiated_block_ms("1",80,True),400)
         self.assertEqual(negotiated_block_ms("1",80,False),800)
         self.assertEqual(negotiated_block_ms(None,80,True),800)
+    def test_busy_deploy_does_not_permanently_halve_throughput(self):
+        from stream import tune_for_realtime
+        self.assertEqual(tune_for_realtime({4:(1117,652),2:(736,796)}),4)
+        self.assertEqual(tune_for_realtime({4:(500,200),2:(455,155)}),2)
+        engine=object.__new__(Engine)
+        engine.live_block_ms=800
+        engine.latency_ms={}
+        engine.benchmark=lambda ms,count,tag:[210,245]
+        engine.remeasure_idle()
+        self.assertEqual(engine.live_block_ms,320)
+        self.assertTrue(engine.legacy_short)
+
     def test_live_recovery_needs_measured_smaller_shape_and_real_frames(self):
         engine=object.__new__(Engine)
         engine.live_block_ms=800

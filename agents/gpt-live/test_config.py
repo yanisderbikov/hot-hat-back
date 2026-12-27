@@ -7,6 +7,13 @@ from config import AGENT_NAME, BACKEND_MODEL, MODEL_ID, read_settings
 
 
 class SettingsTests(unittest.TestCase):
+    def test_barge_in_listener_lives_through_all_card_transitions(self):
+        source=Path(__file__).with_name("agent.py").read_text(encoding="utf-8")
+        self.assertEqual(source.count('session.off("user_state_changed", duet_partner_speech)'),1)
+        self.assertIn('session.off("user_state_changed", duet_partner_speech)',source[source.rindex('        finally:\n            stop.set()'):])
+        self.assertNotIn('            import inspect',source)
+        self.assertIn('if (not is_duo and not scripted_partner',source)
+
     def test_disabled_by_default(self):
         settings = read_settings({})
         self.assertFalse(settings.enabled)

@@ -5,6 +5,8 @@ import lombok.RequiredArgsConstructor;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -81,9 +83,11 @@ public class HighlightController {
     @SecurityRequirements
     @GetMapping("/share/{token}") public ResponseEntity<Map<String,Object>> shared(@Parameter(description="Непредсказуемый токен публичной ссылки") @PathVariable String token){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(highlights.publicClip(token));}
     @Operation(summary="Скачать готовый клип без перехода со страницы церемонии")
-    @GetMapping("/{id}/download")
-    public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> download(
-            @AuthenticationPrincipal HotHatUser user,@PathVariable String id) {
+    @GetMapping(value="/{id}/download",produces="video/mp4")
+    @ApiResponse(responseCode="200",description="Оригинал клипа в формате MP4",
+            content=@Content(mediaType="video/mp4",schema=@Schema(type="string",format="binary")))
+    public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> downloadGameHighlight(
+            @AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
             .contentType(MediaType.parseMediaType("video/mp4"))
             .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\"HOT-HAT.mp4\"")

@@ -633,7 +633,6 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         model_id = live_model_id()
         if model_id == MODEL_ID:
             from livekit.plugins import openai
-            import inspect
             factory = openai.realtime.GPTLiveModel
             kwargs = {}
             if "speech_eagerness" in inspect.signature(factory).parameters:
@@ -1452,11 +1451,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 "Не описывай её больше. Не произноси никаких переходных фраз.")
             if active_prompt_key == candidate:
                 active_prompt_key = None
-                session.off("user_state_changed", duet_partner_speech)
-            if yield_task is not None:
-                yield_task.cancel()
-                await asyncio.gather(yield_task, return_exceptions=True)
-            await card_prompts.close()
+                await card_prompts.close()
                 # Interrupting a running delegated tool response can strand
                 # GPT-Live for seconds. Natural tool speech continues; the
                 # next authoritative card owns the following clue.
@@ -2381,6 +2376,10 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             if mode=="game":
                 try: agent.duplex_session.off("transcript_delta",caption_partial)
                 except Exception: pass
+            session.off("user_state_changed", duet_partner_speech)
+            if yield_task is not None:
+                yield_task.cancel()
+                await asyncio.gather(yield_task, return_exceptions=True)
             await card_prompts.close()
             if reference_handler is not None:
                 ctx.room.off("data_received",reference_handler)

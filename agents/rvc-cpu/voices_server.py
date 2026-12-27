@@ -40,6 +40,7 @@ class SpeechPriority:
                 self.condition.wait(None if self.live else max(.001,self.resume_at-time.monotonic()))
 
 priority=SpeechPriority()
+requested_profiles=set()
 uploads={p:ArchiveUpload(root/"uploads"/(p+".part"),m["bytes"]) for p,m in store.PROFILES.items()}
 upload_locks={p:asyncio.Lock() for p in uploads}
 engines={}
@@ -147,6 +148,29 @@ async def prepare_conference_assets():
         if pending:
             await asyncio.gather(*pending.values(),return_exceptions=True)
     log.warning("VOICE_POOL_READY profiles=%s",",".join(sorted(engines)))
+    if not pending:return
+    # CPU contention during simultaneous deploys can leave a model at 800 ms
+    # for the lifetime of the container. Do one bounded second pass with the
+    # full pool already loaded; do not queue live audio behind calibration.
+    for profile in PREPARE_PROFILES:
+        proc=engines.get(profile)
+        if not isinstance(proc,Engine) or proc.live_block_ms<560:continue
+        if active_streams() or priority.live:break
+        async with locks[profile]:
+            if engines.get(profile) is not proc or proc.streams:continue
+            def yield_on_request():
+                if priority.live or profile in requested_profiles:
+                    raise InterruptedError()
+            try:
+                proc.before_probe=yield_on_request
+                await run_inference(proc.remeasure_idle)
+                log.warning("VOICE_IDLE_TUNED profile=%s block_ms=%d",profile,proc.live_block_ms)
+            except InterruptedError:
+                break
+            except Exception:
+                log.exception("VOICE_IDLE_TUNE_SKIPPED profile=%s",profile)
+            finally:
+                proc.before_probe=None
 
 async def prepare_conference_files():
     # Retained for file-only preparation tools: the actual room prewarmer
@@ -342,9 +366,11 @@ async def convert(profile:str,request:Request):
     # The model lock is not held while an earlier sequence is still in transit.
     deadline=time.monotonic()+6
     lock=locks[profile]
+    requested_profiles.add(profile)
     while True:
         try:await asyncio.wait_for(lock.acquire(),timeout=max(.01,deadline-time.monotonic()))
         except asyncio.TimeoutError:raise HTTPException(503,"Voice busy")
+        finally:requested_profiles.discard(profile)
         engine=engines.get(profile)
         if engine is None:
             lock.release();raise HTTPException(503,"Warm up requested voice first")
