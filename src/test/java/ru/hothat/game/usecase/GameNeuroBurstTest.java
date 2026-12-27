@@ -35,7 +35,7 @@ class GameNeuroBurstTest {
         try {
             var source=new DriverManagerDataSource(E2EDatabase.url()+"?currentSchema="+schema,"hothat","hothat");
             var setup=new ResourceDatabasePopulator();
-            for(String script:List.of("V25__neuro_replacement_job","V36__neuro_game_orders","V37__neuro_game_custom_scene",
+            for(String script:List.of("V25__neuro_replacement_job","V26__neuro_replacement_history","V36__neuro_game_orders","V37__neuro_game_custom_scene",
                     "V38__neuro_game_test_timing","V39__neuro_game_observed_timing","V40__neuro_game_on_demand_capture",
                     "V41__neuro_playback_delivery_report","V54__neuro_capture_claim","V59__game_receipts","V60__game_reference_preparation","V61__neuro_scene_receipts"))
                 setup.addScript(new ClassPathResource("db/migration/"+script+".sql"));
@@ -254,6 +254,13 @@ class GameNeuroBurstTest {
                 String id=db.queryForObject("SELECT id FROM neuro_game_order WHERE room_id=? AND state='ready' AND played_at IS NULL LIMIT 1",String.class,room);
                 assertThrows(ApiException.class,()->service.preview(stranger,id));
                 service.preview(target,id);service.preview(owner,id);
+                String lost=db.queryForObject("SELECT id FROM neuro_game_order WHERE room_id=? AND state='failed' LIMIT 1",String.class,room);
+                db.update("UPDATE neuro_game_order SET failure_code='NEURO_GAME_PROVIDER_STATUS_UNCERTAIN',created_at=now() WHERE id=?",lost);
+                assertTrue(((List<?>)service.arsenal(owner,true,0).get("items")).stream()
+                    .anyMatch(o->lost.equals(((Map<?,?>)o).get("id")) && "failed".equals(((Map<?,?>)o).get("status"))));
+                db.update("INSERT INTO neuro_replacement_job(job_id,room_id,owner_uid,state,final_video_key) SELECT id,room_id,requester_uid,'ready','stored.mp4' FROM neuro_game_order WHERE id=?",lost);
+                service.work();
+                assertEquals("ready",db.queryForObject("SELECT state FROM neuro_game_order WHERE id=?",String.class,lost));
                 assertTrue(service.history(target).stream().anyMatch(o->o.get("id").equals(id)&&!o.containsKey("scenario")));
                 assertTrue(((List<?>)service.arsenal(target,false,0).get("items")).stream().allMatch(o->"target".equals(((Map<?,?>)o).get("role"))));
                 assertTrue(((List<?>)service.arsenal(users.get(0),false,0).get("items")).stream().allMatch(o->"requester".equals(((Map<?,?>)o).get("role"))));

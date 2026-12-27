@@ -17,6 +17,19 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class WanReceiptTest {
+    @Test void directPayloadKeepsEveryByteAndRejectsWrongFileKinds() throws Exception {
+        byte[] wav="RIFF1234WAVEabcdefgh".getBytes(StandardCharsets.US_ASCII);
+        byte[] jpg=new byte[1024];jpg[0]=(byte)255;jpg[1]=(byte)216;
+        for(String type:java.util.List.of("audio/wav","image/jpeg")){
+            byte[] source=type.equals("audio/wav")?wav:jpg;
+            String uri=NeuroReplacementPilotService.gameFile(type,source);
+            assertTrue(uri.startsWith("data:"+type+";base64,"));
+            assertArrayEquals(source,java.util.Base64.getDecoder().decode(uri.split(",")[1]));
+        }
+        assertThrows(java.io.IOException.class,()->NeuroReplacementPilotService.gameFile("image/jpeg",wav));
+        assertThrows(java.io.IOException.class,()->NeuroReplacementPilotService.gameFile("audio/wav",jpg));
+    }
+
     @Test void onlyShortGameSpeechStagesPollFaster(){
         for(String model:new String[]{"tts","chatterbox-speech"}){
             assertEquals(2000,NeuroReplacementPilotService.statusIntervalMs(true,model,0));

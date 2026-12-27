@@ -351,8 +351,10 @@ public class GameNeuroService {
                 (o.captureStarted()==null?"Ожидание выбранного игрока":"Захват лица и голоса выбранного игрока"):"Подготовка в очереди";
             if(waiting)out.put("waitingForReference",true);
             Object x=pilotStatus.get("stage");if(x!=null)stage=String.valueOf(x);
-            out.put("stage",stage);
-            out.put("etaSeconds",waiting?0:Math.max(0,estimateSeconds-(clock.millis()-o.created())/1000));
+            boolean delayed=clock.millis()-o.created()>=360000L;
+            out.put("delayed",delayed);
+            out.put("stage",delayed?"Дольше 6 минут · проверяем результат в фоне":stage);
+            out.put("etaSeconds",waiting||delayed?0:Math.max(0,estimateSeconds-(clock.millis()-o.created())/1000));
         }
         return out;
     }
@@ -596,6 +598,16 @@ public class GameNeuroService {
     @jakarta.annotation.PreDestroy
     void shutdownNeuroWorker(){neuroWorker.shutdownNow();}
     public void work(){
+        // A previously unknown Wan ID may have arrived after the waiting window.
+        // Only expose a finalized local clip belonging to the original requester.
+        db.update("""
+            UPDATE neuro_game_order o SET state='ready',failure_code=NULL,
+                   generation_finished_at=now(),updated_at=now()
+             WHERE o.state='failed' AND o.failure_code='NEURO_GAME_PROVIDER_STATUS_UNCERTAIN'
+               AND o.updated_at>now()-interval '2 days' AND EXISTS (
+                   SELECT 1 FROM neuro_replacement_job j WHERE j.job_id=o.id AND j.owner_uid=o.requester_uid
+                     AND j.state='ready' AND j.final_video_key IS NOT NULL)
+            """);
         // Completion is reported after the full clip, with room for a delayed/retried ACK.
         db.update("UPDATE neuro_game_order SET applied_at=NULL,applied_event_id=NULL,playback_failure_code='NEURO_PLAYBACK_NO_ACK' WHERE applied_at < now()-interval '30 seconds' AND played_at IS NULL");
         for(Order o:query("WHERE state='capturing' AND capture_deadline_at<=now() ORDER BY created_at LIMIT 100"))
@@ -795,14 +807,16 @@ public class GameNeuroService {
         card.put("id",o.id());card.put("title",NeuroGamePreset.of(o.preset()).title());
         card.put("createdAtMs",o.created());card.put("targetName",o.targetName());
         card.put("role",uid.equals(o.requester())?"requester":uid.equals(o.target())?"target":"owner");
-        card.put("status",o.played()!=null?"applied":"ready");card.put("testOrder",o.testOrder());
+        card.put("status",o.played()!=null?"applied":o.state());card.put("testOrder",o.testOrder());
+        if(busy(o))card.put("delayed",clock.millis()-o.created()>=360000L);
+        if(o.failure()!=null)card.put("failureCode",o.failure());
         return card;
     }
     public Map<String,Object> arsenal(HotHatUser user,boolean all,int offset){
         if(user.guest()||all&&!user.owner())throw ApiException.of("NEURO_GAME_FORBIDDEN",403);
         if(offset<0)throw ApiException.of("NEURO_GAME_PAGE_INVALID",400);
         List<Order> page=query("""
-            WHERE state='ready' AND (? OR requester_uid=? OR target_uid=?)
+            WHERE (? OR requester_uid=? OR (target_uid=? AND state='ready'))
             ORDER BY created_at DESC,id DESC LIMIT 25 OFFSET ?
             """,all,user.uid(),user.uid(),offset);
         return Map.of("canViewAll",user.owner(),"more",page.size()>24,

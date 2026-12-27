@@ -4290,8 +4290,10 @@ public class NeuroReplacementPilotService {
             job.providerRequests.put("__diag.requestedDurationSeconds",
                     String.valueOf(scene.durationSeconds()));
             checkpoint(job);
+            // Build the lossless payload before arming the paid submission guard.
+            Map<String,Object> direct=gamePhotoMode(job)&&usingWan ? gameWanFiles(job,klingFields) : null;
             String videoUrl=paidStage(job,videoModel,
-                    ()->gamePhotoMode(job) && usingWan ? submitGameWan(job,klingFields)
+                    ()->direct!=null ? submitGameWanFiles(job,direct,klingFields)
                             : submitJson(videoModel,klingFields));
             if(gamePhotoMode(job)){
                 finishGamePhotoWan(job,scene,camera,cameraMime,videoUrl);
@@ -6244,17 +6246,23 @@ public class NeuroReplacementPilotService {
 
     private void resumeWanReceipt(Job job) {
         try {
-            for(int i=0;i<180;i++) {
+            long until=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(receiptMillis(job));
+            while(true) {
                 String id=jdbc.queryForObject("SELECT wan_receipt_id FROM neuro_replacement_job WHERE job_id=?",String.class,job.id);
                 if(id!=null && id.matches("[0-9]{1,25}")){
                     job.providerRequests.put(WAN_VIDEO_MODEL_ID,id);
                     job.submittingModel=null;
+                    job.state="processing";
+                    job.error=null;
                     persist(job);
-                    process(job,objectStore.get(job.sourceCameraKey),job.cameraMime,
-                            objectStore.get(job.sourceVoiceKey),job.voiceMime,job.startSeconds);
+                    // The existing-ID branch can only poll and finish this exact clip.
+                    processGenApiVisualReference(job,objectStore.get(job.sourceCameraKey),job.cameraMime,
+                            null,job.voiceMime);
                     return;
                 }
-                Thread.sleep(5000);
+                long left=TimeUnit.NANOSECONDS.toMillis(until-System.nanoTime());
+                if(left<=0)break;
+                Thread.sleep(Math.min(5000,left));
             }
             throw new IOException("NEURO_GAME_PROVIDER_STATUS_UNCERTAIN");
         } catch(InterruptedException stopped) {
@@ -6263,6 +6271,30 @@ public class NeuroReplacementPilotService {
             job.state="interrupted";
             job.error="NEURO_GAME_PROVIDER_STATUS_UNCERTAIN";
             checkpoint(job);
+        }
+    }
+
+    // A late receipt can arrive after the foreground timeout, on another instance
+    // or during a deploy. Claim this saved ID once. Never restart the paid pipeline.
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay=10000,initialDelay=20000)
+    public void resumeLateGameReceipts(){
+        if(jdbc==null || objectStore==null || !objectStore.configured())return;
+        for(String id:jdbc.queryForList("""
+            SELECT job_id FROM neuro_replacement_job
+             WHERE state IN ('failed','interrupted') AND submitting_model=?
+               AND wan_receipt_id IS NOT NULL AND room_id LIKE ?
+               AND updated_at>now()-interval '1 day' LIMIT 16
+            """,String.class,WAN_VIDEO_MODEL_ID,GAME_PHOTO_PREFIX+"%")){
+            Job job=loadJobById(id);
+            if(!gamePhotoMode(job) || !WAN_VIDEO_MODEL_ID.equals(videoModelFor(job)) ||
+                    job.providerRequests.containsKey(WAN_VIDEO_MODEL_ID))continue;
+            if(jdbc.update("""
+                UPDATE neuro_replacement_job SET state='processing',error_message=NULL,updated_at=now()
+                 WHERE job_id=? AND state IN ('failed','interrupted') AND submitting_model=?
+                   AND wan_receipt_id IS NOT NULL
+                """,id,WAN_VIDEO_MODEL_ID)!=1)continue;
+            byRoom.put(job.roomId,job);
+            executorFor(job).execute(()->resumeWanReceipt(job));
         }
     }
 
@@ -6288,7 +6320,44 @@ public class NeuroReplacementPilotService {
         return accepted;
     }
 
+    static String gameFile(String type,byte[] bytes) throws IOException {
+        boolean wav="audio/wav".equals(type);
+        if(bytes==null || bytes.length<12 || bytes.length>8*1024*1024 ||
+                (wav ? !("RIFF".equals(new String(bytes,0,4,StandardCharsets.US_ASCII)) &&
+                        "WAVE".equals(new String(bytes,8,4,StandardCharsets.US_ASCII)))
+                     : !"image/jpeg".equals(type) || bytes[0]!=(byte)0xff || bytes[1]!=(byte)0xd8))
+            throw new IOException("NEURO_GAME_MEDIA_INPUT_INVALID");
+        return "data:"+type+";base64,"+java.util.Base64.getEncoder().encodeToString(bytes);
+    }
+
+    private Map<String,Object> gameWanFiles(Job job,Map<String,Object> fields) throws IOException {
+        String prefix="neuro-replacements/"+job.ownerUid+"/"+job.id;
+        String sample=preparedSample(job.sourceCameraKey)?job.sourceCameraKey:prefix;
+        List<String> images=new ArrayList<>(3);
+        for(int i=0;i<3;i++)
+            images.add(gameFile("image/jpeg",objectStore.get(sample+"-photo-"+i+"-kling-still.jpg")));
+        String wav=gameFile("audio/wav",objectStore.get(prefix+"-lipsync-voice.wav"));
+        var body=new LinkedHashMap<>(fields);
+        body.put("image_urls",images);
+        body.put("audio_urls",List.of(wav));
+        return body;
+    }
+
+    // The original order clock survives worker restarts and queueing.
+    private long receiptMillis(Job job) {
+        if(jdbc==null)return 360000L;
+        Long remaining=jdbc.queryForObject("""
+            SELECT CAST(EXTRACT(EPOCH FROM (created_at + interval '6 minutes' - now()))*1000 AS bigint)
+            FROM neuro_game_order WHERE id=?
+            """,Long.class,job.id);
+        return Math.max(1L,Math.min(360000L,remaining==null?1L:remaining));
+    }
+
     private String submitGameWan(Job job, Map<String,?> fields) throws Exception {
+        return submitGameWanFiles(job,fields,null);
+    }
+
+    private String submitGameWanFiles(Job job, Map<String,?> fields,Map<String,?> urls) throws Exception {
         String token=(UUID.randomUUID().toString()+UUID.randomUUID()).replace("-","");
         var receipt=new java.util.concurrent.CompletableFuture<String>();
         Map<String,Object> payload=new LinkedHashMap<>(fields);
@@ -6302,14 +6371,43 @@ public class NeuroReplacementPilotService {
         wanReceipts.put(token,receipt);
         try {
             try {
-                return submitJson(WAN_VIDEO_MODEL_ID,payload);
+                try {
+                    return submitJson(WAN_VIDEO_MODEL_ID,payload);
+                } catch(IOException refused) {
+                    // Only a definitive validation rejection, never an ambiguous connection loss.
+                    String reason=String.valueOf(refused.getMessage());
+                    if(urls==null || !reason.contains("GENAPI_HTTP_422 ") ||
+                            !(reason.contains("image_urls") || reason.contains("audio_urls")) ||
+                            receipt.isDone()) throw refused;
+                    LOG.warn("WAN file validation rejected job={} using verified URLs",job.id);
+                    payload.putAll(urls);
+                    return submitJson(WAN_VIDEO_MODEL_ID,payload);
+                }
             } catch(IOException lost) {
                 if (lost.getMessage()!=null && lost.getMessage().contains("GENAPI_HTTP_4")
                         && !lost.getMessage().contains("GENAPI_HTTP_408")) throw lost;
                 job.stage="Wan 3: ждём подтверждение уже отправленного заказа";
-                LOG.warn("WAN receipt pending job={} cause={} (no resubmit)",job.id,lost.getClass().getSimpleName());
+                var code=java.util.regex.Pattern.compile("GENAPI_[A-Z0-9_]+").matcher(String.valueOf(lost.getMessage()));
+                Throwable cause=lost;
+                while(cause.getCause()!=null && cause!=cause.getCause())cause=cause.getCause();
+                String kind=code.find()?code.group():cause.getClass().getSimpleName();
+                job.providerRequests.put("__diag.wanTransport",kind);
+                checkpoint(job);
+                LOG.warn("WAN receipt pending job={} cause={} (no resubmit)",job.id,kind);
                 try {
-                    return receipt.get(15,TimeUnit.MINUTES);
+                    long until=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(receiptMillis(job));
+                    while(true){
+                        long left=until-System.nanoTime();
+                        try{return receipt.get(Math.max(1,Math.min(left,TimeUnit.SECONDS.toNanos(4))),TimeUnit.NANOSECONDS);}
+                        catch(java.util.concurrent.TimeoutException waiting){
+                            // A different replica may have accepted the callback.
+                            if(jdbc!=null){
+                                String saved=jdbc.queryForObject("SELECT wan_receipt_id FROM neuro_replacement_job WHERE job_id=?",String.class,job.id);
+                                if(saved!=null && saved.matches("[0-9]{1,25}"))return saved;
+                            }
+                            if(System.nanoTime()>=until)throw waiting;
+                        }
+                    }
                 } catch(java.util.concurrent.TimeoutException timeout) {
                     throw new IOException("NEURO_GAME_PROVIDER_STATUS_UNCERTAIN",lost);
                 }
@@ -6371,8 +6469,12 @@ public class NeuroReplacementPilotService {
 
     private JsonNode send(HttpRequest request) throws Exception {
         HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        JsonNode data = json.readTree(response.body());
-        if (data==null) throw new IOException("GENAPI_EMPTY_RESPONSE");
+        JsonNode data;
+        try { data=json.readTree(response.body()); }
+        catch(com.fasterxml.jackson.core.JsonProcessingException badBody){
+            throw new IOException("GENAPI_HTTP_"+response.statusCode()+" INVALID_JSON");
+        }
+        if (data==null || data.isMissingNode()) throw new IOException("GENAPI_HTTP_"+response.statusCode()+" GENAPI_EMPTY_RESPONSE");
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             // GenAPI 422 is a field validation failure: errors_validation
             // wins over generic "error"/"message". The former code checked
@@ -6380,6 +6482,8 @@ public class NeuroReplacementPilotService {
             String reason=response.statusCode()==422 ? validationDetails(data) : errorCode(data);
             if (reason.isBlank()) reason=errorCode(data);
             if (reason.isBlank()) reason="provider rejected request without validation details";
+            if(response.body().contains("base64,"))reason="file validation failed";
+            if(data.hasNonNull("request_id"))throw new IOException("GENAPI_AMBIGUOUS_RESPONSE");
             throw new IOException("GENAPI_HTTP_" + response.statusCode() + " " + reason);
         }
         return data;
