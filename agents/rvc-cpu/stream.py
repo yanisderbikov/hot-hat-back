@@ -154,6 +154,8 @@ class Engine:
         timings=[]
         try:
             for seq in range(count):
+                before_probe=getattr(self,"before_probe",None)
+                if before_probe:before_probe()
                 started=time.monotonic()
                 pcm=self.process(key,seq,16000,raw)
                 if outputs is not None and seq>0:outputs.append(pcm)
@@ -184,9 +186,15 @@ class Engine:
         keep=False
         try:
             reference=[];candidate=[]
-            baseline=max(self.benchmark(400,3,"fp32-synth",reference))
+            # Compare the same stochastic excitation on the first, private
+            # engine only. Never reset global random state during live speech.
+            def trial(tag,out):
+                if _tuned_threads is not None:return max(self.benchmark(400,3,tag,out))
+                with torch.random.fork_rng(devices=[]):
+                    return max(self.benchmark(400,3,tag,out))
+            baseline=trial("fp32-synth",reference)
             self.rvc.net_g.infer=fast
-            accelerated=max(self.benchmark(400,3,"bf16-synth",candidate))
+            accelerated=trial("bf16-synth",candidate)
             pairs=[audio_similarity(self.np,a,b) for a,b in zip(reference,candidate)]
             keep=synth_qualifies(baseline,accelerated,pairs)
             log.warning("RVC_SYNTH_BF16_%s base_ms=%.1f fast_ms=%.1f quality=%s",
@@ -205,10 +213,14 @@ class Engine:
         with _cpu_lock:
             if _tuned_threads is None:
                 ceiling=thread_ceiling()
+                # FAISS can share libgomp with PyTorch and reset its thread
+                # count during index setup. Probe the same budget used live.
+                self.torch.set_num_threads(ceiling)
                 self.benchmark(BLOCK_MS,2,"initial")
                 self.probe_synth_precision()
                 measured={}
-                full=max(self.benchmark(800,3,"ceiling-full"))
+                ceiling_timing=self.benchmark(800,3,"ceiling-full")
+                full=max(ceiling_timing)
                 if sustainable(800,[full]):
                     # The existing quota is already fast enough on actual
                     # full frames. Avoid a costly global retune on every wake.
@@ -218,7 +230,9 @@ class Engine:
                 else:
                     for threads in sorted({1,min(2,ceiling),ceiling},reverse=True):
                         self.torch.set_num_threads(threads)
-                        try:measured[threads]=(max(self.benchmark(800,3,"threads-full")),max(self.benchmark(400,3,"threads-short")))
+                        try:
+                            long_ms=full if threads==ceiling else max(self.benchmark(800,3,"threads-full"))
+                            measured[threads]=(long_ms,max(self.benchmark(400,3,"threads-short")))
                         except Exception:
                             log.exception("RVC_THREAD_PROBE_FAILED threads=%d",threads)
                     _tuned_threads=pick_threads(measured) if measured else ceiling
@@ -238,7 +252,7 @@ class Engine:
         # should not be selected solely because a cold larger frame was slow.
         def shape(ms):
             try:
-                timing=self.benchmark(ms,3,"shape")
+                timing=ceiling_timing if ms==800 and fixed_timing is not None else self.benchmark(ms,3,"shape")
                 self.latency_ms[ms]=timing
                 qualifies=sustainable(ms,timing)
                 if ms==400:self.legacy_short=qualifies

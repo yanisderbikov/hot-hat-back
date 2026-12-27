@@ -69,6 +69,46 @@ class ConferencePreparationTest(unittest.TestCase):
             asyncio.run(run())
             self.assertEqual(load.call_count,2)
 
+    def test_live_audio_can_finish_while_another_voice_is_still_loading(self):
+        import threading
+        def load(profile):
+            started.set()
+            if not finish.wait(3):raise TimeoutError()
+            return SimpleNamespace(streams={})
+        async def run():
+            slots=asyncio.Semaphore(1)
+            with patch.object(worker,"compute_slots",slots):
+                loading=asyncio.create_task(worker.ensure_engine("vini",background=True))
+                try:
+                    self.assertTrue(await asyncio.to_thread(started.wait,1))
+                    await asyncio.wait_for(slots.acquire(),.3)
+                    slots.release()
+                    self.assertFalse(loading.done())
+                finally:
+                    finish.set()
+                    await loading
+        started=threading.Event();finish=threading.Event()
+        with patch.object(worker,"model_init_lock",asyncio.Lock()),patch.object(worker,"engines",{"vitya":SimpleNamespace(streams={})}),patch.object(worker,"last_used",{}),patch.object(worker,"mark_profile_verified",new=unittest.mock.AsyncMock()),patch.object(worker,"resident_budget",return_value=True),patch.object(worker,"prepare_files"),patch.object(worker,"load",side_effect=load):
+            asyncio.run(run())
+
+    def test_warmup_pauses_between_probes_and_resumes_after_failed_pcm(self):
+        import threading
+        priority=worker.SpeechPriority()
+        started=threading.Event()
+        def probe():
+            started.set()
+            priority.before_probe()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.assertRaisesRegex(ValueError,"cancelled"):
+                with priority.live_block():
+                    with priority.live_block():
+                        pending=pool.submit(probe)
+                        self.assertTrue(started.wait(1))
+                    self.assertFalse(pending.done())
+                    raise ValueError("cancelled")
+            pending.result(1)
+            self.assertEqual(priority.live,0)
+
     def test_bogdan_single_pass_preserves_all_hash_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); folder=root/"bogdan";folder.mkdir()

@@ -1,6 +1,7 @@
 """Private CPU voice pool: resident profile engines with shared HuBERT and isolated streams."""
 import asyncio,gc,hmac,logging,os,re,time,threading
 from pathlib import Path
+from contextlib import contextmanager
 from fastapi import FastAPI,HTTPException,Request,Response
 from bogdan_upload import ArchiveUpload,CHUNK_BYTES
 from stream import run_inference, Engine,block_bytes,pcm_block_ms,cpu_threads,compute_concurrency
@@ -14,6 +15,31 @@ locks={p:asyncio.Lock() for p in store.PROFILES}
 # Independent profiles can infer concurrently; preserve stream order per model.
 compute_slots=asyncio.Semaphore(1) # until first engine calibrates CPU capacity
 model_init_lock=asyncio.Lock()
+
+class SpeechPriority:
+    """Live requests never wait for the whole calibration of an unrelated voice."""
+    def __init__(self):
+        self.condition=threading.Condition()
+        self.live=0
+        self.resume_at=0.
+
+    @contextmanager
+    def live_block(self):
+        with self.condition:self.live+=1
+        try:yield
+        finally:
+            with self.condition:
+                self.live-=1
+                self.resume_at=time.monotonic()+.08
+                self.condition.notify_all()
+
+    def before_probe(self):
+        # Called from the separate initialization worker only, never the loop.
+        with self.condition:
+            while self.live or time.monotonic()<self.resume_at:
+                self.condition.wait(None if self.live else max(.001,self.resume_at-time.monotonic()))
+
+priority=SpeechPriority()
 uploads={p:ArchiveUpload(root/"uploads"/(p+".part"),m["bytes"]) for p,m in store.PROFILES.items()}
 upload_locks={p:asyncio.Lock() for p in uploads}
 engines={}
@@ -139,8 +165,13 @@ def auth(request,profile=None):
 def load(profile):
     global shared_features
     started=time.monotonic()
+    priority.before_probe()
     model,index=store.prepare(profile,root/"models",prepared=prepare_files(profile))
-    candidate=Engine(model,index,feature_model=prepare_features());candidate.warmup()
+    priority.before_probe()
+    candidate=Engine(model,index,feature_model=prepare_features())
+    candidate.before_probe=priority.before_probe
+    candidate.warmup()
+    candidate.before_probe=None
     if candidate.rvc.model is not shared_features:
         # A failed quantized conversion falls back to the original feature
         # model. Subsequent profiles reuse that verified fallback.
@@ -165,8 +196,13 @@ async def ensure_engine(profile,background=False):
                 engines.pop(victim,None);last_used.pop(victim,None);gc.collect()
                 if resident_budget(profile):break
             if not resident_budget(profile):raise HTTPException(503,"Voice pool memory busy")
-        async with compute_slots:
-            candidate=await run_inference(load,profile)
+        # model_init_lock serializes initializations. A different, published
+        # model can keep serving live PCM while the next engine warms up.
+        task=asyncio.create_task(asyncio.to_thread(load,profile))
+        try:candidate=await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:await asyncio.shield(task)
+            finally:raise
         if not engines:
             # No published model can be using the old limiter. After the
             # first calibrated engine, keep aggregate thread use within quota.
@@ -318,9 +354,10 @@ async def convert(profile:str,request:Request):
         if time.monotonic()>=deadline:raise HTTPException(503,"Waiting for previous block")
         await asyncio.sleep(.015)
     try:
-        async with compute_slots:
+        with priority.live_block():
             started=time.monotonic()
-            pcm=await run_inference(engine.process,sid,seq,rate,bytes(raw))
+            async with compute_slots:
+                pcm=await run_inference(engine.process,sid,seq,rate,bytes(raw))
             elapsed=round((time.monotonic()-started)*1000)
         engine.observe_live_cost(ms,elapsed)
         last_used[profile]=time.monotonic()
