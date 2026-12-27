@@ -1,5 +1,7 @@
 """One shared CPU model, isolated short-lived per-stream pitch/audio state."""
 import math
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 import time
@@ -36,6 +38,23 @@ def cpu_threads():
 
 def compute_concurrency():
     return max(1,min(3,cpu_quota()//cpu_threads()))
+
+# Keep thread-local OpenMP settings and warmed convolution kernels on
+# live calls. File downloads and other asyncio workers do not enter this pool.
+_inference_pool=ThreadPoolExecutor(max_workers=min(3,cpu_quota()),thread_name_prefix="voice-pcm")
+async def run_inference(fn,*args):
+    future=asyncio.get_running_loop().run_in_executor(_inference_pool,fn,*args)
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        # Do not release a per-model lock while native code still mutates pitch.
+        try:await asyncio.shield(future)
+        finally:raise
+
+def gated_silence(peak,gain,hold):
+    # SpeechCleanup can only open above -54 dB RMS. Even the maximum
+    # sample of the whole context must be below -60 dB, with no tail.
+    return peak<.001 and gain<.00001 and hold==0
 
 def sustainable(ms,timings):
     # Keep headroom for the HTTP hop, scheduling and concurrent live audio.
@@ -246,6 +265,13 @@ class Engine:
         else:
             if shape(560):shape(480)
             else:shape(640)
+        # Prime the actual frame shapes used during overload, including
+        # the first fallback. Otherwise the first real syllable pays setup.
+        if self.live_block_ms<800:
+            fallback=next((n for n in sorted(BLOCK_SIZES) if n>=self.live_block_ms*1.3),800)
+            if fallback not in self.latency_ms:
+                try:self.benchmark(fallback,2,"fallback")
+                except Exception:log.warning("RVC_FALLBACK_SHAPE_COLD frame_ms=%d",fallback)
         log.warning("RVC_LATENCY_SELECTED frame_ms=%d steady_ms=%s",self.live_block_ms,self.latency_ms.get(self.live_block_ms,[]))
 
     def observe_live_cost(self,ms,elapsed):
@@ -309,10 +335,10 @@ class Engine:
         buf[:history]=state["buf"][-history:]
         buf[history:]=torch.from_numpy(signal)
         state["block_ms"]=block_ms
-        # A digitally silent block with fully silent history needs no neural
-        # inference. Keep all stream clocks/sequence and pitch state moving.
-        # Do not threshold quiet speech: only exact PCM zeros qualify.
-        if not torch.count_nonzero(buf).item():
+        # Skip neural work only for audio the existing gate already silences.
+        # Preserve sequence, timing and the full input context for the next word.
+        peak=float(buf.abs().max())
+        if peak==0 or gated_silence(peak,state["cleanup"].gain,state["cleanup"].hold):
             pcm=bytes(len(data))
             state.update(buf=buf,pitch=torch.zeros_like(state["pitch"]),
                 pitchf=torch.zeros_like(state["pitchf"]),tail=torch.zeros_like(state["tail"]),

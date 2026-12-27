@@ -13,7 +13,7 @@ import bogdan_store
 PROFILE=os.getenv("RVC_MODEL_PROFILE","parody")
 if PROFILE not in ("parody","bogdan"):
     raise RuntimeError("Unknown RVC profile")
-from stream import Engine, block_bytes, pcm_block_ms, BLOCK_MS, DELAY_MS
+from stream import run_inference, Engine, block_bytes, pcm_block_ms, BLOCK_MS, DELAY_MS
 
 log=logging.getLogger("rvc")
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
@@ -74,7 +74,7 @@ async def load_parody():
     started=time.monotonic()
     try:
         async with lock:
-            await asyncio.to_thread(get_engine)
+            await run_inference(get_engine)
         log.info("Parody RVC ready after %.1fs",time.monotonic()-started)
     except Exception as exc:
         loading_stage="retry"
@@ -106,7 +106,7 @@ async def verify(request:Request):
     async with lock:
         try:
             t=time.monotonic()
-            await asyncio.to_thread(get_engine)
+            await run_inference(get_engine)
             return {"ready":True,"device":"cpu","sha256":DIGEST,"load_ms":round((time.monotonic()-t)*1000)}
         except Exception:
             log.exception("Model initialization failed")
@@ -198,7 +198,7 @@ async def check_bogdan_archive():
             # a second S3 HEAD round-trip only delays cold starts.
             started=time.monotonic()
             async with lock:
-                await asyncio.to_thread(get_engine)
+                await run_inference(get_engine)
             log.warning("BOGDAN_MODEL_READY sha256=%s elapsed_ms=%d block_ms=%d",bogdan_store.DIGEST,round((time.monotonic()-started)*1000),engine.live_block_ms)
         except Exception as error:
             code=getattr(error,"response",{}).get("Error",{}).get("Code","")
@@ -216,7 +216,7 @@ async def warmup(request:Request):
         return {**warmup_result(True),"block_ms":engine.negotiated_block_ms(request.headers.get("x-rvc-short-blocks")) if PROFILE=="bogdan" else BLOCK_MS,"adaptive_blocks":PROFILE=="bogdan"}
     async with lock:
         try:
-            proc=await asyncio.to_thread(get_engine)
+            proc=await run_inference(get_engine)
             return {**warmup_result(proc is not None),"block_ms":proc.negotiated_block_ms(request.headers.get("x-rvc-short-blocks")) if PROFILE=="bogdan" else BLOCK_MS,"adaptive_blocks":PROFILE=="bogdan"}
         except Exception:
             log.exception("Model initialization failed")
@@ -285,9 +285,9 @@ async def convert_block(request:Request):
         await asyncio.sleep(.02)
     try:
         try:
-            proc=await asyncio.to_thread(get_engine)
+            proc=engine or await run_inference(get_engine)
             started=time.monotonic()
-            pcm=await asyncio.to_thread(proc.process,stream,seq,rate,bytes(raw))
+            pcm=await run_inference(proc.process,stream,seq,rate,bytes(raw))
             elapsed=round((time.monotonic()-started)*1000)
             proc.observe_live_cost(ms,elapsed)
             if elapsed>ms:log.warning("BOGDAN_BLOCK_SLOW frame_ms=%d compute_ms=%d",ms,elapsed)

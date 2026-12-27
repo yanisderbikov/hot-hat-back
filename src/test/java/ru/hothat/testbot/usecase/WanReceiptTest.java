@@ -392,8 +392,15 @@ class WanReceiptTest {
     }
 
     @Test @Timeout(100)
-    @SuppressWarnings({"unchecked","rawtypes"})
     void gameSyrupReachesPlayableArchiveAfterLostPostAndInterruptedDownload() throws Exception {
+        exerciseGameSpeech(false);
+    }
+    @Test @Timeout(100)
+    void freeParameterRejectionStillReachesPlayableArchive() throws Exception {
+        exerciseGameSpeech(true);
+    }
+    @SuppressWarnings({"unchecked","rawtypes"})
+    private void exerciseGameSpeech(boolean rejectFreeTts) throws Exception {
         var http=mock(HttpClient.class);
         var pilot=new NeuroReplacementPilotService(new ObjectMapper(),http);
         try{
@@ -441,6 +448,10 @@ class WanReceiptTest {
                     if(model.equals("gemini-tts") && connects.incrementAndGet()==1)
                         throw new java.net.ConnectException("refused before upload");
                     paid.add(model);
+                    if(rejectFreeTts && model.equals("gemini-tts") && paid.size()==1){
+                        when(res.body()).thenReturn("{\"request_id\":100}");
+                        return res;
+                    }
                     if(model.equals("wan-3")){
                         var slots=(Map<?,?>)ReflectionTestUtils.getField(pilot,"wanReceipts");
                         assertTrue(pilot.receiveWanId((String)slots.keySet().iterator().next(),"303"));
@@ -449,6 +460,13 @@ class WanReceiptTest {
                     when(res.body()).thenReturn(model.equals("gemini-tts")?"{\"request_id\":101}":"{\"request_id\":202}");
                 }else if(path.contains("/request/get/")){
                     var media=path.substring(path.lastIndexOf('/')+1);
+                    if(media.equals("100")){
+                        when(res.body()).thenReturn("""
+                            {"id":100,"status":"error","cost":0,"is_moderation_error":false,
+                             "result":["Параметры сформированы некорректно. Проверьте ввод."]}
+                            """);
+                        return res;
+                    }
                     when(res.body()).thenReturn("{\"status\":\"success\",\"result\":[\"https://cdn.gen-api.ru/"+media+"\"]}");
                 }else if(path.equals("/303")){
                     if(videoGets.incrementAndGet()==1)throw new java.io.EOFException();
@@ -462,7 +480,11 @@ class WanReceiptTest {
             });
             ReflectionTestUtils.invokeMethod(pilot,"processGenApiVisualReference",job,camera,"video/webm",voice,"audio/wav");
             assertEquals("ready",ReflectionTestUtils.getField(job,"state"),String.valueOf(ReflectionTestUtils.getField(job,"error")));
-            assertEquals(java.util.List.of("gemini-tts","chatterbox-speech","wan-3"),paid);
+            if(rejectFreeTts){
+                assertEquals(java.util.List.of("gemini-tts","gemini-tts","chatterbox-speech","wan-3"),paid);
+                assertEquals("100",ids.get("tts"));
+                assertEquals("101",ids.get("tts-simple"));
+            }else assertEquals(java.util.List.of("gemini-tts","chatterbox-speech","wan-3"),paid);
             assertEquals("303",ids.get("wan-3"));
             assertEquals("CONNECTION_RESET",ids.get("__diag.wanTransport"));
             assertEquals(2,videoGets.get());

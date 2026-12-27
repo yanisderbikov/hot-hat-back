@@ -60,7 +60,18 @@ class HighlightMontageTest {
         HighlightMontage.run(dir,"-f","lavfi","-i","color=red:size=1920x1080","-frames:v","1","-threads","1",still.toString());
         HighlightMontage.run(dir,"-f","lavfi","-i","color=blue:size=320x180","-t","5","-c:v","libvpx","-threads","1",video.toString());
         var source=new HighlightEdit.Source(video,"0:400:400",10,50,100,0,5000);
-        var edit=HighlightMontage.createEdited(dir,java.util.Collections.nCopies(6,source),still);
+        Path scene=dir.resolve("scene.mp4");
+        HighlightMontage.run(dir,"-f","lavfi","-i","color=green:size=320x180:rate=25","-f","lavfi","-i","sine=frequency=255","-t","10","-c:v","libx264","-threads","1","-c:a","aac",scene.toString());
+        var clips=new java.util.ArrayList<>(java.util.Collections.nCopies(7,source));
+        clips.add(1,new HighlightEdit.Source(scene,"0:960:540",0,0,0,0,10000,true));
+        var edit=HighlightMontage.createEdited(dir,clips,still);
+        assertTrue(HighlightMontage.screening(dir,edit.video()).length>0);
+        for(String time:List.of("4.95","14.63")){
+            Path key=dir.resolve("scene-check.png");
+            HighlightMontage.run(dir,"-ss",time,"-i",edit.video().toString(),"-frames:v","1","-vf","crop=16:16","-threads","1",key.toString());
+            var color=new java.awt.Color(javax.imageio.ImageIO.read(key.toFile()).getRGB(8,8));
+            assertTrue(color.getGreen()>90&&color.getBlue()<35);
+        }
         Path portrait=HighlightMontage.vertical(dir,edit.video(),edit.focusTrack(),true);
         for(Path movie:List.of(edit.video(),dir.resolve("screening.mp4"),portrait)){
             boolean tall=movie.equals(portrait),screen=movie.getFileName().toString().equals("screening.mp4");

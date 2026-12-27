@@ -29,7 +29,7 @@ final class HighlightMontage {
                 "-c:v","libx264","-pix_fmt","yuv420p","-preset","ultrafast","-threads","1",
                 "-b:v","850k","-maxrate","1050k","-bufsize","1450k","-g","60","-c:a","copy",
                 "-movflags","+faststart",preview.toString());
-        if(Files.size(preview)>5_000_000)throw new IOException("Preview exceeds cache budget");
+        if(Files.size(preview)>7_500_000)throw new IOException("Preview exceeds cache budget");
         return Files.readAllBytes(preview);
     }
 

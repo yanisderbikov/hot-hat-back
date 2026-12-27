@@ -1,6 +1,21 @@
 import unittest
 from stream import Engine,block_bytes,pcm_block_ms,RATES,BLOCK_SIZES,sustainable,pick_threads,negotiated_block_ms
 class PcmFormatTest(unittest.TestCase):
+    def test_only_already_gated_history_is_skipped(self):
+        from stream import gated_silence
+        self.assertTrue(gated_silence(.0008,0,0))
+        self.assertFalse(gated_silence(.0012,0,0))
+        self.assertFalse(gated_silence(.0001,.001,0))
+        self.assertFalse(gated_silence(0,0,1))
+
+    def test_compute_thread_keeps_state_separate_from_storage(self):
+        import asyncio,threading
+        from stream import run_inference
+        async def verify():
+            for _ in range(4):
+                self.assertTrue((await run_inference(lambda:threading.current_thread().name)).startswith("voice-pcm"))
+        asyncio.run(verify())
+
     def test_negotiated_short_and_legacy_formats(self):
         for rate in RATES:
             for ms in BLOCK_SIZES:

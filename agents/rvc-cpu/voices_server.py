@@ -3,7 +3,7 @@ import asyncio,gc,hmac,logging,os,re,time,threading
 from pathlib import Path
 from fastapi import FastAPI,HTTPException,Request,Response
 from bogdan_upload import ArchiveUpload,CHUNK_BYTES
-from stream import Engine,block_bytes,pcm_block_ms,cpu_threads,compute_concurrency
+from stream import run_inference, Engine,block_bytes,pcm_block_ms,cpu_threads,compute_concurrency
 from index_vectors import release_idle_allocations
 import voices_store as store
 
@@ -166,7 +166,7 @@ async def ensure_engine(profile,background=False):
                 if resident_budget(profile):break
             if not resident_budget(profile):raise HTTPException(503,"Voice pool memory busy")
         async with compute_slots:
-            candidate=await asyncio.to_thread(load,profile)
+            candidate=await run_inference(load,profile)
         if not engines:
             # No published model can be using the old limiter. After the
             # first calibrated engine, keep aggregate thread use within quota.
@@ -320,7 +320,7 @@ async def convert(profile:str,request:Request):
     try:
         async with compute_slots:
             started=time.monotonic()
-            pcm=await asyncio.to_thread(engine.process,sid,seq,rate,bytes(raw))
+            pcm=await run_inference(engine.process,sid,seq,rate,bytes(raw))
             elapsed=round((time.monotonic()-started)*1000)
         engine.observe_live_cost(ms,elapsed)
         last_used[profile]=time.monotonic()
