@@ -4188,6 +4188,43 @@ public class NeuroReplacementPilotService {
         return mode;
     }
 
+    static byte[] silentGameAudio()throws IOException{
+        byte[] samples=new byte[24000*2*10];
+        var output=new java.io.ByteArrayOutputStream();
+        try(var input=new javax.sound.sampled.AudioInputStream(new java.io.ByteArrayInputStream(samples),
+                new javax.sound.sampled.AudioFormat(24000,16,1,true,false),samples.length/2)){
+            javax.sound.sampled.AudioSystem.write(input,javax.sound.sampled.AudioFileFormat.Type.WAVE,output);
+        }
+        return output.toByteArray();
+    }
+    private static final java.util.concurrent.Semaphore faceChecks=new java.util.concurrent.Semaphore(2);
+    private static double quietCut(byte[] video,double end,double cut,Map<String,String> diag)throws InterruptedException{
+        double safe=Math.min(cut,end+.15);
+        diag.put("__diag.jaw","short");
+        if(!Files.exists(Path.of("/opt/hh/quiet.py"))||!faceChecks.tryAcquire(6,TimeUnit.SECONDS))return safe;
+        Path source=null;
+        Process worker=null;
+        try{
+            source=Files.createTempFile("neuro-motion-",".mp4");
+            Files.write(source,video);
+            worker=new ProcessBuilder("/opt/yt-dlp/bin/python","/opt/hh/quiet.py",source.toString(),
+                    Double.toString(end),Double.toString(cut)).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            if(worker.waitFor(10,TimeUnit.SECONDS)&&worker.exitValue()==0){
+                double stop=Double.parseDouble(new String(worker.getInputStream().readNBytes(64),java.nio.charset.StandardCharsets.UTF_8).trim());
+                if(Double.isFinite(stop)&&stop>=end&&stop<=cut){
+                    diag.put("__diag.jaw",stop<cut?"trimmed":"held");
+                    return stop;
+                }
+            }
+        }catch(IOException|NumberFormatException ignored){/* keep only a short release */}
+        finally{
+            if(worker!=null&&worker.isAlive())worker.destroyForcibly();
+            faceChecks.release();
+            try{if(source!=null)Files.deleteIfExists(source);}catch(IOException ignored){}
+        }
+        return safe;
+    }
+
     static double gameCut(NeuroScenePlan scene,double end){
         if(!(end>0))return scene.durationSeconds();
         boolean heart=scene.videoPrompt().contains("MANDATORY HAND HEART");
@@ -4259,8 +4296,11 @@ public class NeuroReplacementPilotService {
             gameStep(job,"mux_audio");
             byte[] aligned=objectStore.get(prefix+"-lipsync-voice.wav");
             double audibleEnd=lastAudibleWavSecond(aligned);
-            if(!(audibleEnd>0))throw new IOException("NEURO_SPEECH_SILENT");
-            double cut=gameCut(scene,audibleEnd);
+            if(!(audibleEnd>0)&&!scene.spokenText().isBlank())throw new IOException("NEURO_SPEECH_SILENT");
+            double cut=GameSceneDirector.cut(scene,audibleEnd,job.providerRequests);
+            if(audibleEnd>0 && cut-audibleEnd>.15)
+                cut=quietCut(acting,audibleEnd,cut,job.providerRequests);
+            job.providerRequests.put("__diag.cutSeconds",String.valueOf(cut));
             acting=muxWanAndVoice(acting,aligned,cut);
             gameStep(job,"verify_final");
             MediaProbe trimmed=probeMp4(acting);
@@ -4371,14 +4411,22 @@ public class NeuroReplacementPilotService {
                 checkGenApiMediaDownload(cleanVideo,"video/mp4");
                 checkGenApiMediaDownload(cleanImage,"image/jpeg");
             }
-            if(preparedVoice==null && (keyboardGpuMode(job)||nativeMode(job)))
+            boolean silent=gamePhotoMode(job)&&scene.spokenText().isBlank();
+            if(!silent && preparedVoice==null && (keyboardGpuMode(job)||nativeMode(job)))
                 preparedVoice=prepareVerifiedNeuroVoice(job,scene,voice,voiceMime);
-            if(songMode(job)&&preparedVoice==null)preparedVoice=prepareVerifiedNeuroVoice(job,scene,voice,voiceMime);
+            if(!silent&&songMode(job)&&preparedVoice==null)preparedVoice=prepareVerifiedNeuroVoice(job,scene,voice,voiceMime);
             // Build and validate the COMPLETE provider body BEFORE paidStage
             // marks submittingModel. A free local validation failure must
             // never be mistaken for an ambiguous paid POST.
             Map<String,Object> klingFields;
-            if(nativeMode(job)) {
+            if(silent){
+                if(!usingWan)throw new IOException("NEURO_NATIVE_WAN_REQUIRED");
+                String path="neuro-replacements/"+job.ownerUid+"/"+job.id+"-lipsync-voice.wav";
+                objectStore.put(path,silentGameAudio(),"audio/wav");
+                GameSceneDirector.prepare(scene,job.providerRequests,json);
+                klingFields=wanPhotoNativeFields(job,scene,photoUrls,null);
+                job.stage="Готовлю сцену без слов";
+            } else if(nativeMode(job)) {
                 if(!usingWan || preparedVoice==null)
                     throw new IOException("NEURO_NATIVE_WAN_AND_VOICE_REQUIRED");
                 // Use the complete aligned WAV BEFORE the expensive video POST.
@@ -4388,6 +4436,7 @@ public class NeuroReplacementPilotService {
                         ?alignSpeechToActingTimeline(job,audioReady.audioUrl(),scene,audioReady.tempo())
                         :alignVerifiedSpeech(job,audioReady.verifiedGameAudio(),scene,audioReady.tempo()));
                 if(!gamePhotoMode(job))checkGenApiMediaDownload(speech,"audio/wav");
+                else GameSceneDirector.prepare(scene,job.providerRequests,json);
                 klingFields=photoNativeMode(job)?wanPhotoNativeFields(job,scene,photoUrls,speech):
                         wanNativeReferenceFields(scene,cleanVideo,cleanImage,speech);
                 job.stage="GenAPI Wan 3: видео и артикуляция по готовой аудиодорожке";
@@ -4712,10 +4761,14 @@ public class NeuroReplacementPilotService {
         return wanPhotoNativeFields(null,scene,images,audioUrl);
     }
     private Map<String,Object> wanPhotoNativeFields(Job job,NeuroScenePlan scene,List<String> images,String audioUrl) {
+        boolean silent=gamePhotoMode(job)&&scene.spokenText().isBlank();
         if(images==null||images.size()!=3||images.stream().anyMatch(u->u==null||!u.startsWith("https://")||!u.endsWith(".jpg"))||
-                audioUrl==null||!audioUrl.startsWith("https://")||!audioUrl.endsWith(".wav"))
+                (!silent&&(audioUrl==null||!audioUrl.startsWith("https://")||!audioUrl.endsWith(".wav"))))
             throw new IllegalArgumentException("NEURO_NATIVE_PHOTO_REFERENCES_INVALID");
-        String prompt=gamePhotoMode(job)?scene.videoPrompt():"Photorealistic continuous 10-second fixed webcam clip of the SAME person in all three reference photographs. "+
+        if(silent)return Map.of("prompt",GameSceneDirector.prompt(scene,job.providerRequests,json),
+                "image_urls",List.copyOf(images),"duration",scene.durationSeconds(),"resolution","720p",
+                "aspect_ratio","16:9","audio",false,"enable_prompt_expansion",false);
+        String prompt=gamePhotoMode(job)?GameSceneDirector.prompt(scene,job.providerRequests,json):"Photorealistic continuous 10-second fixed webcam clip of the SAME person in all three reference photographs. "+
                 "Use the photographs only for identity, face, hair, clothing, room, lighting and framing. No cuts or other people. "+
                 "Look directly into the camera and sing the Russian line a cappella: «"+SONG_FIRST+"». "+
                 "Stretch the vowel in могууууу. Follow the supplied singing audio exactly: match its timing, voice, breathing, "+
@@ -6215,7 +6268,9 @@ public class NeuroReplacementPilotService {
             String keyPath="neuro-replacements/"+job.ownerUid+"/"+job.id+"-lipsync-voice.wav";
             byte[] aligned=Files.readAllBytes(output);
             if(gamePhotoMode(job)){
-                double end=lastAudibleWavSecond(aligned);
+                var intervals=new java.util.ArrayList<String>();
+                double end=lastAudibleWavSecond(aligned,intervals);
+                if(!intervals.isEmpty())job.providerRequests.put("__diag.intervals",String.join(", ",intervals));
                 if(end>0)job.providerRequests.put("__diag.gameSpeechEndSeconds",
                         String.format(java.util.Locale.ROOT,"%.1f",end));
             }
@@ -6230,21 +6285,32 @@ public class NeuroReplacementPilotService {
     /** PCM speech energy from the exact aligned WAV passed to Wan.
      * Use an approximate audible endpoint, not the padded file duration. */
     static double lastAudibleWavSecond(byte[] wav)throws Exception{
+        return lastAudibleWavSecond(wav,null);
+    }
+    private static double lastAudibleWavSecond(byte[] wav,List<String> ranges)throws Exception{
         try(var stream=javax.sound.sampled.AudioSystem.getAudioInputStream(new java.io.ByteArrayInputStream(wav))){
             var format=stream.getFormat();
             if(format.getChannels()!=1||format.getSampleSizeInBits()!=16||format.isBigEndian())return 0;
             int samples=Math.max(1,Math.round(format.getSampleRate()/10));
             byte[] frame=new byte[2*samples];
-            double last=0;int index=0,n;
+            double last=0,first=-1;int index=0,n;
             while((n=stream.readNBytes(frame,0,frame.length))>1){
                 double energy=0;
                 for(int i=0;i+1<n;i+=2){
                     short sample=(short)((frame[i]&255)|(frame[i+1]<<8));
                     double value=sample/32768.0;energy+=value*value;
                 }
-                if(Math.sqrt(energy/(n/2))>.012)last=(index+n/2)/format.getSampleRate();
+                if(Math.sqrt(energy/(n/2))>.012){
+                    double at=index/format.getSampleRate();
+                    if(first<0||at-last>=.28){
+                        if(first>=0&&ranges!=null)ranges.add(String.format(java.util.Locale.ROOT,"%.1f-%.1f",first,last));
+                        first=at;
+                    }
+                    last=(index+n/2)/format.getSampleRate();
+                }
                 index+=n/2;
             }
+            if(first>=0&&ranges!=null)ranges.add(String.format(java.util.Locale.ROOT,"%.1f-%.1f",first,last));
             return last;
         }
     }
@@ -6479,10 +6545,9 @@ public class NeuroReplacementPilotService {
         List<String> images=new ArrayList<>(3);
         for(int i=0;i<3;i++)
             images.add(gameFile("image/jpeg",objectStore.get(sample+"-photo-"+i+"-kling-still.jpg")));
-        String wav=gameFile("audio/wav",objectStore.get(prefix+"-lipsync-voice.wav"));
         var body=new LinkedHashMap<>(fields);
         body.put("image_urls",images);
-        body.put("audio_urls",List.of(wav));
+        if(fields.containsKey("audio_urls"))body.put("audio_urls",List.of(gameFile("audio/wav",objectStore.get(prefix+"-lipsync-voice.wav"))));
         return body;
     }
 
@@ -6537,7 +6602,7 @@ public class NeuroReplacementPilotService {
                     try {
                         for(Object img:(List<?>)urls.get("image_urls"))
                             checkGenApiMediaDownload((String)img,"image/jpeg",until);
-                        for(Object audio:(List<?>)urls.get("audio_urls"))
+                        for(Object audio:(List<?>)(urls.containsKey("audio_urls")?urls.get("audio_urls"):List.of()))
                             checkGenApiMediaDownload((String)audio,"audio/wav",until);
                     } catch(InterruptedException stopped) {
                         Thread.currentThread().interrupt();

@@ -107,7 +107,7 @@ public class AiVoiceUsageService {
         Optional<AiVoiceSession> existing=sessions.findByRoomIdAndGameNumberAndTurnKey(roomId,gameNumber,turnKey);
         if(existing.isPresent())return existing.get();
         List<AiVoiceSession> rows=monthRows();
-        List<AiVoiceSession> running=activeSessions();
+        List<AiVoiceSession> running=activeSessions().stream().filter(s->!AwardVoices.award(s)).toList();
         boolean secondForDuo=ownerAiDuo && ownerSpeakerUid==null && running.size()==1
             && "game".equals(running.get(0).getMode())
             && !"stopping".equals(running.get(0).getStatus())
@@ -155,7 +155,7 @@ public class AiVoiceUsageService {
             return List.of(prior.get(0).get(),prior.get(1).get());
         if(prior.get(0).isPresent() || prior.get(1).isPresent())
             throw ApiException.of("AI_DUET_PAIR_INCOMPLETE",409);
-        if(!activeSessions().isEmpty())
+        if(activeSessions().stream().anyMatch(s->!AwardVoices.award(s)))
             throw ApiException.of("AI_VOICE_SESSION_ALREADY_RUNNING",409);
         BigDecimal pairHold=SESSION_RESERVATION_USD.multiply(BigDecimal.valueOf(2));
         if(reservedPlusSpent(monthRows()).add(pairHold).compareTo(monthlyBudget)>0)
@@ -206,6 +206,26 @@ public class AiVoiceUsageService {
         });
     }
 
+    public List<AiVoiceSession> awards(String room,int number){
+        return sessions.findByRoomIdAndGameNumberOrderByCreatedAtDesc(room,number).stream()
+                .filter(AwardVoices::award).sorted(Comparator.comparing(AiVoiceSession::getBotUid)).toList();
+    }
+    @Transactional
+    public synchronized List<AiVoiceSession> reserveAwards(String room,int number,Map<String,String> seats,String speaker){
+        if(seats.isEmpty()||seats.size()>AiVoiceSeatPolicy.MAX_AI_PER_ROOM||
+                !seats.keySet().stream().allMatch(AiVoiceSeatPolicy::isAi))
+            throw ApiException.of("AI_AWARDS_INVALID",400);
+        if(!awards(room,number).isEmpty())return List.of();
+        if(reservedPlusSpent(monthRows()).add(SESSION_RESERVATION_USD.multiply(BigDecimal.valueOf(seats.size())))
+                .compareTo(monthlyBudget)>0)throw ApiException.of("AI_MONTHLY_BUDGET_EXHAUSTED",402);
+        Instant epoch=Instant.now();
+        List<AiVoiceSession> rows=new ArrayList<>();
+        seats.forEach((bot,team)->rows.add(AiVoiceSession.builder()
+                .sessionId("ai_"+UUID.randomUUID().toString().replace("-",""))
+                .roomId(room).gameNumber(number).teamId(team).botUid(bot).speakerUid(speaker)
+                .turnKey(AwardVoices.PREFIX+bot).mode("smalltalk").status("pending").createdAt(epoch).build()));
+        return sessions.saveAllAndFlush(rows);
+    }
     public List<AiVoiceSession> activeSessions() {
         return sessions.findByStatusIn(List.of("pending","running","stopping"));
     }

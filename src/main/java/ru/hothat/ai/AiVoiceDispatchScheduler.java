@@ -155,7 +155,7 @@ public class AiVoiceDispatchScheduler {
             // Reserve BOTH seats and BOTH budget holds atomically BEFORE
             // dispatching either. Never start a lone paid worker when the
             // second worker would exceed the monthly cap.
-            List<AiVoiceSession> current=usage.activeSessions();
+            List<AiVoiceSession> current=usage.activeSessions().stream().filter(s->!AwardVoices.award(s)).toList();
             if(!current.isEmpty()){
                 // Both seats were already launched on a prior reconcile.
                 if(current.size()==2 && current.stream().allMatch(s->
@@ -228,7 +228,7 @@ public class AiVoiceDispatchScheduler {
 
         // Non-duet human+AI and scripted-pair sessions remain single-agent.
         for(String botUid:bots){
-            List<AiVoiceSession> active=usage.activeSessions();
+            List<AiVoiceSession> active=usage.activeSessions().stream().filter(s->!AwardVoices.award(s)).toList();
             boolean alreadyRunning=active.stream().anyMatch(s->
                     room.getId().equals(s.getRoomId())
                     && Objects.equals(room.getGameNumber(),s.getGameNumber())
@@ -287,6 +287,19 @@ public class AiVoiceDispatchScheduler {
     private void stopInactive() {
         for(AiVoiceSession session:usage.activeSessions()){
             Room room=rooms.getById(session.getRoomId()).orElse(null);
+            if(AwardVoices.award(session)){
+                long now=System.currentTimeMillis();
+                if(room!=null&&!room.isClosed()&&"finished".equals(room.getPhase())
+                        &&Objects.equals(room.getGameNumber(),session.getGameNumber())
+                        &&AwardVoices.live(session,now))continue;
+                usage.beginStopping(session.getSessionId());
+                try{livekit.deleteAiDispatch(session.getRoomId(),session.getLivekitDispatchId());}
+                catch(RuntimeException e){log.warn("End award dispatch session={}",session.getSessionId());}
+                if(now>AwardVoices.until(session)+5000)
+                    usage.report(session.getSessionId(),session.getVoiceSeconds().doubleValue(),
+                            session.getBackendInputTokens(),session.getBackendOutputTokens(),true,"AWARDS_TIMEOUT");
+                continue;
+            }
             boolean smalltalk="smalltalk".equals(session.getMode());
             boolean keep=smalltalk
                     ? room!=null && !room.isClosed()
@@ -295,7 +308,7 @@ public class AiVoiceDispatchScheduler {
                         && rooms.getPlayer(room.getId(),session.getSpeakerUid()).isPresent()
                         // A turn suppresses off-turn chat for ALL AI seats in
                         // the room, regardless of whose team is playing.
-                        && !List.of("turnIntro","active","appeal").contains(room.getPhase())
+                        && !List.of("turnIntro","active","appeal","finished").contains(room.getPhase())
                     : eligible(room) && List.of("turnIntro","active").contains(room.getPhase())
                         && aiUidsForActiveTeam(room).contains(session.getBotUid())
                         && Objects.equals(session.getTeamId(),room.getCurrentTeamId())

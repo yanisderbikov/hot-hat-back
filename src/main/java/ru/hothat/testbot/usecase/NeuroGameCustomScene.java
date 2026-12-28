@@ -16,7 +16,6 @@ public final class NeuroGameCustomScene {
     private static final Pattern WORD=Pattern.compile("[\\p{L}\\p{N}]+");
     private static final Pattern VOWEL=Pattern.compile("[аеёиоуыэюяaeiouy]",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
     private static final Pattern COMPLEX=Pattern.compile("(?iuU)(?:смен|меня|поменя|замен|измен)[\\p{L}]*\\s+(?:фон|кадр|сцен|локац)|(?:другая|другую|другой)\\s+(?:комнат|локац|человек)|монтаж|склейк|переоде|покида[\\p{L}]*\\s+кадр|выйти из кадра|взрыв|телепорт|превращ|появляется\\s+(?:друг|второй)|перемещ[\\p{L}]*\\s+камер|(?:приблиз|приближ|отдал)[\\p{L}]*\\s+камер|нов[\\p{L}]*\\s+персонаж|несколько сцен|взлета|прыгает на|бежит|бегает|побеж|танцует с|полный рост|в полный рост");
-    private static final Pattern SEQUENCE=Pattern.compile("(?iuU)\\b(?:затем|потом|после этого|далее|в конце|после чего)\\b");
     private static final Pattern UNSPECIFIED_TAIL_SPEECH=Pattern.compile("(?iuU)\\b(?:говорит|скажет|произносит|по[её]т|шепчет|кричит|бормочет|произнести|скажи|сказать)\\b");
     private NeuroGameCustomScene(){}
     private static ResponseStatusException invalid(String code){return new ResponseStatusException(HttpStatus.BAD_REQUEST,code);}
@@ -35,6 +34,23 @@ public final class NeuroGameCustomScene {
             directions.add(brief.substring(end,q.start()).trim());
             lines.add(phrase);end=q.end();
         }
+        if(lines.isEmpty()&&!brief.matches(".*[«»\"“”].*")){
+            var cue=Pattern.compile("(?iuU)\\b(?:говорит|скажет|сказал[аи]?|произносит|шепчет|кричит|скажи|сказать|по[её]т)\\s*[:—–]\\s*(.+)$").matcher(brief);
+            if(cue.find()){
+                if(cue.group(1).matches("(?iuU).*\\b(?:потом|затем|после этого|подмигивает|улыбается|показывает|машет|говорит)\\b.*"))
+                    throw invalid("NEURO_CUSTOM_DIALOGUE");
+                directions.add(brief.substring(0,cue.start(1)));
+                if(cue.group(1).chars().noneMatch(Character::isLetter))throw invalid("NEURO_CUSTOM_DIALOGUE");
+                lines.add(cue.group(1));end=brief.length();
+            }else if(!UNSPECIFIED_TAIL_SPEECH.matcher(brief).find()&&
+                    !brief.matches("(?iuU).*\\b(?:сказал[аи]?|спеть|спо[её]т|расска\\p{L}*|проговор\\p{L}*|говор\\p{L}*|спрос\\p{L}*)\\b.*")&&
+                    brief.chars().anyMatch(Character::isLetter)){
+                if(COMPLEX.matcher(brief).find())throw invalid("NEURO_CUSTOM_COMPLEX");
+                return new NeuroScenePlan(brief,"",10,0,
+                    "Silent single fixed webcam shot. Same person, clothes, room and lighting as the references. Act this physical direction immediately: "
+                    +brief+". Keep lips closed throughout. No dialogue, mouthing, other people, camera moves, music or captions.","");
+            }
+        }
         if(lines.isEmpty()||lines.size()>3)throw invalid("NEURO_CUSTOM_DIALOGUE");
         String after=brief.substring(end).trim();
         directions.add(after);
@@ -43,7 +59,7 @@ public final class NeuroGameCustomScene {
         String actions=String.join(" ",directions).trim();
         String lc=actions.toLowerCase(Locale.ROOT);
         if(actions.matches(".*[«»\"“”].*"))throw invalid("NEURO_CUSTOM_DIALOGUE");
-        if(COMPLEX.matcher(lc).find()||SEQUENCE.matcher(lc).results().count()>Math.max(1,lines.size()-1))
+        if(COMPLEX.matcher(lc).find())
             throw invalid("NEURO_CUSTOM_COMPLEX");
         boolean song=lc.matches(".*(?:по[её]т|петь|спо[её]т|песн|напева|напевает).*");
         boolean rap=lc.matches(".*(?:рэп|реп|р[еэ]читатив).*");

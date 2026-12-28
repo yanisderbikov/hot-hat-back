@@ -81,6 +81,16 @@ public class AiVoiceWorkerController {
         return ResponseEntity.ok(game.preparation(sessionId,body.percent(),body.stage(),body.notes()));
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private AwardVoices awards;
+
+    @io.swagger.v3.oas.annotations.Hidden
+    @PostMapping("/awards/{kind}")
+    public Map<String,Object> awards(@PathVariable String sessionId,@PathVariable String kind,
+                 @RequestHeader(value="X-HH-AI-WORKER-KEY",required=false) String secret){
+        authenticate(secret);
+        return awards.floor(sessionId,kind);
+    }
     @GetMapping("/context")
     public ResponseEntity<Map<String,Object>> context(@PathVariable String sessionId,
             @RequestHeader(value="X-HH-AI-WORKER-KEY",required=false) String secret) {

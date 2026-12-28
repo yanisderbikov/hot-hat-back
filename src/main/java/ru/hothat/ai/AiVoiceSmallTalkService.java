@@ -46,7 +46,7 @@ public class AiVoiceSmallTalkService {
     public Map<String,Object> status(HotHatUser user,String roomId,String botUid) {
         requireAccess(user,roomId,botUid);
         Map<String,Object> result=new java.util.LinkedHashMap<>(usage.activeSessions().stream()
-                .filter(s->"smalltalk".equals(s.getMode())
+                .filter(s->!AwardVoices.award(s)&&"smalltalk".equals(s.getMode())
                         && s.getRoomId().equals(roomId) && s.getBotUid().equals(botUid)
                         && user.uid().equals(s.getSpeakerUid()))
                 .findFirst().map(s->Map.<String,Object>of("active",
@@ -94,11 +94,11 @@ public class AiVoiceSmallTalkService {
         }
         // Never play an off-turn AI's smalltalk during another team's game.
         // This also prevents Bubnil's male voice overlapping Rublisha's turn.
-        if(List.of("turnIntro","active","appeal").contains(room.getPhase()))
+        if(List.of("turnIntro","active","appeal","finished").contains(room.getPhase()))
             throw ApiException.of("AI_SMALLTALK_BLOCKED_DURING_MATCH",409);
         if(!featureEnabled || !dispatchEnabled || workerSecret==null || workerSecret.length()<32)
             throw ApiException.of("AI_VOICE_NOT_READY",503);
-        List<AiVoiceSession> pending=usage.activeSessions();
+        List<AiVoiceSession> pending=usage.activeSessions().stream().filter(s->!AwardVoices.award(s)).toList();
         if(!pending.isEmpty()) {
             AiVoiceSession active=pending.get(0);
             if("smalltalk".equals(active.getMode()) && roomId.equals(active.getRoomId())
@@ -134,7 +134,7 @@ public class AiVoiceSmallTalkService {
     public Map<String,Object> stop(HotHatUser owner,String roomId,String botUid) {
         requireAccess(owner,roomId,botUid);
         for(AiVoiceSession session:usage.activeSessions()){
-            if(!"smalltalk".equals(session.getMode()) ||
+            if(AwardVoices.award(session)||!"smalltalk".equals(session.getMode()) ||
                     !roomId.equals(session.getRoomId()) ||
                     !botUid.equals(session.getBotUid()) ||
                     !owner.uid().equals(session.getSpeakerUid()))continue;

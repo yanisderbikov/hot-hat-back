@@ -44,6 +44,13 @@ public class AiVoiceGameService {
         if (!List.of("running","pending").contains(u.getStatus()))
             throw ApiException.of("AI_VOICE_SESSION_INACTIVE",409);
         MatchState state=matches.read(u.getRoomId());
+        if(AwardVoices.award(u)){
+            if(!AwardVoices.live(u,System.currentTimeMillis())||state.getPhase()!=MatchPhase.FINISHED
+                    ||state.getGameNumber()!=u.getGameNumber()||state.isRanked()
+                    ||!state.rosterOf(u.getTeamId()).contains(u.getBotUid()))
+                throw ApiException.of("AI_AWARDS_ENDED",409);
+            return new Verified(u,state,u.getSpeakerUid());
+        }
         if ("smalltalk".equals(u.getMode())) {
             if(u.getSpeakerUid()==null || u.getSpeakerUid().isBlank() ||
                     rooms.getPlayer(u.getRoomId(),u.getSpeakerUid()).isEmpty() ||
@@ -188,6 +195,22 @@ public class AiVoiceGameService {
             view.put("lastActionAtMs",g.getLastActionAtMs());
         }
         view.put("wordsLeft",g.getWordsLeft());
+        if(!smalltalk || AwardVoices.award(u))
+            view.put("standings",AwardVoices.scoreboard(g,rooms.getTeams(u.getRoomId())));
+        if(AwardVoices.award(u)){
+            var room=rooms.getById(u.getRoomId()).orElseThrow(()->ApiException.of("ROOM_NOT_FOUND",404));
+            var active=usage.awards(u.getRoomId(),g.getGameNumber()).stream().filter(s->AwardVoices.live(s,now))
+                .map(s->Map.of("uid",s.getBotUid(),"name",g.nameOf(s.getBotUid()))).toList();
+            var present=rooms.getPlayers(u.getRoomId()).stream().filter(AiVoiceSeatPolicy::isHuman)
+                    .map(ru.hothat.model.room.RoomPlayer::getUid).toList();
+            var heard=g.allPlayers().stream().filter(present::contains).toList();
+            view.put("awardCast",active);
+            view.put("humanSeats",heard);
+            view.put("awardUntil",AwardVoices.until(u));
+            view.put("clipOffered",room.allowsHighlights(g.getGameNumber()));
+            view.put("mode","awards");
+            view.put("role","awards");
+        }
         if(smalltalk&&g.getPhase()==MatchPhase.FINISHED){
             var teams=rooms.getTeams(u.getRoomId());
             teams.stream().filter(t->Objects.equals(t.getTeamId(),u.getTeamId()) ||
