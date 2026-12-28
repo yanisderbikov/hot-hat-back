@@ -15,6 +15,23 @@ def next_action(live, now, *, role="explainer", word="Секрет",
 
 
 class DuetLivenessTests(unittest.TestCase):
+    def test_one_recovery_owner_per_clue_and_new_card(self):
+        duo = [DuetLiveness(last_activity=0, speed_round=True, fast_duet=True,
+                             continuous_explainer=True) for _ in range(2)]
+        a,b=duo
+        a.card_changed("t","explainer","луна",1,revision=1)
+        b.card_changed("t","guesser",None,1,revision=1)
+        a.mark_spoke(2)
+        b.mark_heard(2)
+        self.assertEqual(next_action(b,3,role="guesser"),"make_guess")
+        self.assertIsNone(next_action(a,3,word="луна"))
+        b.mark_spoke(3.3)
+        a.mark_heard(3.3)
+        self.assertEqual(next_action(a,4.4,word="луна"),"give_hint")
+        self.assertIsNone(next_action(b,4.4,role="guesser"))
+        b.card_changed("t","guesser",None,4.6,revision=2)
+        self.assertIsNone(next_action(b,10,role="guesser"))
+
     def test_production_continuous_explainer_provides_hints_within_two_seconds(self):
         live=DuetLiveness(last_activity=0,speed_round=True,
                           continuous_explainer=True)

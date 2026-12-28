@@ -12,7 +12,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(source.count('session.off("user_state_changed", duet_partner_speech)'),1)
         self.assertIn('session.off("user_state_changed", duet_partner_speech)',source[source.rindex('        finally:\n            stop.set()'):])
         self.assertNotIn('            import inspect',source)
-        self.assertIn('if (not is_duo and not scripted_partner',source)
+        self.assertNotIn("yield_to_human",source)
 
     def test_both_voice_providers_construct_offline(self):
         from unittest.mock import patch
@@ -153,7 +153,7 @@ class SettingsTests(unittest.TestCase):
         self.assertNotIn("if not is_duo and _is_voice_confirmed_guess(row):", source)
         self.assertNotIn("session.generate_reply(instructions=(\n"
                          "                                        \"Это твоя распознанная", source)
-        self.assertIn("Твоя роль в ИИ-дуэте", source)
+        self.assertIn("Дождись назначенной роли", source)
         self.assertIn("РОЛИ НЕ ОБСУЖДАЮТСЯ", source)
         self.assertIn("Не начинай с", source)
         self.assertIn("duet_wrong_guesses in (2, 4)", source)
@@ -277,7 +277,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn('current.get("cardRevision")',rejection)
         self.assertIn('if still_same:',rejection)
         self.assertNotIn('await stop_stale_explanation()',rejection)
-        self.assertIn('card_prompts.schedule(candidate_card_key,',rejection)
+        self.assertNotIn('card_prompts.schedule(candidate_card_key,',rejection)
         self.assertNotIn("Ты назвал неверно",rejection)
 
     def test_two_ai_never_force_interrupts_on_vad_only_on_final_transcript(self):
@@ -311,7 +311,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("def prime_first_explainer_hint(self, state: dict)",source)
         self.assertIn("self.duplex_session.append_thinking(",source)
         self.assertIn("self.duplex_session.append_commentary(",source)
-        self.assertIn("self.suppress_next_word_commentary=True",source)
+        self.assertIn("agent.suppress_next_word_commentary=True",source)
         self.assertIn("agent.prime_first_explainer_hint(after)",source)
         tool=source[source.index("async def choose_to_explain("):
                     source.index("async def skip_once(",source.index("async def choose_to_explain("))]
@@ -377,7 +377,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn('verified_score=changed_active_card or beginning_explanation',source)
         self.assertIn('attempts=2,',source)
         self.assertIn('response_timeout=10.5,',source)
-        self.assertIn('commentary_grace=0.15 if mode=="game" else 1.2',source)
+        self.assertIn('commentary_grace=0.6 if mode=="game" else 1.2',source)
         self.assertIn('fast_score_handoff=mode=="game"',source)
         self.assertIn('async def reset_orphaned_speech():',source)
 
@@ -385,8 +385,8 @@ class SettingsTests(unittest.TestCase):
         source=Path(__file__).with_name("agent.py").read_text(encoding="utf-8")
         from config import DUET_BACKEND_INSTRUCTIONS, DUET_VOICE_INSTRUCTIONS
         ast.parse(source)
-        self.assertIn('"allow_interruptions": True',source)
-        self.assertIn('"min_interruption_duration": 0.08',source)
+        self.assertNotIn('"allow_interruptions":',source)
+        self.assertNotIn('"min_interruption_duration":',source)
         self.assertIn("async def stop_stale_explanation(*, verified_score: bool = False)",source)
         self.assertIn("await stop_stale_explanation(verified_score=True)",source)
         self.assertIn('if result.get("turnClosed"):',source)
@@ -395,18 +395,19 @@ class SettingsTests(unittest.TestCase):
         self.assertIn('if mode == "game" and not scripted_partner:',source)
         self.assertIn('if mode != "game" or scripted_partner or not is_duo:',source)
         self.assertIn("session.generate_reply(instructions=(",source)
-        self.assertIn('await asyncio.sleep(0.15 if role in ("explainer","guesser")',source)
-        self.assertIn("ПЕРЕБИВ",DUET_VOICE_INSTRUCTIONS)
-        self.assertIn("INTERRUPTS",DUET_BACKEND_INSTRUCTIONS)
+        self.assertIn('timeout=0.15 if role in ("explainer","guesser")',source)
+        self.assertIn("ждёт новый признак",DUET_VOICE_INSTRUCTIONS)
+        self.assertNotIn("INTERRUPTS",DUET_BACKEND_INSTRUCTIONS)
+        self.assertNotIn("НЕМЕДЛЕННО перебей",source)
         self.assertIn("Peer voice score: mode=",source)
 
     def test_human_rublisha_uses_natural_dialogue_without_technical_voice(self):
         source=Path(__file__).with_name("agent.py").read_text(encoding="utf-8")
         from config import VOICE_INSTRUCTIONS, BACKEND_INSTRUCTIONS
         ast.parse(source)
-        self.assertIn("duet_turn_settings = ({",source)
-        self.assertIn('} if mode == "game" and not scripted_partner else {})',source)
-        self.assertIn("**duet_turn_settings,",source)
+        self.assertNotIn("duet_turn_settings",source)
+        self.assertIn('kwargs["speech_eagerness"] = "medium"',source)
+        self.assertIn('native_turns=mode=="game"',source)
         self.assertIn('and is_duo:',source)
         self.assertNotIn('now-duet_live.last_activity<11.0:',source)
         self.assertIn('if card_prompts.busy:',source)
@@ -481,7 +482,7 @@ class SettingsTests(unittest.TestCase):
         ast.parse(source)
         self.assertIn('if mode == "game" and not scripted_partner:',source)
         self.assertIn('if mode != "game" or scripted_partner or not is_duo:',source)
-        self.assertIn("Только ЧЕЛОВЕК-ОБЪЯСНЯЮЩИЙ",source)
+        self.assertIn("Только человек отмечает правильный ответ",source)
         self.assertIn("ТОЛЬКО человек нажимает",VOICE_INSTRUCTIONS)
         self.assertEqual(source.count("participant_identity=human_uid,"),2)
         self.assertEqual(source.count("audio_output=True,"),3)
@@ -505,6 +506,27 @@ class TurnStateRegressions(unittest.TestCase):
             self.assertTrue(_ai_committed_to_explaining(phrase),phrase)
         self.assertFalse(_human_delegated_explaining("Я объясняю, ты угадываешь"))
         self.assertFalse(_ai_committed_to_explaining("Не буду объяснять"))
+        for phrase in ("Давай ты угадывай", "Не объясняй", "Ты или я?"):
+            self.assertFalse(_human_delegated_explaining(phrase), phrase)
+        for phrase in ("Я угадываю", "Я буду отгадывать", "Объясни ты"):
+            self.assertTrue(_human_delegated_explaining(phrase), phrase)
+        for phrase in ("Кто объясняет, ты или я?", "Давай я угадываю"):
+            self.assertFalse(_ai_committed_to_explaining(phrase), phrase)
+
+    def test_private_clock_deduplicates_and_resumes_at_server_time(self):
+        from turn_flow import TurnPace
+        pace = TurnPace()
+        state = dict(phase="active", role="guesser", deadlineMs=61000, turnId="t", cardRevision=1)
+        notes = [pace.observe(state, t) for t in range(1000, 61000, 150)]
+        self.assertEqual(len(list(filter(bool, notes))), 8)
+        self.assertEqual(pace.remaining, 1)
+        self.assertIsNone(pace.observe(dict(state,isPaused=True), 70000))
+        state.update(deadlineMs=76000)
+        self.assertIn("6 с.", pace.observe(state,70000))
+        state.update(cardRevision=2)
+        self.assertIn("6 с.", pace.observe(state,70001))
+        self.assertIsNone(pace.observe(state,76000))
+        self.assertEqual(pace.remaining, 0)
 
     def test_old_solved_secret_never_reenters_live_llm_context(self):
         from agent import _history_prompt
@@ -523,7 +545,7 @@ class TurnStateRegressions(unittest.TestCase):
         self.assertIn('await game.choose_explainer()',source)
         self.assertIn('after.get("role") != "explainer"',source)
         self.assertIn('if _human_delegated_explaining(phrase):',source)
-        self.assertIn('if _ai_committed_to_explaining(',source)
+        self.assertIn('if agent.human_input_version and _ai_committed_to_explaining(',source)
         self.assertIn('session.on("conversation_item_added",',source)
         self.assertIn('int(state.get("cardRevision") or 0)',source)
         self.assertIn('previous[3] != key[3]',source)

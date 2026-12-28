@@ -54,6 +54,8 @@ class DuetLiveness:
             key += (revision,)
         if key != self.card_key:
             self.card_key = key
+            if self.fast_duet and self.continuous_explainer:
+                self.last_peer_voice = 0.0
             self.last_activity = now
             self.last_prompt = 0.0
             self.prompts_without_voice = 0
@@ -115,6 +117,16 @@ class DuetLiveness:
             # participant is actually speaking (guards above).
             delay = 0.9 if self.last_peer_voice > self.last_voice else 1.7
             cooldown = 2.2 if self.fast_duet else 2.5
+        if self.fast_duet and self.continuous_explainer:
+            # Only the side owed a reply gets the first recovery slot.
+            if role == "guesser":
+                if self.last_peer_voice <= self.last_voice:
+                    return None
+                delay, cooldown = 0.85, 2.2
+            elif self.last_peer_voice > self.last_voice:
+                delay = 0.95
+            elif self.last_voice > 0:
+                delay = 2.35
         # Only reset an actually stuck thinking state, not speaking audio.
         if agent_state == "thinking":
             delay = max(delay, thinking_delay)

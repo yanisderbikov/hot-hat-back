@@ -6,6 +6,25 @@ from card_prompts import CardPromptCoordinator
 
 
 class CardPromptCoordinatorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_turn_no_double_prompt_or_overlap(self):
+        key=("turn","explainer","слово",2,False)
+        for state, expected in [(("listening","speaking"), []),
+                                (("thinking","listening"), ["cue"]),
+                                (("listening","listening"), ["cue","fallback"])]:
+            events=[]
+            async def tick(seconds):
+                await asyncio.sleep(0)
+            coord=CardPromptCoordinator(
+                generate=lambda txt:events.append("fallback"),
+                commentary=lambda txt:events.append("cue"),
+                state=lambda:state, is_current=lambda k:k==key,
+                spoke_at=lambda:0, sleep=tick, native_turns=True,fast_score_handoff=True)
+            coord.schedule(key,"hint",after_verified_score=True)
+            await coord._task
+            self.assertEqual(events,expected)
+            self.assertIsNone(coord._score_silence_task)
+            await coord.close()
+
     async def test_duet_same_card_reaction_never_starts_competing_reply(self):
         key=("turn","explainer","солёный огурец",2,False)
         generated=[]
