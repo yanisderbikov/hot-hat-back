@@ -491,7 +491,12 @@ class WanReceiptTest {
             assertEquals(2,voiceGets.get());
             byte[] result=files.get("neuro-replacements/owner/"+id+".mp4");
             assertNotNull(result);
-            ReflectionTestUtils.invokeMethod(pilot,"verifyPlayableMp4",result,10);
+            // Source Wan video is 10s. The fixture has 6.6s of speech, a 350ms
+            // lead and a 320ms reaction. Assert both tracks and a bounded tail.
+            ReflectionTestUtils.invokeMethod(pilot,"verifyPlayableMp4",result,7);
+            var probe=ReflectionTestUtils.invokeMethod(pilot,"probeMp4",result);
+            double actual=(Double)ReflectionTestUtils.getField(probe,"seconds");
+            assertTrue(actual>=7.0&&actual<7.65,"lost speech or excessive tail: "+actual);
         }finally{pilot.close();}
     }
 }

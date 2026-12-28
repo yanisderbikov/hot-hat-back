@@ -829,12 +829,12 @@ public class GameNeuroService {
             .map(o->o.requester().equals(user.uid())?view(o,null,user.uid()):archiveCard(o,user.uid())).toList();
     }
 
-    // No scenario text, original camera, account identifiers or provider diagnostics.
+    // Author and owner can review the submitted brief. Keep it out of target history.
     private Map<String,Object> archiveCard(Order o,String uid){
         var card=new LinkedHashMap<String,Object>();
         card.put("id",o.id());card.put("title",NeuroGamePreset.of(o.preset()).title());
         card.put("createdAtMs",o.created());card.put("targetName",o.targetName());
-        if("custom".equals(o.preset())&&o.scenario()!=null)card.put("scenario",o.scenario());
+        if(uid.equals(o.requester())&&"custom".equals(o.preset())&&o.scenario()!=null)card.put("scenario",o.scenario());
         card.put("role",uid.equals(o.requester())?"requester":uid.equals(o.target())?"target":"owner");
         card.put("status",o.played()!=null?"applied":o.state());card.put("testOrder",o.testOrder());
         if(busy(o))card.put("delayed",clock.millis()-o.created()>=360000L);
@@ -849,7 +849,12 @@ public class GameNeuroService {
             ORDER BY created_at DESC,id DESC LIMIT 25 OFFSET ?
             """,all,user.uid(),user.uid(),offset);
         return Map.of("canViewAll",user.owner(),"more",page.size()>24,
-            "items",page.stream().limit(24).map(o->archiveCard(o,user.uid())).toList());
+            "items",page.stream().limit(24).map(o->{
+                var card=archiveCard(o,user.uid());
+                if(all&&user.owner()&&"custom".equals(o.preset())&&o.scenario()!=null)
+                    card.put("scenario",o.scenario());
+                return card;
+            }).toList());
     }
 }
 

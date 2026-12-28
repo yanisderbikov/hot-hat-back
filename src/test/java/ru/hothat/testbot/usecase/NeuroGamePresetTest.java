@@ -50,6 +50,12 @@ class NeuroGamePresetTest {
         assertTrue(scene.videoPrompt().contains("MANDATORY HAND HEART"));
         assertTrue(scene.videoPrompt().contains("thumb tips"));
         assertFalse(NeuroGamePreset.CUSTOM.scene("Говорит «Сердечко»").videoPrompt().contains("MANDATORY HAND HEART"));
+        var original=NeuroGamePreset.CUSTOM.scene("нужно чтобы он сделал руками сердечко и сказал \"яжопич\"");
+        assertTrue(NeuroGamePreset.CUSTOM.scene("Показывает лайк и говорит «Ого»").videoPrompt().contains("Required thumbs up"));
+        assertTrue(NeuroGamePreset.CUSTOM.scene("Подмигивает и говорит «Салют»").videoPrompt().contains("Wink once"));
+        assertEquals("яжопич",original.spokenText());
+        assertTrue(original.videoPrompt().contains("MANDATORY HAND HEART"));
+        assertEquals(2.15,NeuroReplacementPilotService.gameCut(original,1.6),.01);
         assertEquals(2.15,NeuroReplacementPilotService.gameCut(scene,1.6),.01);
         assertEquals(10,NeuroReplacementPilotService.gameCut(scene,9.9));
         for(var s:java.util.List.of(scene,NeuroGamePreset.BOILING.scene()))

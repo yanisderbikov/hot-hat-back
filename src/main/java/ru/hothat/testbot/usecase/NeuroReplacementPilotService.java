@@ -4150,7 +4150,8 @@ public class NeuroReplacementPilotService {
         try{
             Files.write(input,line);
             Process check=new ProcessBuilder("/opt/yt-dlp/bin/python","/opt/hh/line.py",input.toString(),out.toString(),
-                job.sceneAssignment,step).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                scene.assignment().equals("boiling")?"boiling":"other",step)
+                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
             try(var stdin=check.getOutputStream()){stdin.write(scene.spokenText().getBytes(StandardCharsets.UTF_8));}
             if(!check.waitFor(30,TimeUnit.SECONDS)){
                 check.destroyForcibly();throw new IOException("NEURO_SPEECH_CHECK_TIMEOUT");
@@ -4177,7 +4178,14 @@ public class NeuroReplacementPilotService {
         if(style.contains("projected"))mode+=", громко";
         if(style.contains("solemn"))mode+=", торжественно";
         if(style.contains("surprised")&&!style.contains("Do not sing"))mode+=", удивлённо";
-        return mode+". Только текст реплики, дословно, один раз.";
+        // No directions, meta-dialogue or English fragments in the preset
+        // payload. A model reading its own style hint spoils the actual line.
+        if("boiling".equals(scene.assignment()))return "Рекламная интонация";
+        if(style.contains("phrase 1")){
+            var parts=java.util.regex.Pattern.compile("phrase ([1-3]) (sung|spoken)").matcher(style);
+            while(parts.find())mode+=", фраза "+parts.group(1)+("sung".equals(parts.group(2))?" нараспев":" разговорно");
+        }
+        return mode;
     }
 
     static double gameCut(NeuroScenePlan scene,double end){
@@ -6319,6 +6327,11 @@ public class NeuroReplacementPilotService {
                     ? fileSeconds > maximumVoiceSeconds + 0.25
                     : speechTempo > maxTempo;
             if(game)LOG.info("NEURO_VOICE_TIMING voicedFrames={} speechEnd={} duration={} tempo={}",activeFrames,lastActiveSeconds,fileSeconds,speechTempo);
+            if(game&&(tooShortOrSilent||exceedsSceneWindow)){
+                throw new IOException((tooShortOrSilent?"NEURO_SPEECH_SILENT":"NEURO_SPEECH_TOO_LONG")+
+                        " voiced="+(activeFrames/10.0)+"s lastSpeech="+lastActiveSeconds+
+                        "s fullFile="+fileSeconds+"s; video not ordered");
+            }
             if (tooShortOrSilent || exceedsSceneWindow) {
                 throw new IOException("NEURO_SPEECH_TOO_FAST_OR_SILENT voiced=" +
                         (activeFrames/10.0) + "s lastSpeech=" + lastActiveSeconds +

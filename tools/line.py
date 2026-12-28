@@ -8,6 +8,8 @@ from difflib import SequenceMatcher
 
 def choose(words, expected, preset):
     target = re.findall(r"[а-я0-9]+", expected.lower().replace("ё", "е"))
+    if preset=="boiling" and not words:
+        raise ValueError("missing dialogue")
     if not words or len(target) < 2 or re.search("[a-z]", expected, re.I):
         return None
     said = [x["word"].replace("ё", "е") for x in words]
@@ -22,6 +24,16 @@ def choose(words, expected, preset):
             if ratio >= (0.76 if preset=="boiling" else 0.87):
                 matches.append((ratio, -i, -j))
     if not matches:
+        # Even when "кипятите" is misrecognized the fixed last clause
+        # is a reliable boundary. Do not pass unbounded trailing dialogue.
+        if preset=="boiling":
+            for j in range(5,len(said)+1):
+                if said[j-2:j]==["к","вам"] and ("мы" in said[j-6:j] or "тогда" in said[j-6:j]):
+                    end=words[j-1]["end"]+.14
+                    if j<len(words):end=min(end,(words[j]["start"]+words[j-1]["end"])/2)
+                    return 0,end
+            if len(said)>len(target) or words[-1]["end"]>7.0:
+                raise ValueError("unexpected speech")
         if len(said) > max(len(target)+4, len(target)*1.6):
             raise ValueError("unexpected speech")
         return None
@@ -56,7 +68,7 @@ def main():
     if cut is None:
         # Short names and intentional nonsense words are often unknown to ASR.
         # Never replace what the player wrote with the recognizer's guess.
-        if len(expected.split()) <= 2 and len(words)>5:
+        if len(expected.split()) <= 2 and len(words)>max(3,len(expected.split())+1):
             return 2
         return 0
     start, end = cut

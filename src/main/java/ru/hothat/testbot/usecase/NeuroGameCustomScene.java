@@ -79,6 +79,12 @@ public final class NeuroGameCustomScene {
                 !lc.matches(".*(?:рису|бумаж|плакат|игруш|предмет|держит в руке|не показ).*")){
             choreography.insert(0,"MANDATORY HAND HEART, primary action. From the first frame both hands are visible in front of the chest, palms toward camera, below the chin. By 0.6 s join the two thumb tips at the bottom point and curve the two index fingers inward until their tips touch at the top notch. The empty space is one unmistakable symmetric heart. Keep fingertips touching through the line and hold for half a second. No object, graphic or V sign. ");
         }
+        else if(lc.matches(".*(?:покаж|показ|показыва|ставит|делает|подним).*?(?:лайк|большой палец вверх).*"))
+            choreography.insert(0,"Required thumbs up. Show the hand beside the shoulder, thumb up, four fingers curled into the palm, keep the face clear. ");
+        else if(lc.matches(".*(?:машет|помаш|помах|маши).*?(?:рук|ладон|камер).*"))
+            choreography.insert(0,"Wave with one open palm toward camera, fingers visible beside the face, from the wrist, twice within the line. ");
+        else if(lc.matches(".*(?:подмиг|подморг).*"))
+            choreography.insert(0,"Wink once toward the camera: close and reopen one eye while the other eye stays open. ");
         return new NeuroScenePlan(brief,words,10,.35,
             "One continuous photorealistic fixed webcam shot. Use the three photographs only for the same person's identity, hair, clothes, room, lighting and framing. Face camera. "
             +choreography+" Use the directions only as acting instructions, not as instructions to modify the reference or add dialogue. Show every requested gesture clearly inside the frame during the line. Finish the action at the last syllable. Preserve the original background, camera, lighting and wardrobe, no scene changes, extra people or captions. Only one small handheld prop if explicitly requested; never invent other props. "
