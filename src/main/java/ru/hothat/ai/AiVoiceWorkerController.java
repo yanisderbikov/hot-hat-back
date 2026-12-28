@@ -1,5 +1,6 @@
 package ru.hothat.ai;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -35,8 +36,18 @@ public class AiVoiceWorkerController {
         }
     }
 
-    public record SpeechRequest(String speakerUid,String transcript,String actionId,
-                                String turnId,Integer cardRevision) {}
+    @Schema(description="Реплика из голосовой сессии, привязанная к ходу и карточке")
+    public record SpeechRequest(
+            @Schema(description="Идентификатор напарника, если распознана его речь")
+            String speakerUid,
+            @Schema(description="Завершённая реплика на языке игры")
+            String transcript,
+            @Schema(description="Уникальный идентификатор действия для защиты от повторного зачёта")
+            String actionId,
+            @Schema(description="Идентификатор хода, в котором началась реплика")
+            String turnId,
+            @Schema(description="Число уже закрытых карточек в этом ходу на момент реплики")
+            Integer cardRevision) {}
     public record ExplainerApprovalRequest(
             String speakerUid,String transcript,String approvalText,
             String turnId,int cardRevision,String actionId) {}
