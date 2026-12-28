@@ -38,10 +38,9 @@ public interface SabotageArmoryPort {
      * именно в этот момент, иначе дружбу пришлось бы перепроверять при каждом
      * заходе на главную.
      *
-     * @param email почта нужна ровно для одной проверки — «это владелец
-     *              сервиса»; в снаряжении её нет и быть не должно
+     * @param owner право владельца из авторизованной учётной записи, включая делегирование
      */
-    Entitlement entitlement(String uid, String email);
+    Entitlement entitlement(String uid, boolean owner);
 
     /**
      * Засчитать начатую партию в квоту.

@@ -100,7 +100,7 @@ class MatchTicketBroker {
             }
         }
         if ("sabotage".equals(gameMode) && !ranked
-                && !armory.entitlement(user.uid(), user.email()).allowed()) {
+                && !armory.entitlement(user.uid(), user.owner()).allowed()) {
             throw ApiException.of("SABOTAGE_LIMIT_REACHED", 402);
         }
 

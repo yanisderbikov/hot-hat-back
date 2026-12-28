@@ -72,7 +72,7 @@ public class GameServiceImpl implements GameService {
     }
 
     private boolean isOwner(HotHatUser user) {
-        return properties.isOwnerEmail(user.email());
+        return !user.guest() && user.owner();
     }
 
     // ───────────────────────── подготовка партии ─────────────────────────

@@ -5,7 +5,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.hothat.auth.spi.AccountPort;
 import ru.hothat.config.ApiException;
-import ru.hothat.config.HotHatProperties;
 import ru.hothat.friend.spi.FriendshipPort;
 import ru.hothat.repository.GetterSocial;
 import ru.hothat.sabotage.store.SabotageStore;
@@ -40,7 +39,6 @@ import java.util.Map;
 public class SabotageArmoryProvider implements SabotageArmoryPort {
 
     private final SabotageStore store;
-    private final HotHatProperties properties;
     private final AccountPort accounts;
     private final FriendshipPort friendships;
     private final GetterSocial getterSocial;
@@ -48,8 +46,8 @@ public class SabotageArmoryProvider implements SabotageArmoryPort {
 
     @Override
     @Transactional
-    public Entitlement entitlement(String uid, String email) {
-        if (properties.isOwnerEmail(email)) {
+    public Entitlement entitlement(String uid, boolean owner) {
+        if (owner) {
             return unlimited();
         }
         // Чтение квоты заводит строку права: до первого захода её нет, а
@@ -72,7 +70,8 @@ public class SabotageArmoryProvider implements SabotageArmoryPort {
     @Override
     @Transactional
     public boolean consume(String uid, String roomId, int gameNumber) {
-        if (entitlement(uid, accountEmail(uid)).unlimited()) {
+        boolean owner = accounts.account(uid).filter(a -> !a.guest()).map(AccountPort.Account::owner).orElse(false);
+        if (entitlement(uid, owner).unlimited()) {
             return false;
         }
         SabotageStore.Spending spending = store.spendFreeGame(uid, roomId, gameNumber);
@@ -174,11 +173,6 @@ public class SabotageArmoryProvider implements SabotageArmoryPort {
         }
         return getterSocial.getLink(Ids.pair(ownerUid, uid)).isPresent()
                 || friendships.areFriends(ownerUid, uid);
-    }
-
-    /** Почта нужна списанию затем же, зачем и чтению: узнать владельца сервиса. */
-    private String accountEmail(String uid) {
-        return accounts.account(uid).map(AccountPort.Account::email).orElse(null);
     }
 
     private static Entitlement unlimited() {

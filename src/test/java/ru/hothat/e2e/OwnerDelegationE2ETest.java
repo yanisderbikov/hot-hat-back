@@ -6,6 +6,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import ru.hothat.e2e.support.E2ETest;
 import ru.hothat.e2e.support.Player;
 
+import java.util.Map;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 class OwnerDelegationE2ETest extends E2ETest {
@@ -49,6 +51,17 @@ class OwnerDelegationE2ETest extends E2ETest {
         assertThat(me.status()).isEqualTo(200);
         assertThat(me.at("/account/admin").booleanValue()).isEqualTo(admin);
         assertThat(me.at("/account/owner").booleanValue()).isEqualTo(owner);
+        var quota = api.get("/api/v2/profile/me/sabotage-entitlement", user.token());
+        assertThat(quota.status()).isEqualTo(200);
+        assertThat(quota.at("/entitlement/unlimited").isBoolean()).isTrue();
+        assertThat(quota.at("/entitlement/unlimited").booleanValue()).isEqualTo(owner);
+        if (owner) {
+            var use = api.post("/api/v2/profile/me/sabotage-entitlement/consumptions", user.token(),
+                    Map.of("roomId", "hat-0f3a9c1d7b2e5480", "gameNumber", 1));
+            assertThat(use.status()).isEqualTo(200);
+            assertThat(use.at("/consumed").booleanValue()).isFalse();
+            assertThat(use.at("/entitlement/unlimited").booleanValue()).isTrue();
+        }
         assertThat(api.get("/api/v2/admin/users", user.token()).status()).isEqualTo(owner ? 200 : 403);
     }
 }

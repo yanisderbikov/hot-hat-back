@@ -29,9 +29,7 @@ public class GetSabotageEntitlementUseCase {
     @PreAuthorize("hasRole('USER')")
     @Transactional
     public SabotageEntitlementResponseDTO run(HotHatUser user) {
-        // Почта нужна квоте ради единственной проверки — «это владелец
-        // сервиса»; у самой квоты почты нет и быть не должно.
         return new SabotageEntitlementResponseDTO(
-                mapper.sabotageEntitlement(armory.entitlement(user.uid(), user.email())));
+                mapper.sabotageEntitlement(armory.entitlement(user.uid(), user.owner())));
     }
 }

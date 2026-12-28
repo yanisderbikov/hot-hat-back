@@ -102,13 +102,11 @@ public class StartPreflightUseCase {
      * рейтинговую пару выходят двое: отказ одного закрывает партию обоим.
      */
     private void requireSabotageAllowance(List<String> uids) {
-        // Учётки обоих — одним запросом: почта нужна квоте ради единственной
-        // проверки «это владелец сервиса», и спрашивается она у области
-        // личности, а не читается по одной внутри цикла.
+        // Читаем действующие роли обоих игроков одним запросом.
         Map<String, AccountPort.Account> members = accounts.accounts(uids);
         for (String uid : uids) {
             AccountPort.Account member = members.get(uid);
-            if (!armory.entitlement(uid, member == null ? null : member.email()).allowed()) {
+            if (!armory.entitlement(uid, member != null && !member.guest() && member.owner()).allowed()) {
                 throw ApiException.of("TEAMMATE_SABOTAGE_LIMIT_REACHED", 402);
             }
         }

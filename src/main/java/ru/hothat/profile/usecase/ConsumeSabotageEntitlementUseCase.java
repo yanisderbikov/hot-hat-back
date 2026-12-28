@@ -41,6 +41,6 @@ public class ConsumeSabotageEntitlementUseCase {
                                                       ConsumeSabotageEntitlementRequestDTO request) {
         boolean consumed = armory.consume(user.uid(), request.roomId(), request.gameNumber());
         return new ConsumedSabotageEntitlementResponseDTO(consumed,
-                mapper.sabotageEntitlement(armory.entitlement(user.uid(), user.email())));
+                mapper.sabotageEntitlement(armory.entitlement(user.uid(), user.owner())));
     }
 }
