@@ -35,7 +35,8 @@ public class AiVoiceWorkerController {
         }
     }
 
-    public record SpeechRequest(String speakerUid,String transcript,String actionId) {}
+    public record SpeechRequest(String speakerUid,String transcript,String actionId,
+                                String turnId,Integer cardRevision) {}
     public record ExplainerApprovalRequest(
             String speakerUid,String transcript,String approvalText,
             String turnId,int cardRevision,String actionId) {}
@@ -72,7 +73,7 @@ public class AiVoiceWorkerController {
             @RequestBody SpeechRequest body) {
         authenticate(secret);
         return ResponseEntity.ok(game.observedSpeech(sessionId,body.speakerUid(),
-                body.transcript(),body.actionId()));
+                body.transcript(),body.actionId(),body.turnId(),body.cardRevision()));
     }
 
     @PostMapping("/approve-human-guess")
@@ -93,7 +94,7 @@ public class AiVoiceWorkerController {
             @RequestBody SpeechRequest body) {
         authenticate(secret);
         return ResponseEntity.ok(game.guessedByDuetVoice(sessionId,
-                body.transcript(),body.actionId()));
+                body.transcript(),body.actionId(),body.turnId(),body.cardRevision()));
     }
 
     @PostMapping("/skip")
@@ -102,7 +103,7 @@ public class AiVoiceWorkerController {
             @RequestBody SpeechRequest body) {
         authenticate(secret);
         return ResponseEntity.ok(game.skipOnHumanRequest(sessionId,body.speakerUid(),
-                body.transcript(),body.actionId()));
+                body.transcript(),body.actionId(),body.turnId(),body.cardRevision()));
     }
 
     @PostMapping("/usage")

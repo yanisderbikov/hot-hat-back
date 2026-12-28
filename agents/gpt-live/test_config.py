@@ -69,7 +69,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("last_skipped_input_version", source)
         self.assertIn("skip_once", source)
         self.assertIn('if result.get("matched"):', source)
-        self.assertIn("await stop_stale_explanation()", source)
+        self.assertIn("partner.move((key[0], role, key[3]))", source)
         self.assertIn("suppress_next_word_commentary", source)
         client = Path(__file__).with_name("game_client.py").read_text(encoding="utf-8")
         self.assertIn('return {**result, "actionId": action_id}', client)
@@ -181,7 +181,7 @@ class SettingsTests(unittest.TestCase):
         # Server scoring remains separate; only a finalized, authenticated
         # peer transcript can invoke the prompt coordinator.
         self.assertIn('if not getattr(event, "is_final", False):',source)
-        self.assertIn('result = await game.heard(human_uid, phrase)',source)
+        self.assertIn('result = await game.heard(human_uid, phrase, candidate_card_key[0], candidate_card_key[3])',source)
         self.assertIn('partial_compound_guess(candidate_card_key[2], phrase)',source)
         self.assertIn('candidate_card_key==active_prompt_key',source)
         self.assertIn('current.get("cardRevision")',source)
@@ -240,7 +240,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("else BACKEND_INSTRUCTIONS", source)
         self.assertIn("def _duet_spoken_transition(text: str)", source)
         self.assertIn("async def commit_duet_guess_after_explainer_ack()", source)
-        self.assertIn('result = await game.heard(human_uid, guess["phrase"])', source)
+        self.assertIn('result = await game.heard(human_uid, guess["phrase"], candidate[0], candidate[3])', source)
         self.assertIn("async def on_duet_assistant_item(event)", source)
         self.assertNotIn("confirm_correct_duet_guess", source)
 
@@ -254,11 +254,11 @@ class SettingsTests(unittest.TestCase):
         self.assertIn('solo_explainer and duet_snapshot.get("role") != "explainer"',source)
         self.assertIn('session.on("conversation_item_added"',source)
         self.assertIn("on_guesser_own_voice",source)
-        self.assertIn("game.duet_guesser_spoke(phrase)",source)
+        self.assertIn("game.duet_guesser_spoke(phrase, own_turn, own_revision)",source)
         self.assertIn("pending_duet_ack",source)
         # A single AI explaining for a person must not be left silent after
         # the short server-confirmed "Верно!" acknowledgement.
-        self.assertIn("await stop_stale_explanation()",source)
+        self.assertNotIn("await stop_stale_explanation()",source)
         self.assertIn("card_prompts.schedule(",source)
         self.assertIn("after_verified_score=changed_active_card",source)
         self.assertIn("The server already advanced the card",source)
@@ -353,12 +353,12 @@ class SettingsTests(unittest.TestCase):
         self.assertIn('async def commit_solo_approval(',source)
         self.assertIn('agent.confirm_last_human_guess = commit_solo_approval',source)
         self.assertIn('last_peer_speech_started_at = time.monotonic()',source)
-        self.assertIn('deadline = time.monotonic() + 0.9',source)
+        self.assertIn('deadline = time.monotonic() + 0.65',source)
         self.assertIn('if source == "tool":',source)
         self.assertIn('guess.get("approval_requested")',source)
         self.assertIn('human_guess["status"] = "partial"',source)
         self.assertIn('guess["status"] != "unmatched"',source)
-        self.assertIn('time.monotonic() - last_tool_score_at < 0.3',source)
+        self.assertIn('recent_accept[0] == agent.human_input_version',source)
         self.assertIn('await game.approve_human_guess(',source)
         self.assertIn('if not result.get("matched"):',source)
         self.assertIn('pending_human_guess["key"] != key',source)
@@ -368,13 +368,13 @@ class SettingsTests(unittest.TestCase):
     def test_score_wakes_next_card_without_forcing_idle_duplex_reset(self):
         source=Path(__file__).with_name("agent.py").read_text(encoding="utf-8")
         ast.parse(source)
-        # Never interrupt on unverified speech. Stop only stale local
-        # playback when the authoritative server has counted a word.
-        self.assertIn('async def stop_stale_explanation(',source)
-        self.assertIn('not verified_score or',source)
-        self.assertIn('session.interrupt(force=False)',source)
-        self.assertNotIn('session.interrupt(force=True)',source)
-        self.assertIn('verified_score=changed_active_card or beginning_explanation',source)
+        self.assertEqual(source.count("session.interrupt("),1)
+        self.assertEqual(source.count("await stop_suspended_audio()"),2)
+        self.assertIn("session.interrupt(force=False)",source)
+        changes=source[source.index("if key != previous and not ("):source.index("async def duet_liveness_watchdog")]
+        self.assertNotIn("interrupt(",changes)
+        self.assertNotIn("stop_suspended_audio",changes)
+        self.assertIn("agent.duplex_session.append_thinking(observation)",changes)
         self.assertIn('attempts=2,',source)
         self.assertIn('response_timeout=10.5,',source)
         self.assertIn('commentary_grace=0.6 if mode=="game" else 1.2',source)
@@ -387,11 +387,11 @@ class SettingsTests(unittest.TestCase):
         ast.parse(source)
         self.assertNotIn('"allow_interruptions":',source)
         self.assertNotIn('"min_interruption_duration":',source)
-        self.assertIn("async def stop_stale_explanation(*, verified_score: bool = False)",source)
-        self.assertIn("await stop_stale_explanation(verified_score=True)",source)
+        self.assertIn("async def stop_suspended_audio()",source)
+        self.assertIn("await stop_suspended_audio()",source)
         self.assertIn('if result.get("turnClosed"):',source)
         self.assertIn('await card_prompts.close()',source)
-        self.assertIn("await stop_stale_explanation()",source)
+        self.assertNotIn("await stop_stale_explanation()",source)
         self.assertIn('if mode == "game" and not scripted_partner:',source)
         self.assertIn('if mode != "game" or scripted_partner or not is_duo:',source)
         self.assertIn("session.generate_reply(instructions=(",source)
@@ -550,7 +550,7 @@ class TurnStateRegressions(unittest.TestCase):
         self.assertIn('int(state.get("cardRevision") or 0)',source)
         self.assertIn('previous[3] != key[3]',source)
         self.assertIn('if changed_active_card or beginning_explanation:',source)
-        self.assertIn('await stop_stale_explanation()',source)
+        self.assertIn('card_note(state, previous, new_actions',source)
         self.assertIn('agent.suppress_next_word_commentary = False',source)
 
 
@@ -571,3 +571,91 @@ class NaturalClueContractRegressions(unittest.TestCase):
         self.assertNotIn('"Сервер засчитал голосовой ответ.',block)
         self.assertIn('Немедленно произнеси короткую конкретную',block)
 
+
+
+class PartnerTurnTests(unittest.TestCase):
+    def setUp(self):
+        from turn_flow import PartnerInput
+        self.p = PartnerInput("Рублиша")
+        self.p.move(("t","guesser",0))
+
+    def test_every_character_has_a_spoken_name(self):
+        from turn_flow import identity, speech_kind
+        for name in ("Бубнил", "Шустрик", "Мудрила", "Плут", "Рублиша", "Жирик (ИИ-пародия)"):
+            given = name.split()[0]
+            self.assertIn("Я " + given + "»", identity(name))
+            self.assertIn("Не называй разработчика", identity(name))
+            self.assertEqual(speech_kind(given + ", слушай!", name), "attention")
+
+    def test_button_precedes_history_even_on_a_burst(self):
+        from turn_flow import card_note
+        state = dict(role="guesser",turnId="t",cardRevision=3,turnScore=2,
+                     cardResults=["guessed","skipped","guessed"],currentWord="секрет")
+        note = card_note(state,("t","guesser",None,0,False),[
+            dict(turnId="t",word="прошлое",outcome="skipped")])
+        self.assertIn("нажал «Угадали»",note)
+        self.assertIn("угадано 2, пропущено 1",note)
+        self.assertIn("Карточка 4",note)
+        for word in ("секрет","прошлое","Пропустить"):
+            self.assertNotIn(word,note)
+        state.update(cardRevision=4,cardResults=state["cardResults"]+["skipped"])
+        note = card_note(state,("t","guesser",None,3,False),[])
+        self.assertIn("нажал «Пропустить»",note)
+        self.assertNotIn("ответ принят",note)
+        state.update(role="explainer")
+        self.assertIn("секрет",card_note(state,None,[]))
+
+    def test_conversation_is_neither_a_clue_nor_an_answer(self):
+        for role in ("guesser","explainer"):
+            for text in ("Слушай!", "Рублиша...", "Эй, Рублиша, слушай", "Слушай, Рублиша!",
+                         "ага", "Стой, дай договорить", "Как тебя зовут?", "Кто ты?",
+                         "Ты ChatGPT?", "Ты от OpenAI?", "Я уже нажал угадали", "ты угадала",
+                         "Ты меня слышишь?", "Не пропускай"):
+                self.p.onset(1.)
+                value, _ = self.p.receive(None,text,True,1.2,role)
+                self.assertFalse(value,text)
+                self.assertFalse(self.p.needs_guess(2.5,0.),text)
+
+    def test_speech_continues_after_vocative(self):
+        self.p.onset(10.)
+        self.assertFalse(self.p.needs_guess(11.,0.))
+        _,cue=self.p.receive("a","Слушай!",False,10.2,"guesser")
+        self.assertIn("Дослушай",cue)
+        text="Слушай! Это зверь с длинной шеей"
+        value,cue=self.p.receive("a",text,False,10.45,"guesser")
+        self.assertFalse(value)
+        self.assertIn("описание",cue)
+        self.assertEqual(0.,self.p.hold_until)
+        self.assertFalse(self.p.needs_guess(12.,0.))
+        self.assertEqual((text,None),self.p.receive("a",text,True,10.9,"guesser"))
+        self.assertFalse(self.p.needs_guess(11.,0.))
+        self.assertTrue(self.p.needs_guess(12.,0.))
+        self.assertFalse(self.p.needs_guess(12.,10.6))
+        self.assertFalse(self.p.needs_guess(15.,0.))
+        self.p.move(("t","guesser",1))
+        self.assertFalse(self.p.needs_guess(12.,0.))
+
+    def test_late_final_duplicate_and_multi_card_continuation(self):
+        for key in ("a",None):
+            self.p.receive(key,"в воде",False,1.,"guesser")
+            self.p.move(("t","guesser",1))
+            self.p.receive(key,"в воде, летает",False,1.2,"guesser")
+            self.p.move(("t","guesser",2))
+            full="в воде, летает, есть колёса"
+            self.assertEqual("есть колёса",self.p.receive(key,full,True,1.4,"guesser")[0])
+            if key:
+                self.assertFalse(self.p.receive(key,full,True,1.5,"guesser")[0])
+            self.p.move(("t","guesser",0))
+        self.p.receive("late","вода",False,2.,"explainer")
+        self.p.move(("t","explainer",1))
+        self.assertFalse(self.p.receive("late","вода",True,2.5,"explainer")[0])
+        self.assertFalse(self.p.needs_guess(4.,0.))
+
+    def test_skip_commands_are_retained_only_for_explainer(self):
+        from turn_flow import skip_requested
+        for text in ("Пропусти", "Не знаю, давай следующее", "Пропускай", "Давай другое"):
+            self.assertTrue(skip_requested(text),text)
+            self.assertEqual(text,self.p.receive(None,text,True,1.,"explainer")[0])
+            self.assertFalse(self.p.receive(None,text,True,2.,"guesser")[0])
+        for text in ("не пропускай","не надо пропускать","я нажал пропустить","я уже пропустил"):
+            self.assertFalse(skip_requested(text),text)

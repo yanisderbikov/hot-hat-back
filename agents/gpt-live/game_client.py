@@ -12,6 +12,7 @@ import aiohttp
 class GameClient:
     def __init__(self, session_id: str):
         self.session_id = session_id
+        self.versioned_cards = False
         self.base = os.environ.get("HOT_HAT_API_BASE", "").rstrip("/")
         self.secret = os.environ.get("HOT_HAT_GPT_LIVE_WORKER_SECRET", "")
         if not self.base.startswith(("https://", "http://")) or len(self.secret) < 32:
@@ -36,7 +37,15 @@ class GameClient:
             return await resp.json()
 
     async def context(self) -> dict:
-        return await self.request("GET", "context")
+        view = await self.request("GET", "context")
+        if "cardResults" in view:
+            self.versioned_cards = True
+        return view
+
+    def card_fields(self, turn_id: str, revision: int) -> dict:
+        if not self.versioned_cards:
+            return {}  # rolling upgrade
+        return {"turnId": turn_id, "cardRevision": revision}
 
     async def preparation(self,percent,stage,notes=""):
         return await self.request("POST","preparation",{"percent":percent,"stage":stage,"notes":notes})
@@ -44,11 +53,12 @@ class GameClient:
     async def choose_explainer(self) -> dict:
         return await self.request("POST", "choose-explainer", {})
 
-    async def heard(self, human_uid: str, transcript: str) -> dict:
+    async def heard(self, human_uid: str, transcript: str,
+            turn_id: str, revision: int) -> dict:
         action_id = "aiw_" + uuid.uuid4().hex
         result = await self.request("POST", "heard", {
             "speakerUid": human_uid, "transcript": transcript[:500],
-            "actionId": action_id,
+            "actionId": action_id, **self.card_fields(turn_id,revision),
         })
         return {**result, "actionId": action_id}
 
@@ -66,20 +76,22 @@ class GameClient:
         })
         return {**result, "actionId": action_id}
 
-    async def duet_guesser_spoke(self, transcript: str) -> dict:
+    async def duet_guesser_spoke(self, transcript: str,
+            turn_id: str, revision: int) -> dict:
         # Worker-only identity is the authenticated AI session, never a
         # browser-provided speakerUid. The server checks the actual GUESSER.
         action_id = "aig_" + uuid.uuid4().hex
         result = await self.request("POST", "duet-guesser-spoke", {
-            "transcript": transcript[:500], "actionId": action_id,
+            "transcript": transcript[:500], "actionId": action_id, **self.card_fields(turn_id,revision),
         })
         return {**result, "actionId": action_id}
 
-    async def skip(self, human_uid: str, transcript: str) -> dict:
+    async def skip(self, human_uid: str, transcript: str,
+            turn_id: str, revision: int) -> dict:
         action_id = "ais_" + uuid.uuid4().hex
         result = await self.request("POST", "skip", {
             "speakerUid": human_uid, "transcript": transcript[:500],
-            "actionId": action_id,
+            "actionId": action_id, **self.card_fields(turn_id,revision),
         })
         return {**result, "actionId": action_id}
 

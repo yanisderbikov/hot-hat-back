@@ -38,8 +38,7 @@ class CardPromptCoordinator:
         # Keep native real-time commentary first; the optional shorter
         # SOLO delay gets an explicit reply going before ten seconds pass.
         self.commentary_grace = max(0.15, min(1.5, commentary_grace))
-        # Opt-in only for AI+AI: never alter the tested solo/Rublisha
-        # recovery path when a previous voice turn is still thinking.
+        # A verified card change can arrive mid-sentence in either role.
         self.fast_score_handoff = fast_score_handoff
         self._task: asyncio.Task | None = None
         self._key = None
@@ -62,6 +61,8 @@ class CardPromptCoordinator:
         if not self.is_current(key):
             return
         if key == self._key and self.busy:
+            if self.native_turns:
+                return
             # The same word is still being explained. A finalized guess
             # changes what the NEXT hint must say, but cancelling an in-flight
             # realtime reply used to freeze GPT-Live. Deliver the new context
@@ -195,17 +196,37 @@ class CardPromptCoordinator:
     async def _run(self, key: tuple, instructions: str) -> None:
         baseline = self.spoke_at()
         if self.native_turns:
-            # Do not talk over the tail of an answer or an acknowledgement.
-            # Leave prolonged silence to the single role-aware watchdog.
-            for _ in range(25):
+            # LiveKit maps generate_reply(instructions=...) to another
+            # commentary on this duplex provider. Two calls race each other.
+            # We have already delivered the private state. Give one native
+            # cue at the first gap in the PEER's speech, even if the model's
+            # previous audio gate is still open. Never abandon a burst.
+            for tick in range(30):
                 if not self.is_current(key) or self.spoke_at() > baseline:
                     return
                 agent, peer = self.state()
-                if agent != "speaking" and peer != "speaking":
-                    break
-                await self.sleep(0.08)
+                if peer != "speaking" and agent != "initializing":
+                    if agent != "speaking" or (key == self._superseding_key and tick >= 3):
+                        break
+                await self.sleep(0.06)
             else:
                 return
+            if self.commentary is None:
+                return
+            revision = int(key[3]) if len(key)>3 else 0
+            try:
+                self.commentary(instructions)
+                self.log("card_prompt_commentary", revision, "native")
+            except Exception as exc:
+                self.log("card_prompt_commentary_failed", revision, type(exc).__name__)
+                return
+            # Give the native speaker one response window. No parallel
+            # requests from the anti-silence watchdog while this call settles.
+            for _ in range(14):
+                if not self.is_current(key) or self.spoke_at() > baseline:
+                    return
+                await self.sleep(0.15)
+            return
         # GPT-Live's append_commentary is a SPOKEN paraphrase channel,
         # not a safe place for repeated control commands. Schedule once
         # per fresh card; never inject timer/progress chatter.
@@ -224,20 +245,6 @@ class CardPromptCoordinator:
                 raise
             except Exception as exc:
                 self.log("card_prompt_commentary_failed", 1, type(exc).__name__)
-        if self.native_turns:
-            # One request at most. Never race a provider-owned response.
-            agent, peer = self.state()
-            if (not self.is_current(key) or self.spoke_at() > baseline or
-                    agent in ("speaking", "thinking", "initializing") or peer == "speaking"):
-                return
-            if self._pending_handle is not None and not self._pending_handle.done():
-                return
-            try:
-                self._pending_handle = self.generate(instructions)
-                self.log("card_prompt_native_fallback", 1, "idle")
-            except Exception as exc:
-                self.log("card_prompt_native_refused", 1, type(exc).__name__)
-            return
         for attempt in range(self.attempts):
             if not self.is_current(key):
                 return

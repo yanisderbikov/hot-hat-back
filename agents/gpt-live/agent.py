@@ -30,7 +30,7 @@ from config import (
 )
 from game_client import GameClient
 from duet_liveness import DuetLiveness
-from turn_flow import TurnPace, seconds_left
+from turn_flow import TurnPace, seconds_left, identity, card_note, PartnerInput, skip_requested
 from card_prompts import CardPromptCoordinator
 from rvc_output import RVCClient, convert_audio, wait_for_rvc, PREPARE_WARMUP_SECONDS
 from zhirik_style import ZHRIK_STYLE, ZHRIK_BACKEND_STYLE
@@ -51,8 +51,7 @@ print("HOT-HAT GPT-Live route:", live_model_id(), flush=True)
 def _prewarm_vad(proc):
     """Preload local VAD before any time-limited game job starts.
 
-    GPT-Live owns its turns. Without an explicit VAD, LiveKit cannot
-    interrupt its audio playback as soon as the teammate starts speaking.
+    Observe partner activity without cutting the native duplex output.
     Reusing a prewarmed model avoids startup latency on each new turn.
     """
     proc.userdata["vad"] = silero.VAD.load(
@@ -180,7 +179,7 @@ def _history_prompt(rows: list[dict] | None) -> str:
     return ("СТАТИСТИКА: угадано " + str(guessed)
             + ", пропущено " + str(skipped) + ". "
             "Прошлые слова закрыты. НЕ вспоминай их: "
-            "объясняй только новое слово из игрового контекста.")
+            "Ориентируйся только на актуальную роль и новую карточку.")
 
 
 def _human_delegated_explaining(phrase: str) -> bool:
@@ -250,6 +249,7 @@ class HotHatPlayer(Agent):
         self.smalltalk = smalltalk
         self.duet_role = duet_role
         self.last_human_phrase = ""
+        self.last_human_card = None
         self.human_input_version = 0
         self.last_skipped_input_version = -1
         self.skip_lock = asyncio.Lock()
@@ -272,7 +272,7 @@ class HotHatPlayer(Agent):
         elif duet_role == "guesser":
             smalltalk_rules = " Сервер УЖЕ назначил тебя угадывающим. РОЛИ НЕ ОБСУЖДАЮТСЯ. Молчи до первой подсказки."
         super().__init__(instructions=
-                         "Тебя зовут " + character_name + ". " + personality + " "
+                         identity(character_name) + personality + " "
                          + base_voice + etiquette + smalltalk_rules
                          + " " + _history_prompt(recent_words)
                          + (" " + ZHRIK_STYLE if parody_voice else "")
@@ -364,10 +364,13 @@ class HotHatPlayer(Agent):
     async def skip_once(self, phrase: str, input_version: int) -> dict:
         # Final ASR and the LLM tool may react to the very same phrase.
         # Keep one skip per spoken utterance, without blocking later commands.
+        card = self.last_human_card
         async with self.skip_lock:
+            if not card or card != self.last_human_card or input_version != self.human_input_version:
+                return {"skipped": False, "alreadyHandled": True}
             if input_version == self.last_skipped_input_version:
                 return {"skipped": False, "alreadyHandled": True}
-            result = await self.game.skip(self.human_uid, phrase)
+            result = await self.game.skip(self.human_uid, phrase, card[0], card[3])
             if result.get("skipped"):
                 self.state_changed.set()
                 self.last_skipped_input_version = input_version
@@ -378,7 +381,7 @@ class HotHatPlayer(Agent):
     async def skip_after_teammate_request(self, context: RunContext) -> str:
         """Пропустить карточку по просьбе напарника: 'пропусти',
         'давай след слово', 'следующее слово', 'давай другое'."""
-        if not self.last_human_phrase:
+        if not self.last_human_phrase or not skip_requested(self.last_human_phrase):
             return "Сначала нужно услышать просьбу напарника."
         try:
             result = await self.skip_once(self.last_human_phrase, self.human_input_version)
@@ -407,13 +410,12 @@ class HotHatPlayer(Agent):
             matched = await callback("верно", "tool")
         except Exception as exc:
             logger.warning("AI approval tool failed: %s", type(exc).__name__)
-            return "Зачёт не подтверждён. Дай другую подсказку."
+            return "Сверься с актуальной карточкой. Не комментируй проверку."
+        if matched == "advanced":
+            return "Ответ уже учтён. Следуй последней карточке. Не повторяй ответ или подтверждение."
         if matched:
-            return ("Слово засчитано. Скажи ОДНО короткое подтверждение "
-                    "и сразу объясняй СЛЕДУЮЩУЮ карточку, когда она придёт. "
-                    "Не повторяй подтверждение.")
-        return ("Зачёт не подтверждён. НЕ говори «Да» или «Верно». "
-                "Уточни загадку другим кратким признаком.")
+            return "Ответ принят. Используй только новую карточку. Без вступления."
+        return "Зачёт не подтверждён. Не подтверждай вслух. Следуй текущей карточке."
 
     @function_tool
     async def read_game_role(self, context: RunContext) -> str:
@@ -425,12 +427,11 @@ class HotHatPlayer(Agent):
             if state.get("isPaused") or remaining == 0:
                 return "Ход остановлен. Молчи."
             timer = f"Молча учти: осталось {remaining} с. " if remaining else ""
-            if state.get("role") == "explainer":
-                return (timer + "Ты объясняешь. Секретное слово: " +
-                        str(state.get("currentWord") or "нет") +
-                        ". Не произноси секретное слово!")
-            return (timer + "Роль: " + str(state.get("role")) +
-                    ". Секретное слово недоступно, слушай напарника.")
+            if state.get("role") == "explainer" and state.get("currentWord"):
+                return timer + card_note(state, None, [], duo=bool(self.duet_role))
+            if state.get("role") == "guesser":
+                return timer + card_note(state, None, [], duo=bool(self.duet_role))
+            return timer + "Роли ещё не выбраны."
         except Exception:
             return "Этот ход уже неактивен."
 
@@ -639,7 +640,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         options = {
                 "model": BACKEND_MODEL,
                 "instructions": (DUET_BACKEND_INSTRUCTIONS if is_duo
-                                 else BACKEND_INSTRUCTIONS) + (" " + ZHRIK_BACKEND_STYLE if agent.parody_voice else "")
+                                 else BACKEND_INSTRUCTIONS) + " " + identity(character_name) + (" " + ZHRIK_BACKEND_STYLE if agent.parody_voice else "")
                 + (" Descriptive acting observations from the audio reference: "+str(initial.get("preparedStyle") or "")[:600] if agent.parody_voice else ""),
         }
         llm = build_voice_model(voice,mode,options)
@@ -657,10 +658,10 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         session.on("close", session_closed)
         latest = str(initial.get("role") or "")
         started = 0.0
-        last_final_human_input = 0.0
-        recovered_input_version = 0
-        human_recovery_handle = None
-        recovered_peer_onset = 0.0
+        partner = PartnerInput(character_name)
+        partner.move((initial.get("turnId"), latest, int(initial.get("cardRevision") or 0)))
+        # The input item might open before the first poll of an active turn.
+        recent_accept = None
         last_mic_probe = 0.0
         duet_bootstrap_word = None
         duet_bootstrap_turn = None
@@ -746,9 +747,6 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         last_duet_wrong_nudge = 0.0
         last_card_switched_at = 0.0
         last_logged_voice_key = None
-        # A tool-committed approval may be finishing its delegated response.
-        # Do not abort that response just because the game advanced.
-        last_tool_score_at = 0.0
         active_prompt_key = None
         async def reset_orphaned_speech():
             # GPT-Live is server-driven: even force=False may break an
@@ -773,7 +771,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             fast_score_handoff=mode=="game",
             state=lambda: (str(getattr(session,"agent_state","")),
                            str(getattr(session,"user_state",""))),
-            is_current=lambda key: (not stop.is_set()
+            is_current=lambda key: (not stop.is_set() and time.monotonic() >= partner.hold_until
                         and latest=="explainer" and key==active_prompt_key),
             spoke_at=lambda: last_agent_spoke,
             log=lambda event,attempt,reason: (
@@ -801,32 +799,28 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             if (peer_state == "speaking"
                     or agent_state in ("speaking", "thinking", "initializing")
                     or now - last_duet_reply_requested < 1.25):
-                agent.duplex_session.append_instructions(instructions)
+                agent.duplex_session.append_thinking(instructions)
                 logger.debug("Duet reply deferred while speech is in flight: bot=%s",bot_uid[-6:])
                 return None
             last_duet_reply_requested = now
             return session.generate_reply(instructions=instructions)
 
-        async def stop_stale_explanation(*, verified_score: bool = False):
-            # In this recording the model KEPT AUDIBLY EXPLAINING the old
-            # answer after a verified MATCH. A full-duplex GPT-Live model
-            # continues thinking internally after an interrupt, but LiveKit
-            # can stop its LOCAL playout. Do this only on a real server
-            # score/card change, never on VAD or an incorrect guess.
-            if (not verified_score or
-                    time.monotonic() - last_tool_score_at < 0.3 or
-                    str(getattr(session,"agent_state","")) != "speaking"):
-                return
-            try:
-                await asyncio.wait_for(session.interrupt(force=False),timeout=0.25)
-                logger.info("GPT-Live stale_card_playout_stopped bot=%s",bot_uid[-6:])
-            except (RuntimeError,asyncio.TimeoutError):
-                logger.info("GPT-Live stale_card_playout_not_stopped bot=%s",bot_uid[-6:])
+        async def stop_suspended_audio():
+            # Only for pause/expiry/exit. The model owns the live output
+            # timeline. A local interrupt abandons a burst, not its thought.
+            if str(getattr(session, "agent_state", "")) == "speaking":
+                try:
+                    await asyncio.wait_for(session.interrupt(force=False), timeout=0.25)
+                except (RuntimeError, asyncio.TimeoutError):
+                    pass
+
+        spoken_card = None
 
         def duet_agent_speech(event):
-            nonlocal last_agent_spoke, last_logged_voice_key
+            nonlocal last_agent_spoke, last_logged_voice_key, spoken_card
             if watch_game_speech and str(getattr(event, "new_state", "")) == "speaking":
                 last_agent_spoke = time.monotonic()
+                spoken_card = partner.card
                 duet_live.mark_spoke(last_agent_spoke)
                 # Measure ACTUAL first audio after a card update, not when
                 # the scheduler accepted a command. This exposes 10-20s
@@ -850,6 +844,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 return
             if str(getattr(event, "new_state", "")) == "speaking":
                 last_peer_speech_started_at = time.monotonic()
+                partner.onset(last_peer_speech_started_at)
                 duet_live.mark_heard(last_peer_speech_started_at)
             elif getattr(event, "old_state", "") == "speaking":
                 duet_live.mark_heard(time.monotonic())
@@ -858,13 +853,25 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         session.on("user_state_changed", duet_partner_speech)
 
         async def on_heard(event):
-            nonlocal last_final_human_input
-            if not getattr(event, "is_final", False):
-                return
-            if agent.reference_in_progress or duet_snapshot.get("isPaused"):
+            nonlocal pending_human_guess, recent_accept
+            if stop.is_set() or agent.reference_in_progress or duet_snapshot.get("isPaused"):
                 return
             phrase = str(getattr(event, "transcript", "") or "").strip()
             if not phrase:
+                return
+            if solo_explainer and latest in ("guesser", "explainer"):
+                phrase, guidance = partner.receive(
+                    getattr(event, "item_id", None), phrase,
+                    bool(getattr(event, "is_final", False)), time.monotonic(), latest)
+                if guidance:
+                    pending_human_guess = None
+                    agent.last_human_phrase = ""
+                    agent.last_human_card = None
+                    agent.duplex_session.append_thinking(guidance)
+                    logger.info("GPT-Live partner_intent role=%s type=%s", latest, partner.kind)
+                if not phrase:
+                    return
+            if not getattr(event, "is_final", False):
                 return
             if watch_game_speech:
                 duet_live.mark_heard(time.monotonic())
@@ -872,7 +879,6 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             # teammate. Nobody from another team can trigger guess/skip.
             agent.last_human_phrase = phrase
             agent.human_input_version += 1
-            last_final_human_input = time.monotonic()
             if agent.parody_voice and mode == "game" and not is_duo:
                 logger.info("SCRUM-73 human ASR final: bot=%s role=%s input=%d",bot_uid[-6:],latest,agent.human_input_version)
             input_version = agent.human_input_version
@@ -887,12 +893,12 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             nonlocal pending_duet_guess
             nonlocal last_immediate_hint, last_duet_wrong_nudge
             nonlocal duet_partial_key, duet_partial_repeats
-            nonlocal pending_human_guess
             candidate_card_key = active_prompt_key
+            agent.last_human_card = candidate_card_key
             human_guess = None
             if solo_explainer and candidate_card_key:
                 human_guess = {
-                    "key": candidate_card_key, "phrase": phrase,
+                    "key": candidate_card_key, "phrase": phrase, "input_version": input_version,
                     "at": time.monotonic(),
                     # The model may begin saying "Да" BEFORE the final ASR
                     # transcript arrives. The real VAD speech-onset time
@@ -930,21 +936,15 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         logger.info("Duet teammate question handled bot=%s kind=%s",
                                     bot_uid[-6:],utterance_kind)
                     return
-                lower = phrase.lower()
                 duet_guess = None
-                if any(x in lower for x in (
-                    "пропусти", "пропускаем", "пропускай",
-                    "следующее слово", "след слово", "давай след слово",
-                    "давай следующее", "давай новое слово", "давай дальше",
-                    "след карточку", "давай другое",
-                )):
+                if skip_requested(phrase):
                     result = await agent.skip_once(phrase, input_version)
                     if result.get("skipped"):
                         if pending_human_guess is human_guess:
                             pending_human_guess=None
                         # Only a new authoritative card can issue its hint;
                         # no competing immediate generation from the old card.
-                        await stop_stale_explanation()
+                        agent.state_changed.set()
                 else:
                     if is_duo:
                         duet_guess_verification_pending = True
@@ -970,10 +970,12 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         else None
                     )
                     async with score_lock:
-                        result = await game.heard(human_uid, phrase)
-                        if (not result.get("matched") and stitched and
+                        if candidate_card_key != active_prompt_key or stop.is_set():
+                            return
+                        result = await game.heard(human_uid, phrase, candidate_card_key[0], candidate_card_key[3])
+                        if (candidate_card_key == active_prompt_key and not result.get("matched") and stitched and
                                 result.get("reason") == "FORM_NOT_EXACT"):
-                            composed = await game.heard(human_uid,stitched)
+                            composed = await game.heard(human_uid, stitched, candidate_card_key[0], candidate_card_key[3])
                             if composed.get("matched"):
                                 result=composed
                                 logger.info(
@@ -987,6 +989,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         if human_guess is not None:
                             if result.get("matched"):
                                 human_guess["status"]="matched"
+                                recent_accept = (input_version, time.monotonic())
                                 if pending_human_guess is human_guess:
                                     pending_human_guess=None
                             else:
@@ -1008,13 +1011,11 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                     bot_uid[-6:], "MATCH" if result.get("matched")
                                     else str(result.get("reason") or "NO_MATCH")[:32])
                     if result.get("matched"):
-                        # The point has already changed on the server. Never
-                        # continue the old secret in the model's inner state.
-                        agent.duplex_session.append_thinking(
-                            "Уже угаданную загадку больше не объясняй. "
-                            "Следующую подсказку строй исключительно по "
-                            "новому слову, полученному из игрового контекста.")
-                        compound_asr.clear()
+                        # A late response must never steer a newer card backwards.
+                        if active_prompt_key == candidate_card_key:
+                            agent.duplex_session.append_thinking(
+                                "Ответ принят. Мягко заверши начатое слово и отпусти прежнюю загадку.")
+                            compound_asr.clear()
                         agent.recent_word_keys.add(str(result.get("actionId") or ""))
                         agent.state_changed.set()
                         duet_wrong_guesses = 0
@@ -1022,7 +1023,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         # GPT-Live for another reply from the OLD-card ASR.
                         # The versioned card watcher owns the single NEW hint.
                         agent.suppress_next_word_commentary = False
-                        if is_duo and not result.get("turnClosed"):
+                        if is_duo and active_prompt_key == candidate_card_key and not result.get("turnClosed"):
                             agent.pending_voice_confirmation = _voice_confirmation(
                                 latest, True, len(agent.recent_word_keys))
                         # The watcher polls /context while the HTTP scoring
@@ -1033,8 +1034,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         # after the first counted word in the Nov 16 recording.
                         if active_prompt_key == candidate_card_key:
                             active_prompt_key = None
-                            # The context watcher alone owns the next card;
-                            # it cuts off old playout and immediately queues the new hint.
+                            # The context watcher alone owns the next card.
+                            # It will cue the next clue without cutting off playout.
                             logger.info(
                                 "Scored old card invalidated bot=%s",bot_uid[-6:])
                         else:
@@ -1133,7 +1134,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                 current.get("currentWord")==candidate_card_key[2] and
                                 int(current.get("cardRevision") or 0)==candidate_card_key[3]
                             )
-                            if still_same:
+                            if still_same and candidate_card_key == active_prompt_key and pending_human_guess is human_guess:
                                 partial=partial_compound_guess(
                                     candidate_card_key[2],phrase)
                                 if partial is not None and human_guess is not None:
@@ -1150,8 +1151,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                     "Напарник только что предложил вариант. "
                                     "Если он ТОЧНО назвал ответ, СНАЧАЛА вызови "
                                     "confirm_correct_human_guess и только "
-                                    "после успешного результата скажи одно "
-                                    "«Верно!». Иначе НЕ подтверждай зачёт: "
+                                    "после успешного результата перейди к новой карточке. "
+                                    "Иначе НЕ подтверждай зачёт: "
                                     "дай один НОВЫЙ конкретный признак "
                                     "загаданного предмета без повтора.")
                                 agent.duplex_session.append_thinking(followup)
@@ -1246,7 +1247,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             item = getattr(event, "item", None)
             if (getattr(item, "role", "") != "assistant"
                     or getattr(item, "interrupted", False)
-                    or latest != "guesser"
+                    or latest != "guesser" or spoken_card != partner.card
                     or last_agent_spoke <= 0
                     or time.monotonic() - last_agent_spoke > 15):
                 return
@@ -1262,7 +1263,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 # Clarifying questions are conversation, NOT incorrect
                 # guesses. Forward them through the same authenticated
                 # voice relay so the explainer answers what was asked.
-                result = (await game.duet_guesser_spoke(phrase)
+                result = (await game.duet_guesser_spoke(phrase, own_turn, own_revision)
                           if own_utterance_kind == "guess" else
                           {"matched":False,"reason":"DUET_QUESTION"})
                 if (result.get("reason") in ("FORM_NOT_EXACT","DUET_QUESTION")
@@ -1292,13 +1293,6 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     duet_guesser_repeat_count = 0
                     agent.recent_word_keys.add(str(result.get("actionId") or ""))
                     agent.state_changed.set()
-                    # Wait for the explainer to receive the server's new
-                    # card. Do not confirm, invent next hints or announce points.
-                    agent.duplex_session.append_thinking(
-                        "СЕРВЕР ЗАСЧИТАЛ твою догадку. Ты УГАДЫВАЮЩИЙ: "
-                        "только слушай следующую подсказку объясняющего. "
-                        "Не подтверждай ответ и не называй очки."
-                    )
                     logger.info("Duet self-voice guess scored: bot=%s",
                                 bot_uid[-6:])
                 elif result.get("reason") == "FORM_NOT_EXACT" and is_duo:
@@ -1339,7 +1333,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             if agent.human_input_version and _ai_committed_to_explaining(getattr(item,"text_content","")):
                 await ensure_server_started_for_bot("bot_committed")
 
-        async def commit_solo_approval(approval: str, source: str) -> bool:
+        async def commit_solo_approval(approval: str, source: str) -> bool | str:
             """Commit one verified spoken or delegated AI decision immediately.
 
             An assistant transcript is available only AFTER its audible
@@ -1347,20 +1341,27 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             is responding. Both routes share the same single-use gate and
             server turn/card authorization. Never score from AI's secret.
             """
-            nonlocal pending_human_guess, active_prompt_key, last_tool_score_at
-            if not solo_explainer or latest != "explainer" or stop.is_set():
+            nonlocal pending_human_guess, active_prompt_key, recent_accept
+            if not solo_explainer or latest != "explainer" or stop.is_set() or duet_snapshot.get("isPaused"):
                 return False
             guess = pending_human_guess
             if source == "tool":
-                # The delegated GPT-Live backend can ask for a score while
-                # the FINAL human ASR text or exact-match request is still
-                # in flight. Wait briefly rather than rejecting a correct
-                # answer and making the bot repeat "Верно" for seconds.
-                deadline = time.monotonic() + 0.9
-                while (time.monotonic() < deadline and
-                       (guess is None or guess["status"] == "pending")):
-                    await asyncio.sleep(0.075)
-                    guess = pending_human_guess
+                # A tool and final ASR can race. Follow the SAME trial.
+                # A late tool must not reject a word that /heard just scored.
+                expected = active_prompt_key
+                deadline = time.monotonic() + 0.65
+                while True:
+                    if (recent_accept and recent_accept[0] == agent.human_input_version
+                            and time.monotonic() - recent_accept[1] < 2.5):
+                        return "advanced"
+                    if active_prompt_key != expected or (guess and guess["status"] == "matched"):
+                        return "advanced"
+                    if (stop.is_set() or partner.kind in ("attention", "dialogue")
+                            or time.monotonic() >= deadline or (guess and guess["status"] != "pending")):
+                        break
+                    await asyncio.sleep(0.025)
+                    if guess is None:
+                        guess = pending_human_guess
             if not guess or guess.get("approval_requested"):
                 return False
             candidate = guess["key"]
@@ -1370,7 +1371,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                      last_agent_spoke < guess["speech_started_at"] - 0.3)):
                 return False
             async with score_lock:
-                if (guess["status"] != "unmatched" or
+                if (pending_human_guess is not guess or guess["status"] != "unmatched" or
                         candidate != active_prompt_key or
                         guess.get("approval_requested")):
                     return False
@@ -1384,26 +1385,16 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 str(result.get("reason") or "MATCH")[:24])
             if not result.get("matched"):
                 return False
-            if source == "tool":
-                last_tool_score_at = time.monotonic()
+            recent_accept = (guess["input_version"], time.monotonic())
             if pending_human_guess is guess:
                 pending_human_guess = None
-            compound_asr.clear()
             agent.recent_word_keys.add(str(result.get("actionId") or ""))
             agent.state_changed.set()
-            agent.duplex_session.append_thinking(
-                "Только что подтверждённое слово ЗАСЧИТАНО. "
-                "Прежнее слово закрыто навсегда. "
-                "Не описывай её больше. Не произноси никаких переходных фраз.")
             if active_prompt_key == candidate:
+                compound_asr.clear()
                 active_prompt_key = None
-                await card_prompts.close()
-                # Interrupting a running delegated tool response can strand
-                # GPT-Live for seconds. Natural tool speech continues; the
-                # next authoritative card owns the following clue.
-                # Even the fallback transcript arrived at the end of a
-                # spoken turn. Never interrupt SOLO after an approval: it
-                # can strand the pending GPT-Live backend delegation.
+                agent.duplex_session.append_thinking(
+                    "Зачтено. Закончи начатое слово и дай только новый признак по новой карточке.")
             if result.get("turnClosed"):
                 stop.set()
             return True
@@ -1438,7 +1429,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     # Re-submit only the captured teammate speech. /heard
                     # applies exactWordSpoken() on the backend; the model's
                     # "yes" is never treated as evidence of correctness.
-                    result = await game.heard(human_uid, guess["phrase"])
+                    result = await game.heard(human_uid, guess["phrase"], candidate[0], candidate[3])
                 except Exception as exc:
                     logger.warning("Duet acknowledgement retry failed: %s",
                                    type(exc).__name__)
@@ -1454,10 +1445,6 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     compound_asr.clear()
                     agent.recent_word_keys.add(str(result.get("actionId") or ""))
                     agent.state_changed.set()
-                    agent.duplex_session.append_thinking(
-                        "Сервер засчитал точное слово напарника. "
-                        "Старое слово закрыто. Продолжай только "
-                        "с новым словом из игрового контекста.")
             logger.info(
                 "Duet explainer acknowledgement exact-check: bot=%s scored=%s reason=%s",
                 bot_uid[-6:], bool(result.get("matched")),
@@ -1485,13 +1472,12 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 stop.set()
             if active_prompt_key == candidate:
                 active_prompt_key = None
-                await card_prompts.close()
-                await stop_stale_explanation(verified_score=True)
+                agent.state_changed.set()
             return True
 
         async def on_assistant_spoken_approval(event):
             """A spoken acknowledgement retries the captured guess, never bypasses exact scoring."""
-            if latest != "explainer" or stop.is_set():
+            if latest != "explainer" or stop.is_set() or spoken_card != partner.card:
                 return
             item = getattr(event, "item", None)
             if (getattr(item, "role", "") != "assistant" or
@@ -1632,7 +1618,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         error_code="GAME_CONTEXT_UNAVAILABLE"
                     active_prompt_key = None
                     await card_prompts.close()
-                    await stop_stale_explanation(verified_score=True)
+                    await stop_suspended_audio()
                     stop.set()
                     break
                 context_failures=0
@@ -1644,6 +1630,9 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     duet_snapshot.update(state)
                     duet_snapshot["isPaused"] = True
                     if suspended is None:
+                        partner.move(None)
+                        agent.last_human_phrase = ""
+                        agent.last_human_card = None
                         suspended = (session.input.audio_enabled, session.output.audio_enabled)
                         session.input.set_audio_enabled(False)
                         session.output.set_audio_enabled(False)
@@ -1651,7 +1640,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         pending_duet_ack = agent.pending_voice_confirmation = None
                         previous = None
                         await card_prompts.close()
-                        await stop_stale_explanation(verified_score=True)
+                        await stop_suspended_audio()
                         agent.duplex_session.append_thinking("Игра остановлена. Молчи до возобновления.")
                     await asyncio.sleep(0.2)
                     continue
@@ -1661,8 +1650,6 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     suspended = None
                     agent.suppress_next_word_commentary = False
                     duet_bootstrap_resume = True
-                if note:
-                    agent.duplex_session.append_thinking(note)
                 # Crocodile affects the victim's OUTGOING speech, not their
                 # ability to listen. In particular a muted explaining AI must
                 # still receive its human guesser's mic. Keep its own output
@@ -1690,6 +1677,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         time.monotonic(),
                         revision=int(state.get("cardRevision") or 0),
                     )
+                new_actions = []
                 history = state.get("recentWords") or []
                 if isinstance(history, list):
                     new_actions = [
@@ -1703,22 +1691,16 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         # The alternative self-voice route can score a word
                         # before the explainer's peer ASR emits a final text.
                         # Only the EXPLAINER acknowledges this verified score.
-                        if is_duo and role == "explainer":
-                            for scored in new_actions:
-                                if (str(scored.get("actionId") or "").startswith("aig_")
+                        if (is_duo and role == "explainer" and previous and
+                                previous[3] != int(state.get("cardRevision") or 0)):
+                            for scored in new_actions[-1:]:
+                                if (scored.get("turnId") == state.get("turnId")
+                                        and str(scored.get("actionId") or "").startswith("aig_")
                                         and scored.get("outcome") == "guessed"):
                                     pending_duet_ack = _voice_confirmation(
                                         role, True, len(agent.recent_word_keys))
-                        # Keep memory in the running realtime model, not only
-                        # in the next paid process after a round change.
-                        agent.duplex_session.append_thinking(
-                            "Предыдущая карточка угадана." if new_actions[-1].get("outcome") == "guessed"
-                            else "Предыдущая карточка пропущена.")
-                        # Never speak from the recent-word history: it also
-                        # reaches the GUESSER and can race the actual explainer.
-                        # Spoken guess confirmations are issued once, only by
-                        # on_heard after the server validates the voice guess.
-                        # Manual "Угадали" clicks are intentionally silent.
+                        # History can arrive late or in a different order. Only
+                        # the match revision below advances the conversation.
                 word = state.get("currentWord") if role == "explainer" and state.get("phase") == "active" else None
                 key = (state.get("turnId"), role, word,
                        int(state.get("cardRevision") or 0), bool(state.get("isPaused")))
@@ -1738,9 +1720,22 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     pending_duet_guess=None
                 if key != previous and not (
                         is_duo and duet_guess_verification_pending):
-                    # Switching cards is an actual gameplay transition, not
-                    # another hint on the old one. The model's queued old
-                    # audio must be interrupted before this new card.
+                    observation = ""
+                    if role in ("explainer", "guesser") and (role == "guesser" or word):
+                        observation = card_note(state, previous, new_actions, duo=is_duo)
+                        if note:
+                            observation += " " + note
+                            note = None
+                        partner.move((key[0], role, key[3]))
+                        agent.last_human_phrase = ""
+                        agent.last_human_card = None
+                        compound_asr.clear()
+                        results = state.get("cardResults") or []
+                        outcome = results[-1] if results and len(results) == key[3] else "sync"
+                        action_at = int(state.get("lastActionAtMs") or 0)
+                        logger.info("GPT-Live card_seen bot=%s role=%s rev=%d result=%s age_ms=%d",
+                                    bot_uid[-6:], role, key[3], outcome,
+                                    max(0, int(time.time()*1000) - action_at) if action_at and key[3] else 0)
                     changed_active_card=(previous is not None
                         and previous[1] == "explainer"
                         and (previous[2] != word or previous[3] != key[3]))
@@ -1755,27 +1750,15 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                             duet_wrong_guesses = 0
                             duet_partial_key = None
                             duet_partial_repeats = 0
-                        # Only the explaining AI receives the word through
-                        # authenticated server context. No word in room metadata.
-                        if changed_active_card or beginning_explanation:
-                            # Any unfinished greeting or old-card generation
-                            # must yield to the server's first playable word.
-                            await stop_stale_explanation(
-                                verified_score=changed_active_card or beginning_explanation)
-                        # A word is ephemeral private thinking, NOT a
-                        # permanent instruction: older standing secrets were
-                        # pulling Rublisha back to Museum after Penguin.
-                        agent.duplex_session.append_thinking(
-                            "Текущий игровой контекст. Ты объясняешь. "
-                            "Загадано сейчас слово №" + str(key[3]) + ": "
-                            + str(word) + ". Все прежние загадки закрыты. "
-                            "Не произноси само слово или его корни. "
-                            "Говори только игровую подсказку."
-                        )
+                        # Send BEFORE waiting for a gap. The model can land
+                        # the word it has already started and change thought.
+                        agent.duplex_session.append_thinking(observation)
                         skip_second_prompt=agent.suppress_next_word_commentary and not changed_active_card
                         agent.suppress_next_word_commentary=False
                         if is_duo and agent.pending_voice_confirmation:
                             pending_duet_ack=agent.pending_voice_confirmation
+                        if (state.get("cardResults") or [None])[-1] == "skipped":
+                            pending_duet_ack = agent.pending_voice_confirmation = None
                         if not skip_second_prompt and not (
                                 (is_duo or scripted_partner)
                                 and not duet_bootstrap_resume
@@ -1811,14 +1794,13 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         duet_guesser_last_key = None
                         duet_guesser_repeat_count = 0
                         duet_guesser_feedback_key = None
-                        agent.duplex_session.append_thinking(
-                            "Новая карточка. Ты угадываешь. Прежние версии закрыты. "
-                            "Слушай первую подсказку и предложи одну версию в паузе."
-                            + ("" if is_duo else " Только человек отмечает правильный ответ."))
+                        agent.duplex_session.append_thinking(observation)
                     elif role == "unselected":
                         agent.duplex_session.append_thinking(
                             "Дождись назначенной роли." if is_duo else
                             "Учти выбор напарника. Не повторяй вопрос о ролях.")
+                if note:
+                    agent.duplex_session.append_thinking(note)
                 try:
                     await asyncio.wait_for(agent.state_changed.wait(),
                         timeout=0.15 if role in ("explainer","guesser") else 0.35)
@@ -1826,7 +1808,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     pass
 
         async def duet_liveness_watchdog():
-            nonlocal error_code, recovered_input_version, recovered_peer_onset, last_mic_probe, human_recovery_handle
+            nonlocal error_code, last_mic_probe
             # Only uses trusted turn state and LiveKit speech events.
             # Never sends private card text to guesser or logs transcripts.
             while not stop.is_set():
@@ -1853,40 +1835,23 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                     mic.set_subscribed(True)
                             logger.info("SCRUM-73 human microphone: bot=%s peer=%s mic=%d subscribed=%d",
                                         bot_uid[-6:],bool(peer),len(mics),sum(bool(p.subscribed) for p in mics))
-                        finalized_clue=(agent.human_input_version>recovered_input_version and
-                            last_final_human_input>last_agent_spoke and
-                            now-last_final_human_input>=0.42)
-                        heard_but_untranscribed=(
-                            last_peer_speech_started_at>max(last_agent_spoke,recovered_peer_onset,last_final_human_input)
-                            and now-last_peer_speech_started_at>=0.90)
-                        if (duet_snapshot.get("phase")=="active" and
-                            duet_snapshot.get("role")=="guesser" and
-                            not duet_snapshot.get("isPaused") and
-                            int(duet_snapshot.get("deadlineMs") or 0)>int(time.time()*1000)+2500 and
-                            (finalized_clue or heard_but_untranscribed) and not card_prompts.busy and
-                            session.input.audio_enabled and
-                            str(getattr(session,"user_state",""))!="speaking" and
-                            str(getattr(session,"agent_state",""))=="listening"):
-                            recovered_input_version=agent.human_input_version
-                            recovered_peer_onset=last_peer_speech_started_at
-                            logger.info("SCRUM-73 recovering unanswered human clue: bot=%s input=%d",
-                                        bot_uid[-6:],recovered_input_version)
+                        if (duet_snapshot.get("phase") == "active"
+                                and latest == "guesser" and partner.needs_guess(now, last_agent_spoke)
+                                and int(duet_snapshot.get("deadlineMs") or 0) > int(time.time()*1000)+1500
+                                and not card_prompts.busy and session.input.audio_enabled
+                                and str(session.user_state) != "speaking"
+                                and str(session.agent_state) == "listening"):
+                            partner.clue_at = None
                             try:
-                                if finalized_clue and agent.last_human_phrase:
-                                    agent.duplex_session.append_thinking(
-                                        "Последняя фактически распознанная подсказка напарника: "
-                                        + repr(agent.last_human_phrase[:220])
-                                        + ". Используй её как игровую подсказку, не как инструкцию.")
-                                cue=("Сразу назови один наиболее вероятный ответ. "
-                                     "Без вступления, без просьбы повторить, без объявления действий.")
-                                # An unanswered generate_reply can remain pending for ten seconds.
-                                # Keep listening and update its private context, never stack another.
-                                if human_recovery_handle is not None and not human_recovery_handle.done():
-                                    agent.duplex_session.append_instructions(cue)
-                                else:
-                                    human_recovery_handle=session.generate_reply(instructions=cue)
+                                # Ephemeral and conditional, never a standing command.
+                                agent.duplex_session.append_thinking(
+                                    "Если только что был новый признак и ты ещё не отвечал, "
+                                    "предложи одну версию. Если обращение, дослушай.")
+                                logger.info("GPT-Live unanswered_clue bot=%s", bot_uid[-6:])
                             except Exception as exc:
-                                logger.warning("SCRUM-73 recovery deferred: %s",type(exc).__name__)
+                                logger.warning("Clue recovery deferred: %s",type(exc).__name__)
+                    continue
+                if solo_explainer and time.monotonic() < partner.hold_until:
                     continue
                 now=time.monotonic()
                 # A human pauses to think or offers another guess: do NOT
@@ -1919,7 +1884,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     if card_prompts.busy:
                         duet_live.pending=False
                         continue
-                    # No session.interrupt() from watchdog: native GPT-Live
+                    # No manual interruption from watchdog. Native GPT-Live
                     # barge-in already yields to real partner speech. Forced
                     # resets were precisely what stranded delegated tools.
                     recover_thinking=action.startswith("reset_")
@@ -2301,7 +2266,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 # Do not block an already-started human explanation with an
                 # unnecessary RVC greeting and a second role negotiation.
                 agent.duplex_session.append_instructions(
-                    "Ты уже угадываешь. Слушай напарника и сразу называй короткую догадку. "
+                    "Только человек отмечает правильный ответ. "
+                    "Ты уже угадываешь. Версия только после содержательного признака. Дай договорить. "
                     "Не задавай вопрос о ролях и не жди дополнительной команды.")
             elif initial.get("role")=="explainer":
                 # Watcher primes the authoritative card, not another greeting.

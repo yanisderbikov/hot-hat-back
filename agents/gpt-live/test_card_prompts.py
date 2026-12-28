@@ -10,7 +10,8 @@ class CardPromptCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         key=("turn","explainer","слово",2,False)
         for state, expected in [(("listening","speaking"), []),
                                 (("thinking","listening"), ["cue"]),
-                                (("listening","listening"), ["cue","fallback"])]:
+                                (("speaking","listening"), ["cue"]),
+                                (("listening","listening"), ["cue"])]:
             events=[]
             async def tick(seconds):
                 await asyncio.sleep(0)
@@ -439,3 +440,39 @@ class CardPromptCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(commentary),2)
         self.assertIn("признаком",commentary[1])
         await coord.close()
+
+
+class NativeCardRaceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_new_revision_supersedes_queued_cue_during_peer_speech(self):
+        events=[]
+        card=("t","explainer","повтор",0,False)
+        peer="speaking"
+        coord=CardPromptCoordinator(
+            generate=lambda text:self.fail("competing voice request"),
+            commentary=events.append,state=lambda:("speaking",peer),
+            is_current=lambda k:k==card,spoke_at=lambda:1.,
+            sleep=lambda t:asyncio.sleep(0),native_turns=True,fast_score_handoff=True)
+        coord.schedule(card,"old")
+        await asyncio.sleep(0)
+        card=("t","explainer","повтор",1,False)
+        coord.schedule(card,"new",after_verified_score=True)
+        coord.schedule(card,"duplicate",after_verified_score=True)
+        await asyncio.sleep(0)
+        self.assertEqual(events,[])
+        peer="listening"
+        await coord._task
+        self.assertEqual(events,["new"])
+        await coord.close()
+
+    async def test_authenticated_speech_posts_originating_revision(self):
+        from game_client import GameClient
+        from unittest.mock import AsyncMock
+        client=object.__new__(GameClient)
+        client.versioned_cards=False
+        client.request=AsyncMock(return_value={"cardResults":[]})
+        await client.context()
+        await client.heard("peer","слово","t",4)
+        await client.duet_guesser_spoke("слово","t",4)
+        await client.skip("peer","пропускай","t",4)
+        for call in client.request.await_args_list[1:]:
+            self.assertEqual(("t",4),(call.args[2]["turnId"],call.args[2]["cardRevision"]))

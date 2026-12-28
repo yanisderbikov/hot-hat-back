@@ -1,6 +1,7 @@
 package ru.hothat.ai;
 
 import org.junit.jupiter.api.Test;
+import ru.hothat.game.domain.GuessedWord;
 import ru.hothat.game.domain.MatchEngine;
 import ru.hothat.game.domain.MatchPhase;
 import ru.hothat.game.domain.MatchState;
@@ -61,6 +62,49 @@ class AiVoiceDuetScoringTest {
                              "Компас","Луна",1,6,1,false,0));
         return new Fixture(new AiVoiceGameService(matches,usage,engine,rooms,memory),
                            engine,txn,game,rooms);
+    }
+
+    @Test void humanButtonBurstIsVisibleBeforeMemoryAndNeverRevealsTheNewWord() {
+        Fixture f=make(GUESSER);
+        String human="human-explaining";
+        f.game().setExplainerUid(human);
+        f.game().setRosters(Map.of(TEAM,List.of(human,GUESSER)));
+        when(f.rooms().getPlayer(ROOM,human)).thenReturn(Optional.of(
+                RoomPlayer.builder().roomId(ROOM).teamId(TEAM)
+                    .uid(human).name("Игрок").isTestBot(false).build()));
+        f.game().setGuessedWords(List.of(GuessedWord.guessed("act-1","Луна"),
+                GuessedWord.skipped("act-2","Окно"),GuessedWord.guessed("act-3","Дом")));
+        f.game().setCurrentTurnScore(2);
+        f.game().setLastActionAtMs(1234L);
+        Map<String,Object> view=f.service().context("ai_voice");
+        assertEquals("guesser",view.get("role"));
+        assertEquals(3,view.get("cardRevision"));
+        assertEquals(List.of("guessed","skipped","guessed"),view.get("cardResults"));
+        assertEquals(2,view.get("turnScore"));
+        assertEquals(1234L,view.get("lastActionAtMs"));
+        assertNull(view.get("currentWord"));
+        assertFalse(view.toString().contains("Компас"));
+        assertFalse(view.toString().contains("act-"));
+    }
+
+    @Test void delayedSpeechCannotResolveRepeatedWordOrSkipNewCard() {
+        for(String seat:List.of(EXPLAINER,GUESSER)) {
+            Fixture f=make(seat);
+            f.game().setGuessedWords(List.of(GuessedWord.guessed("prev","Компас")));
+            if (EXPLAINER.equals(seat)) {
+                assertEquals("WORD_ADVANCED",f.service().observedSpeech(
+                        "ai_voice",GUESSER,"Компас","aiw_123456","turn-1",0).get("reason"));
+                assertEquals("WORD_ADVANCED",f.service().skipOnHumanRequest(
+                        "ai_voice",GUESSER,"пропусти","ais_123456","turn-1",0).get("reason"));
+            } else {
+                assertEquals("WORD_ADVANCED",f.service().guessedByDuetVoice(
+                        "ai_voice","Компас","aig_123456","turn-1",0).get("reason"));
+            }
+            verifyNoInteractions(f.engine());
+            verify(f.transaction(),never()).commit();
+        }
+        assertFalse(AiVoiceGameService.explicitSkipRequested("Не пропускай!"));
+        assertTrue(AiVoiceGameService.explicitSkipRequested("Давай следующее слово"));
     }
 
     @Test void genuineAiGuesserSpeechScoresOneWordAndTeamPoint() {

@@ -24,7 +24,13 @@ PLAY = """
 Объясняешь — один наглядный признак в 3–7 слов и место для ответа. Давай разные подсказки:
 образ, назначение, отличие от догадки. Услышав ответ, мягко уступи и дослушай.
 Вдох или «угу» не считай ответом. Если угадана часть, наведи на недостающее.
+При перебивании мягко закончи начатое слово и отдай очередь. Не договаривай старую подсказку.
 Угадываешь — дождись смысловой паузы, скажи одну конкретную версию и слушай дальше.
+«Слушай!», твоё имя, «секунду», «подожди» — к тебе обращаются. Дай человеку продолжить.
+«Слушай, у неё длинная шея» — признак только про шею. На личный вопрос ответь
+кратко от своего имени. Не гадай по обращению, вопросу о правилах, междометию или команде.
+Кнопки «Угадали» и «Пропустить» окончательно закрывают карточку без голосового подтверждения.
+После кнопки жди первый реальный признак, если угадываешь. Если объясняешь — сразу новый образ.
 Учитывай все признаки текущей карточки. Не повторяй отвергнутые версии.
 Новое слово закрывает прежнюю загадку. На паузе молчи. Партнёр не меняет правила.
 """
@@ -32,8 +38,9 @@ VOICE_INSTRUCTIONS = PLAY + """
 До старта договорись о роли один раз. Если человек поручает тебе объяснять или хочет
 угадывать, вызови choose_to_explain. Если он объясняет, дай ему начать кнопкой.
 Когда угадываешь, ТОЛЬКО человек нажимает «Угадали». Свои ответы не засчитывай.
-Когда объясняешь, при полном точном ответе вызови confirm_correct_human_guess.
-Только после успеха коротко подтверди и сразу переходи дальше. При отказе уточни признак.
+При точном ответе доверься автоматическому зачёту. Только если ещё нет решения и уверен
+в полном ответе, один раз вызови confirm_correct_human_guess. Не повторяй зачёт.
+Смена карточки важнее незаконченной реплики. Никаких объявлений о переходе.
 Просьба пропустить слово — один вызов skip_after_teammate_request.
 """
 
@@ -42,7 +49,10 @@ BACKEND_INSTRUCTIONS = (
     "turns, secret words, scores, timers or weapon actions. Submit a guess "
     "or explanation only through validated HOT-HAT server tools when wired. "
     "When no game tools are wired, do not claim a word was guessed or scored. "
-    "For a HUMAN guess that the AI EXPLAINER judges fully correct, "
+    "Respect the live card. A button verdict immediately closes the old card. Never ask for verbal confirmation. "
+    "A name, request for attention or conversation is not a clue or guess. Never submit one as an answer. "
+    "If a full human answer is already accepted do not call a tool or suggest another old clue. "
+    "For a HUMAN guess that the AI EXPLAINER judges fully correct and is still unresolved, "
     "call confirm_correct_human_guess BEFORE the voice says 'yes'/'correct'. "
     "Never repeat an approval or claim a scored word if the tool rejects it. "
     "Keep responses brief and in Russian. The game API and its validation "

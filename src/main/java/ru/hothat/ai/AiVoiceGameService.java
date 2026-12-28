@@ -29,6 +29,14 @@ public class AiVoiceGameService {
     private final GetterRoom rooms;
     private final AiVoiceWordMemoryService wordMemory;
 
+    // Older workers omit both fields while rolling out. Otherwise validate the
+    // original audio card, even when two consecutive cards have identical text.
+    private static boolean sameCard(MatchState state,String turn,Integer revision) {
+        if (turn==null && revision==null) return true;
+        return turn!=null && revision!=null && turn.equals(state.getTurnId())
+                && revision==state.getGuessedWords().size();
+    }
+
     private record Verified(AiVoiceSession usage,MatchState game,String humanUid) {}
     private Verified verify(String sessionId) {
         AiVoiceSession u=usage.byId(sessionId)
@@ -141,6 +149,15 @@ public class AiVoiceGameService {
         // Per-turn monotonic revision of the actual card. Unlike spelling,
         // this changes even if the bag contains a repeated word.
         view.put("cardRevision",g.getGuessedWords().size());
+        // Read the ordered verdicts and the revision from the SAME match
+        // snapshot. A human may click several times between two worker polls.
+        // No secret, bag, or client-supplied text in the public verdicts.
+        if(aiGuessing || aiExplaining) {
+            view.put("cardResults",g.getGuessedWords().stream()
+                    .map(card -> card.skipped() ? "skipped" : "guessed").toList());
+            view.put("turnScore",g.getCurrentTurnScore());
+            view.put("lastActionAtMs",g.getLastActionAtMs());
+        }
         view.put("wordsLeft",g.getWordsLeft());
         view.put("teamActive",!smalltalk);
         // Only previously resolved (never upcoming/secret) words from this AI team.
@@ -327,6 +344,13 @@ public class AiVoiceGameService {
     @Transactional
     public Map<String,Object> observedSpeech(String sessionId,String speakerUid,
                                              String transcript,String wordActionId) {
+        return observedSpeech(sessionId,speakerUid,transcript,wordActionId,null,null);
+    }
+
+    @Transactional
+    public Map<String,Object> observedSpeech(String sessionId,String speakerUid,
+                                             String transcript,String wordActionId,
+            String expectedTurn,Integer expectedCard) {
         Verified valid=verify(sessionId);
         if("smalltalk".equals(valid.usage().getMode()))
             throw ApiException.of("AI_SMALLTALK_GAME_ACTION_FORBIDDEN",403);
@@ -335,6 +359,8 @@ public class AiVoiceGameService {
         if(snapshot.getPhase()!=MatchPhase.ACTIVE ||
                 !valid.usage().getBotUid().equals(snapshot.getExplainerUid()))
             return Map.of("matched",false,"reason","AI_NOT_EXPLAINING");
+        if (!sameCard(snapshot,expectedTurn,expectedCard))
+            return Map.of("matched",false,"reason","WORD_ADVANCED");
         if (!exactWordSpoken(snapshot.getCurrentWord(),transcript))
             return Map.of("matched",false,"reason","FORM_NOT_EXACT");
         if (!wordActionId.matches("^[A-Za-z0-9_-]{6,80}$"))
@@ -342,6 +368,7 @@ public class AiVoiceGameService {
         MatchSession txn=matches.open(valid.usage().getRoomId());
         MatchState game=txn.state();
         if (!Objects.equals(snapshot.getTurnId(),game.getTurnId()) ||
+                snapshot.getGuessedWords().size()!=game.getGuessedWords().size() ||
                 !Objects.equals(snapshot.getCurrentWord(),game.getCurrentWord()) ||
                 game.isPaused())throw ApiException.of("AI_STALE_WORD",409);
         String teamId=game.getCurrentTeamId();
@@ -446,6 +473,13 @@ public class AiVoiceGameService {
     @Transactional
     public Map<String,Object> guessedByDuetVoice(String sessionId,
                                                  String transcript,String actionId) {
+        return guessedByDuetVoice(sessionId,transcript,actionId,null,null);
+    }
+
+    @Transactional
+    public Map<String,Object> guessedByDuetVoice(String sessionId,
+                                                 String transcript,String actionId,
+            String expectedTurn,Integer expectedCard) {
         Verified valid=verify(sessionId);
         MatchState snapshot=valid.game();
         AiVoiceSession u=valid.usage();
@@ -460,6 +494,8 @@ public class AiVoiceGameService {
                 || !Objects.equals(snapshot.getGuesserUid(),u.getBotUid())
                 || !Objects.equals(snapshot.getExplainerUid(),valid.humanUid()))
             return Map.of("matched",false,"reason","AI_GUESSER_ONLY");
+        if (!sameCard(snapshot,expectedTurn,expectedCard))
+            return Map.of("matched",false,"reason","WORD_ADVANCED");
         if (!exactWordSpoken(snapshot.getCurrentWord(),transcript))
             return Map.of("matched",false,"reason","FORM_NOT_EXACT");
         if (actionId==null || !actionId.matches("^[A-Za-z0-9_-]{6,80}$"))
@@ -467,6 +503,7 @@ public class AiVoiceGameService {
         MatchSession txn=matches.open(u.getRoomId());
         MatchState game=txn.state();
         if (!Objects.equals(snapshot.getTurnId(),game.getTurnId())
+                || snapshot.getGuessedWords().size()!=game.getGuessedWords().size()
                 || !Objects.equals(snapshot.getCurrentWord(),game.getCurrentWord())
                 || game.isPaused() || game.getPhase()!=MatchPhase.ACTIVE)
             return Map.of("matched",false,"reason","WORD_ADVANCED");
@@ -488,6 +525,13 @@ public class AiVoiceGameService {
     @Transactional
     public Map<String,Object> skipOnHumanRequest(String sessionId,String speakerUid,
                                          String transcript,String wordActionId) {
+        return skipOnHumanRequest(sessionId,speakerUid,transcript,wordActionId,null,null);
+    }
+
+    @Transactional
+    public Map<String,Object> skipOnHumanRequest(String sessionId,String speakerUid,
+                                         String transcript,String wordActionId,
+            String expectedTurn,Integer expectedCard) {
         Verified valid=verify(sessionId);
         if("smalltalk".equals(valid.usage().getMode()))
             throw ApiException.of("AI_SMALLTALK_GAME_ACTION_FORBIDDEN",403);
@@ -499,6 +543,8 @@ public class AiVoiceGameService {
             throw ApiException.of("AI_WORD_ACTION_ID_INVALID",400);
         MatchSession txn=matches.open(valid.usage().getRoomId());
         MatchState game=txn.state();
+        if (!sameCard(game,expectedTurn,expectedCard))
+            return Map.of("skipped",false,"reason","WORD_ADVANCED");
         if(game.getPhase()!=MatchPhase.ACTIVE || game.isPaused() ||
                 !valid.usage().getBotUid().equals(game.getExplainerUid()))
             throw ApiException.of("AI_NOT_EXPLAINING",409);
@@ -513,6 +559,7 @@ public class AiVoiceGameService {
 
     static boolean explicitSkipRequested(String transcript) {
         String spoken=wordsOnly(transcript);
+        if (Pattern.compile("(?:^| )не (?:надо )?(?:пропус|переход|давай|след)").matcher(spoken).find()) return false;
         return Pattern.compile("(?:^| )(?:пропусти|пропускай|пропускаем|следующее слово|след слово|давай след слово|давай следующее слово|давай следующее|следующую карточку|давай другое|давай новое слово|переходи к следующему|перейдем к следующему слову)(?: |$)")
                 .matcher(spoken).find();
     }
