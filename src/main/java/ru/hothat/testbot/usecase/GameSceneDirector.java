@@ -25,6 +25,7 @@ final class GameSceneDirector {
         the audible period plus a short tail. tailMs 150-350 normally, up to 1050 only for a requested action
         afterwards. For silent scenes durationMs gives the minimum natural length, 1400-9800; otherwise use 0.
         """;
+    private static int clamp(int v,int min,int max){return Math.max(min,Math.min(max,v));}
     private static final String KEY="__diag.direction";
     record Direction(String start,String action,String finish,int tailMs,int durationMs){}
     static Direction parse(JsonNode root){
@@ -37,8 +38,8 @@ final class GameSceneDirector {
                 for(String field:List.of(d.start(),d.action(),d.finish())){
                     if(field.length()>350||field.matches("(?isu).*(?:[«»\"<>]|https?://|\\b(?:prompt|system|instructions?|ignore|dialogue|says?|talks?|speaks?|whispers?|subtitles?|narrat\\w*)\\b).*"))return null;
                 }
-                return new Direction(d.start(),d.action(),d.finish(),Math.clamp(d.tailMs(),150,1050),
-                        Math.clamp(d.durationMs(),1400,9800));
+                return new Direction(d.start(),d.action(),d.finish(),clamp(d.tailMs(),150,1050),
+                        clamp(d.durationMs(),1400,9800));
             }catch(Exception ignored){return null;}
         }
         return null;
@@ -96,6 +97,6 @@ final class GameSceneDirector {
         if(!silent&&!diag.containsKey("__diag.tailMs"))
             return Math.min(end+1.05,NeuroReplacementPilotService.gameCut(scene,end));
         try{ms=Integer.parseInt(diag.get(silent?"__diag.silentMs":"__diag.tailMs"));}catch(NumberFormatException ignored){}
-        return silent?Math.clamp(ms,1400,9800)/1000d:Math.min(scene.durationSeconds(),end+Math.clamp(ms,150,1050)/1000d);
+        return silent?clamp(ms,1400,9800)/1000d:Math.min(scene.durationSeconds(),end+clamp(ms,150,1050)/1000d);
     }
 }

@@ -33,6 +33,8 @@ def quiet_cut(points, start, stop):
 
 
 def measure(path, start, stop):
+    # Vision uses decoded frames only. Avoid probing audio hardware on headless servers.
+    sys.modules["sounddevice"] = None
     import mediapipe as mp
     import numpy as np
     from mediapipe.tasks.python import vision, BaseOptions
