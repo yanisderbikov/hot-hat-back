@@ -201,7 +201,8 @@ public class GameHighlights {
     }
     public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes,boolean branded,double hookScore,String focusTrack,int peakMs,String story) {
         registered(u);
-        if(!sid.matches("[0-9a-fA-F-]{36}")||duration<500||duration>7000||!Double.isFinite(score)||bytes.length<100||bytes.length>4_000_000)
+        boolean scene=story!=null&&story.matches("scene:(?:sab_|test-sab-)[a-f0-9]{8,40}");
+        if(!sid.matches("[0-9a-fA-F-]{36}")||duration<500||duration>(scene?12500:7000)||!Double.isFinite(score)||bytes.length<100||bytes.length>(scene?8_000_000:4_000_000))
             throw bad("HIGHLIGHT_INVALID_SEGMENT",400);
         boolean webm=bytes[0]==0x1a && bytes[1]==0x45 && (bytes[2]&255)==0xdf && (bytes[3]&255)==0xa3;
         boolean mp4=bytes[4]=='f' && bytes[5]=='t' && bytes[6]=='y' && bytes[7]=='p';
@@ -219,6 +220,13 @@ public class GameHighlights {
             double hook=Double.isFinite(hookScore)?Math.max(0,Math.min(100,hookScore)):0;
             String focus=HighlightEdit.sanitize(focusTrack,duration);
             int peak=Math.max(0,Math.min(duration,peakMs));
+            if(scene&&!Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM hh_highlight_game g JOIN neuro_game_order o
+                    ON o.room_id=g.room_id AND o.game_number=g.game_number
+                    JOIN hh_highlight_player p ON p.game_id=g.id AND p.uid=o.target_uid AND p.consent
+                    WHERE g.id=? AND o.applied_event_id=? AND o.applied_at IS NOT NULL
+                      AND abs(extract(epoch from o.applied_at)*1000+4200-?)<4500)
+                """,Boolean.class,id,story.substring(6),start)))throw bad("HIGHLIGHT_INVALID_SEGMENT",400);
             String features=HighlightStory.clean(story,duration,"");
             boolean action=!features.isBlank()&&Integer.parseInt(features.split(":")[0])>=4;
             // Inspect the actual audio while the match is still running, so
@@ -242,6 +250,7 @@ public class GameHighlights {
             }catch(Exception e){log.warn("Highlight audio verification unavailable");}
             finally{if(probeDir!=null){try(var paths=Files.walk(probeDir)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}catch(Exception ignored){}}}
             String key="highlights/"+id+"/parts/"+sid+(branded&&mp4?".branded.mp4":"");
+            if(scene)features=story;
             List<Map<String,Object>> ranked=db.queryForList(SCORED,id);
             if(ranked.size()>=16){
                 var candidate=Map.<String,Object>of("start_ms",start,"duration_ms",duration,"rank",base+hook*.12,"score",base,"hook_score",hook,"story",features);
@@ -291,28 +300,23 @@ public class GameHighlights {
             // Rank only acknowledged, played scenes in this game. Never import
             // a private order, a failed shot, or a non-consenting target.
             var scenes=db.queryForList("""
-                SELECT j.final_video_key,
-                       CAST(EXTRACT(EPOCH FROM o.played_at)*1000 AS bigint) AS end_ms
+                SELECT DISTINCT ON (o.id) s.*, CAST(EXTRACT(EPOCH FROM o.played_at)*1000 AS bigint) AS end_ms
                   FROM hh_highlight_game g JOIN neuro_game_order o
                     ON o.room_id=g.room_id AND o.game_number=g.game_number
-                  JOIN neuro_replacement_job j ON j.job_id=o.id AND j.owner_uid=o.requester_uid
+                  JOIN hh_highlight_segment s ON s.game_id=g.id AND s.story='scene:'||o.applied_event_id
                   JOIN hh_highlight_player p ON p.game_id=g.id AND p.uid=o.target_uid AND p.consent
-                 WHERE g.id=? AND o.state='ready' AND j.state='ready'
-                   AND o.applied_at IS NOT NULL AND o.played_at IS NOT NULL
-                   AND j.final_video_key IS NOT NULL ORDER BY o.played_at,o.id
+                 WHERE g.id=? AND o.state='ready' AND o.applied_at IS NOT NULL AND o.played_at IS NOT NULL
+                 ORDER BY o.id,s.duration_ms DESC
                 """,id);
             var feature=HighlightStory.bestScene(scenes,ranked,marks);
             HighlightEdit.Source full=null;
-            var footage=ranked;
+            var footage=ranked.stream().filter(r->!str(r.get("story")).startsWith("scene:")).toList();
             if(feature!=null){
-                Path path=Files.write(dir.resolve("scene.mp4"),store.get(str(feature.get("final_video_key"))));
-                full=new HighlightEdit.Source(path,"0:960:540",0,0,0,0,10000,true);
-                long end=((Number)feature.get("end_ms")).longValue();
-                var outside=ranked.stream().filter(r->HighlightStory.start(r)>=end ||
-                    HighlightStory.start(r)+HighlightStory.length(r)<=end-10000).toList();
-                if(!outside.isEmpty())footage=outside;
+                String object=str(feature.get("object_key"));
+                Path path=Files.write(dir.resolve(object.endsWith(".mp4")?"game.branded.mp4":"game.webm"),store.get(object));
+                full=new HighlightEdit.Source(path,str(feature.get("focus_track")),0,0,0,0,HighlightStory.length(feature),true);
             }
-            var chosen=HighlightStory.edit(footage,marks,HighlightEdit.TOTAL-(full==null?0:full.takeMs())
+            List<HighlightStory.Cut> chosen=footage.isEmpty()?List.of():HighlightStory.edit(footage,marks,HighlightEdit.TOTAL-(full==null?0:full.takeMs())
                 -(photos.isEmpty()?0:HighlightFinale.MS));
             var pool=java.util.concurrent.Executors.newFixedThreadPool(3);
             List<java.util.concurrent.Future<HighlightEdit.Source>> pending=new ArrayList<>();
@@ -334,7 +338,7 @@ public class GameHighlights {
             List<HighlightEdit.Source> files=new ArrayList<>();
             try{for(var job:pending){try{var source=job.get(12,java.util.concurrent.TimeUnit.SECONDS);if(source!=null)files.add(source);}catch(Exception e){job.cancel(true);}}}
             finally{pool.shutdownNow();}
-            if(files.isEmpty())throw new java.io.IOException("No usable gameplay");
+            if(files.isEmpty()&&full==null)throw new java.io.IOException("No usable gameplay");
             if(full!=null){
                 int opening=(int)chosen.stream().takeWhile(HighlightStory.Cut::opening).count();
                 files.add(Math.min(opening,files.size()),full);

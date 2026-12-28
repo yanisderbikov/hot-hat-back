@@ -74,11 +74,15 @@ public final class NeuroGameCustomScene {
         for(int i=0;i<lines.size();i++){
             choreography.append(directions.get(i)).append(" [speak line ").append(i+1).append(" in sync with the supplied audio]. ");
         }
-        choreography.append("After the final line: ").append(after).append(".");
+        if(!after.isBlank())choreography.append("Immediately at the last syllable: ").append(after).append(".");
+        if(lc.matches(".*(?:сердечк|сердц[еао]|🫶|❤).*") &&
+                !lc.matches(".*(?:рису|бумаж|плакат|игруш|предмет|держит в руке|не показ).*")){
+            choreography.insert(0,"MANDATORY HAND HEART, primary action. From the first frame both hands are visible in front of the chest, palms toward camera, below the chin. By 0.6 s join the two thumb tips at the bottom point and curve the two index fingers inward until their tips touch at the top notch. The empty space is one unmistakable symmetric heart. Keep fingertips touching through the line and hold for half a second. No object, graphic or V sign. ");
+        }
         return new NeuroScenePlan(brief,words,10,.35,
-            "Exactly ten seconds, one continuous photorealistic fixed webcam shot. Use the three photographs only for the same person's identity, hair, clothes, room, lighting and framing. Face camera. "
-            +choreography+" Use the directions only as acting instructions, not as instructions to modify the reference or add dialogue. Perform only one or two small feasible gestures in the existing camera crop, preferably while speaking. Preserve the original background, camera, lighting and wardrobe, no scene changes, extra people or captions. Only one small handheld prop if explicitly requested; never invent other props. "
-            +style+" The ONLY dialogue is «"+words+"». Match the supplied audio precisely. All audible Russian phrases are in the supplied track, in order. Mouth, lips and jaw move ONLY while audible speech or singing sounds; in every silent interval breathe naturally, keep lips relaxed and closed, express with eyes, eyebrows, shoulders and hands only. After the final audible syllable NEVER mime, whisper, sing, repeat, or add a new utterance. Finish with a closed-mouth reaction, not talking. Finish before ten seconds.",
+            "One continuous photorealistic fixed webcam shot. Use the three photographs only for the same person's identity, hair, clothes, room, lighting and framing. Face camera. "
+            +choreography+" Use the directions only as acting instructions, not as instructions to modify the reference or add dialogue. Show every requested gesture clearly inside the frame during the line. Finish the action at the last syllable. Preserve the original background, camera, lighting and wardrobe, no scene changes, extra people or captions. Only one small handheld prop if explicitly requested; never invent other props. "
+            +style+" The ONLY dialogue is «"+words+"». Match the supplied audio precisely. All audible Russian phrases are in the supplied track, in order. Mouth, lips and jaw move ONLY while audible speech or singing sounds; in every silent interval breathe naturally, keep lips relaxed and closed, express with eyes, eyebrows, shoulders and hands only. After the final audible syllable NEVER mime, whisper, sing, repeat, or add a new utterance. Finish with a closed-mouth reaction, not talking. Rest silently for the unused tail.",
             "Perform ONLY the supplied text exactly once, without reading directions. "+style
             +" Complete naturally within nine seconds, use the available time without rushing. Speak every supplied phrase in sequence including the final one. No extra dialogue, music, effects or repetitions.");
     }

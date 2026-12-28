@@ -62,6 +62,7 @@ final class HighlightStory {
         while(kept.size()<16){
             var best=pool.stream().max(Comparator.comparingDouble(row->{
                 Info tag=tags.get(row);
+                if(Objects.toString(row.get("story"),"").startsWith("scene:") && kept.stream().filter(r->Objects.toString(r.get("story"),"").startsWith("scene:")).count()<4)return 500+n(row,"rank");
                 double value=n(row,"rank")+.19*n(row,"hook_score");
                 if ((tag.kind&124)!=0 && (tag.kind&3)!=0) value+=8;
                 if(!seen.contains(tag.activity())&&tag.kind>0)value+=45;

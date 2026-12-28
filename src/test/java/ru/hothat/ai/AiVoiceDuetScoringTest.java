@@ -118,8 +118,15 @@ class AiVoiceDuetScoringTest {
         assertFalse(result.containsKey("word")); // secret stays server-side
     }
 
-    @Test void fullRussianCaseFormsScoreButUnrelatedOrDerivedWordsDoNot() {
+    @Test void exactRussianPhrasesOnly() {
         for(String[] pair:List.of(
+                new String[]{"какашки","Это какашки!"},
+                new String[]{"соленый огурец","Солёный огурец?"},
+                new String[]{"снежный человек","А это снежный человек"}))
+            assertTrue(AiVoiceGameService.exactWordSpoken(pair[0],pair[1]));
+        for(String[] pair:List.of(
+                new String[]{"какашки","говно"},
+                new String[]{"какашки","не какашки"},
                 new String[]{"космонавт","А это космонавта!"},
                 new String[]{"пылесос","Пылесосом, наверное."},
                 new String[]{"путешествие","Какое путешествия?"},
@@ -134,8 +141,8 @@ class AiVoiceDuetScoringTest {
                 new String[]{"секретный агент","А это секретного агента"},
                 new String[]{"чемодан","У чемодана есть ручка"},
                 new String[]{"детектив","Детектива?"})) {
-            assertTrue(AiVoiceGameService.exactWordSpoken(pair[0],pair[1]),
-                    pair[0]+" should match "+pair[1]);
+            assertFalse(AiVoiceGameService.exactWordSpoken(pair[0],pair[1]),
+                    pair[0]+" should reject "+pair[1]);
         }
         for(String[] pair:List.of(
                 new String[]{"кот","котик"},
@@ -166,8 +173,12 @@ class AiVoiceDuetScoringTest {
                 RoomPlayer.builder().roomId(ROOM).teamId(TEAM)
                         .uid(human).name("Игрок").isTestBot(false).build()));
 
-        Map<String,Object> yes=f.service().assistantApprovesHumanGuess(
+        assertEquals(false,f.service().assistantApprovesHumanGuess(
                 "ai_voice",human,"Это навигационный прибор","Да!",
+                "turn-1",0,"aia_123456789012345679").get("matched"));
+        verify(f.engine(),never()).guess(any(),anyString(),anyString());
+        Map<String,Object> yes=f.service().assistantApprovesHumanGuess(
+                "ai_voice",human,"Компас","Да!",
                 "turn-1",0,"aia_123456789012345678");
         assertEquals(true,yes.get("matched"));
         verify(f.engine(),times(1)).guess(any(),eq("turn-1"),anyString());
@@ -199,7 +210,7 @@ class AiVoiceDuetScoringTest {
 
         // A subsequent complete human answer is still accepted.
         Map<String,Object> correct=f.service().assistantApprovesHumanGuess(
-                "ai_voice",human,"Морского пирата!","Верно!",
+                "ai_voice",human,"Морской пират!","Верно!",
                 "turn-1",0,action);
         assertEquals(true,correct.get("matched"));
         verify(f.engine(),times(1)).guess(any(),eq("turn-1"),anyString());
@@ -222,7 +233,7 @@ class AiVoiceDuetScoringTest {
         verify(f.engine(),never()).guess(any(),anyString(),anyString());
         assertEquals(true,
                 f.service().assistantApprovesHumanGuess(
-                    "ai_voice",human,"Огурец солёный!","Да!",
+                    "ai_voice",human,"Солёный огурец!","Да!",
                     "turn-1",0,"aia_123456789012345679").get("matched"));
     }
 

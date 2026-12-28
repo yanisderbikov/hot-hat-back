@@ -93,6 +93,27 @@ public class AiVoiceGameService {
         return new Verified(u,state,other);
     }
 
+    private static ru.hothat.game.domain.SabotageEvent activeVoice(MatchState g,String bot,long now){
+        if(g.getPhase()!=MatchPhase.ACTIVE||g.isPaused()||!Objects.equals(g.getExplainerUid(),bot)||
+                g.getLocks().voiceUntil()<=now)return null;
+        return java.util.stream.Stream.concat(java.util.stream.Stream.ofNullable(g.getLastEvent()),
+                g.getRecentEvents().stream()).filter(Objects::nonNull)
+            .filter(e->Objects.equals(e.targetUid(),bot)&&e.gameNumber()==g.getGameNumber()&&
+                ru.hothat.testbot.api.VoiceModelGateway.profileForWeapon(e.type())!=null&&
+                e.createdAtMs()<=now&&now-e.createdAtMs()<Math.min(30000,e.durationMs())&&
+                (g.getTurnStartedAtMs()==null||e.createdAtMs()>=g.getTurnStartedAtMs()))
+            .max(Comparator.comparingLong(e->e.createdAtMs())).orElse(null);
+    }
+
+    @Transactional(readOnly=true)
+    public String voiceForSession(String sessionId,String eventId){
+        var v=verify(sessionId);
+        var shot=activeVoice(v.game(),v.usage().getBotUid(),System.currentTimeMillis());
+        if(shot==null||!shot.id().equals(eventId)||"smalltalk".equals(v.usage().getMode()))
+            throw ApiException.of("RVC_GAME_EFFECT_REQUIRED",403);
+        return shot.type().substring(6);
+    }
+
     @Transactional(readOnly=true)
     public Map<String,Object> context(String sessionId) {
         Verified valid=verify(sessionId);
@@ -135,6 +156,14 @@ public class AiVoiceGameService {
         // Only authorize speech captions while the current explaining agent
         // is actually under a server-recorded Crocodile event.
         long now=System.currentTimeMillis();
+        if(aiExplaining&&!g.isPaused()){
+            var shot=activeVoice(g,u.getBotUid(),now);
+            if(shot!=null){
+                view.put("voiceEvent",shot.id());
+                view.put("voiceProfile",shot.type().substring(6));
+                view.put("voiceUntilMs",shot.createdAtMs()+Math.min(30000,shot.durationMs()));
+            }
+        }
         long crocodileUntil=aiExplaining && !g.isPaused()
                 ? g.getRecentEvents().stream()
                     .filter(e->"crocodile".equals(e.type()) && Objects.equals(e.targetUid(),u.getBotUid())
@@ -159,6 +188,17 @@ public class AiVoiceGameService {
             view.put("lastActionAtMs",g.getLastActionAtMs());
         }
         view.put("wordsLeft",g.getWordsLeft());
+        if(smalltalk&&g.getPhase()==MatchPhase.FINISHED){
+            var teams=rooms.getTeams(u.getRoomId());
+            teams.stream().filter(t->Objects.equals(t.getTeamId(),u.getTeamId()) ||
+                (t.getMemberUids()!=null&&t.getMemberUids().contains(u.getBotUid()))).findFirst().ifPresent(t->{
+                int score=Objects.requireNonNullElse(t.getScore(),0);
+                view.put("placement",1+teams.stream().filter(other->Objects.requireNonNullElse(other.getScore(),0)>score).count());
+                view.put("tied",teams.stream().filter(other->Objects.requireNonNullElse(other.getScore(),0)==score).count()>1);
+                view.put("finalScore",score);
+                view.put("totalTeams",teams.size());
+            });
+        }
         view.put("teamActive",!smalltalk);
         // Only previously resolved (never upcoming/secret) words from this AI team.
         view.put("recentWords",wordMemory.recent(u.getRoomId(),g.getGameNumber(),u.getTeamId()));
@@ -201,132 +241,14 @@ public class AiVoiceGameService {
         return Map.of("ok",true,"outcome",started.outcome().name(),"role","explainer");
     }
 
-    /**
-     * A voice guess must contain the whole actual word or word sequence.
-     * Russian inflection is NOT a different game answer: "космонавта",
-     * "путешествия", "снежного человека" count for the nominative card.
-     * Never use substring/stem matching (кот != котик).
-     */
+    /** ASR may add an introductory particle, punctuation or omit the dots on ё.
+     * Keep the entire answer in order, including every inflection. */
     public static boolean exactWordSpoken(String target,String transcript) {
-        String expected=wordsOnly(target);
-        String observed=wordsOnly(transcript);
-        if(expected.isBlank() || observed.isBlank())return false;
-        String[] need=expected.split(" ");
-        String[] spoken=observed.split(" ");
-        if(spoken.length<need.length)return false;
-        for(int offset=0;offset+need.length<=spoken.length;offset++) {
-            boolean matched=true;
-            for(int j=0;j<need.length;j++) {
-                if(!sameSpokenRussianForm(need[j],spoken[offset+j])) {
-                    matched=false;
-                    break;
-                }
-            }
-            if(matched)return true;
-        }
-        // Russian descriptive compounds have a natural inverted spoken
-        // order: "огурец солёный" answers the "солёный огурец" card,
-        // "человек снежный" answers "снежный человек".
-        // Require the very same TWO complete adjacent word forms. This is
-        // not fuzzy stemming and never accepts an incomplete noun alone.
-        if(need.length==2) {
-            for(int offset=0;offset+1<spoken.length;offset++) {
-                if(sameSpokenRussianForm(need[1],spoken[offset])
-                        &&sameSpokenRussianForm(need[0],spoken[offset+1]))
-                    return true;
-            }
-        }
-        // A natural spoken answer may include a brief hesitation between
-        // both FULL components: "огненная, ну, шляпа". ASR retains "ну",
-        // which formerly made the otherwise complete answer FORM_NOT_EXACT.
-        // Permit ONLY a tiny fixed set of discourse fillers in the gap.
-        // Never skip a meaningful noun, adjective or negation.
-        if(need.length==2) {
-            if(twoWordPartsWithFillers(need,spoken,0,1)
-                    ||twoWordPartsWithFillers(need,spoken,1,0))
-                return true;
-        }
-        return false;
-    }
-
-    private static boolean twoWordPartsWithFillers(
-            String[] need,String[] spoken,int first,int second) {
-        Set<String> fillers=Set.of("ну","это","вот","же","да","а","эм","ээ");
-        for(int start=0;start<spoken.length;start++) {
-            if(!sameSpokenRussianForm(need[first],spoken[start]))continue;
-            for(int end=start+2;end<spoken.length && end<=start+3;end++) {
-                if(!sameSpokenRussianForm(need[second],spoken[end]))continue;
-                boolean onlyFillers=true;
-                for(int between=start+1;between<end;between++) {
-                    if(!fillers.contains(spoken[between])) {
-                        onlyFillers=false;
-                        break;
-                    }
-                }
-                if(onlyFillers)return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean sameSpokenRussianForm(String lemma,String heard) {
-        if(lemma.equals(heard))return true;
-        // Keep unfamiliar scripts and numerals strictly literal.
-        if(!lemma.matches("[а-я]+") || !heard.matches("[а-я]+")
-                || lemma.length()<3)return false;
-        // Adjectives: снежный -> снежного; секретный -> секретному,
-        // синий -> синего; avoid accepting arbitrary shared stems.
-        if(lemma.length()>4 && (lemma.endsWith("ый")||lemma.endsWith("ий")
-                ||lemma.endsWith("ой"))) {
-            String stem=lemma.substring(0,lemma.length()-2);
-            String endings=lemma.endsWith("ий")
-                    ? "его ему им ем яя ее ие их ими юю ей"
-                    : "ого ому ым ом ая ое ые ых ыми ую ой";
-            for(String ending:endings.split(" "))
-                if(heard.equals(stem+ending))return true;
-            return false;
-        }
-        // Feminine adjective forms are frequent in spoken compounds:
-        // "огненная шляпа" -> "огненную шляпу" / "огненной шляпе".
-        // The old matcher handled masculine -ый/-ий only and falsely
-        // rejected these fully correct Russian grammatical variants.
-        if(lemma.length()>4 && (lemma.endsWith("ая")||lemma.endsWith("яя"))) {
-            String stem=lemma.substring(0,lemma.length()-2);
-            String endings=lemma.endsWith("яя")
-                    ? "юю ей ею ие их ими яя"
-                    : "ую ой ою ые ых ыми ая";
-            for(String ending:endings.split(" "))
-                if(heard.equals(stem+ending))return true;
-            return false;
-        }
-        if(lemma.endsWith("ие")) {
-            String stem=lemma.substring(0,lemma.length()-2);
-            for(String ending:List.of("ия","ию","ием","ии","ий","иям","иями","иях"))
-                if(heard.equals(stem+ending))return true;
-            return false;
-        }
-        String stem=lemma;
-        List<String> endings=List.of();
-        if(lemma.endsWith("а")) {
-            stem=lemma.substring(0,lemma.length()-1);
-            endings=List.of("ы","и","е","у","ой","ою","ам","ами","ах");
-        } else if(lemma.endsWith("я")) {
-            stem=lemma.substring(0,lemma.length()-1);
-            endings=List.of("и","е","ю","ей","ею","ям","ями","ях");
-        } else if(lemma.endsWith("о")) {
-            stem=lemma.substring(0,lemma.length()-1);
-            endings=List.of("а","у","ом","е","ам","ами","ах");
-        } else if(lemma.endsWith("е")) {
-            stem=lemma.substring(0,lemma.length()-1);
-            endings=List.of("я","ю","ем","и","й","ям","ями","ях");
-        } else if(lemma.endsWith("ь")) {
-            stem=lemma.substring(0,lemma.length()-1);
-            endings=List.of("я","ю","ем","е","и","ей","ью","ям","ями","ях");
-        } else if(lemma.matches(".*[бвгджзйклмнпрстфхцчшщ]")) {
-            endings=List.of("а","у","ом","е","ы","и","ов","ев","ам","ами","ах");
-        }
-        for(String ending:endings)
-            if(heard.equals(stem+ending))return true;
+        String expected=wordsOnly(target),heard=wordsOnly(transcript);
+        if(expected.isBlank()||heard.isBlank())return false;
+        if(expected.equals(heard))return true;
+        for(String prefix:List.of("это ","а это ","ну ","ну это ","наверное ","может ","может это "))
+            if(heard.equals(prefix+expected))return true;
         return false;
     }
 
@@ -396,7 +318,7 @@ public class AiVoiceGameService {
      * HUMAN utterance, a one-shot explicit AI approval, and the EXACT turn
      * and card revision the explainer was judging.
      *
-     * This supplements strict ASR matching for equivalent spoken variants.
+     * Verbal approval is subject to exactly the same ASR rules.
      * It never scores from the assistant's own secret or a stale card.
      */
     @Transactional
@@ -425,17 +347,9 @@ public class AiVoiceGameService {
                 !Objects.equals(game.getExplainerUid(),u.getBotUid()) ||
                 !Objects.equals(game.getGuesserUid(),speakerUid))
             return Map.of("matched",false,"reason","WORD_ADVANCED");
-        // A verbal "Верно!" is NOT sufficient evidence for the missing
-        // half of a multiword secret. In the Nov 18 18:04 recording a human
-        // said only "пират", the AI correctly asked "какой?", but its
-        // later standalone approval nevertheless scored "морской пират".
-        // Keep semantic AI approval for SINGLE-word synonyms, but require
-        // the WHOLE canonical compound (with supported Russian case forms)
-        // before any multiword card can be advanced via this fallback.
-        String normalizedSecret=wordsOnly(game.getCurrentWord());
-        if(normalizedSecret.contains(" ") &&
-                !exactWordSpoken(game.getCurrentWord(),transcript))
-            return Map.of("matched",false,"reason","COMPOUND_NOT_COMPLETE");
+        if(!exactWordSpoken(game.getCurrentWord(),transcript))
+            return Map.of("matched",false,"reason",wordsOnly(game.getCurrentWord()).contains(" ")
+                ?"COMPOUND_NOT_COMPLETE":"FORM_NOT_EXACT");
         String teamId=game.getCurrentTeamId();
         WordResolved resolved=engine.guess(game,game.getTurnId(),wordActionId);
         if(resolved.outcome()!=WordResolved.Outcome.COUNTED) {

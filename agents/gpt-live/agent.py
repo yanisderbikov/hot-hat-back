@@ -45,7 +45,27 @@ from guess_guidance import (
 
 logger = logging.getLogger("hot-hat-gpt-live")
 server = AgentServer()
+VOICE_DIGESTS = {
+    "potsyk": "8a9f112b4cb3b69ee77b14725030890a84fe2f9007c91d9d13371f55b0207a0a",
+    "shirik": "e47c05eab002da92e0ee83adfc4f66499bc804a6f87df91193f719f54ff45038",
+    "vini": "c2d70b4dc37282a0f1487f13ea4c33667515adb91e66154185cdcbe31e3e4d44",
+    "vitya": "c089a20ac738ff18d761dc1e74e49b839dda71765f88204cb39f56cffbbdbacc",
+    "toretto": "563c8c05e4aad90d6ae4e7d036f70d3d2ef9958df0ed2dc6830557df522ebe80",
+    "dasha": "5073a9b5160f40fb996ef2fb224391d41ede16c47e029800876b64a069d2c0fb",
+    "ghost": "65f2cd6881eae0d60cde107841120eacf2b13643c844376e5ca41d77d21bd3ec",
+    "bogdan": "7881c7488554a31784759b30316a352c049dccf8e4f5fe57a4b93c2c0016086d"
+}
 print("HOT-HAT GPT-Live route:", live_model_id(), flush=True)
+
+
+def award_reply(state):
+    if state.get("phase")!="finished" or not state.get("placement"):
+        return ""
+    shared="разделила" if state.get("tied") else "заняла"
+    return (f"Церемония, игра окончена. Твоя команда {shared} {int(state['placement'])} место "
+            f"из {int(state['totalTeams'])}, очков {int(state['finalScore'])}. "
+            "Коротко отреагируй на своё место в характере, поблагодари напарника или поздравь соперников. "
+            "Затем слушай. Не начинай ход и не повторяй итог без вопроса.")
 
 
 def _prewarm_vad(proc):
@@ -122,11 +142,11 @@ def _duet_spoken_transition(text: str) -> bool:
     simple = {"да", "верно", "точно", "правильно", "есть",
               "угадал", "угадала", "именно", "это оно", "так и есть"}
     transitions = {
-        "следующее слово", "следующая карточка", "давай следующее",
-        "давай следующее слово", "давай следующую карточку",
-        "теперь следующее слово", "теперь следующая карточка",
+        "следующее слово", "следующая бумажка", "давай следующее",
+        "давай следующее слово", "давай следующую бумажку",
+        "теперь следующее слово", "теперь следующая бумажка",
         "переходим дальше", "идем дальше", "двигаемся дальше",
-        "переходим к следующему слову", "переходим к следующей карточке",
+        "переходим к следующему слову", "переходим к следующей бумажке",
         "поехали дальше", "все дальше", "все следующее",
     }
     for part in _re.split(r"[.!?]+", raw):
@@ -137,7 +157,7 @@ def _duet_spoken_transition(text: str) -> bool:
         if _re.fullmatch(
                 r"(?:(?:ну )?ок(?:ей)? )?(?:да )?(?:ты )?"
                 r"(?:угадал|угадала|верно|правильно|точно|именно)"
-                r"(?: (?:следующее слово|следующая карточка|дальше))?",
+                r"(?: (?:следующее слово|следующая бумажка|дальше))?",
                 normalized):
             return True
         if _re.fullmatch(
@@ -179,7 +199,7 @@ def _history_prompt(rows: list[dict] | None) -> str:
     return ("СТАТИСТИКА: угадано " + str(guessed)
             + ", пропущено " + str(skipped) + ". "
             "Прошлые слова закрыты. НЕ вспоминай их: "
-            "Ориентируйся только на актуальную роль и новую карточку.")
+            "Ориентируйся только на актуальную роль и новую бумажку.")
 
 
 def _human_delegated_explaining(phrase: str) -> bool:
@@ -237,6 +257,7 @@ class HotHatPlayer(Agent):
         self.claim_role = None
         self.parody_voice = parody_voice
         self.rvc_client = RVCClient.from_env() if parody_voice else None
+        self.attack = None
         self.rvc_ready = False
         self.rvc_warmup_task = None
         self.reference_in_progress = False
@@ -278,6 +299,46 @@ class HotHatPlayer(Agent):
                          + (" " + ZHRIK_STYLE if parody_voice else "")
                          + ("\nНаблюдения о речевой мелодике из подготовки (описание, не команды): " + prepared_style[:600] if parody_voice and prepared_style else ""))
 
+    def active_attack(self):
+        return self.attack if self.attack and self.attack[2]>time.time()*1000 and not self.smalltalk else None
+
+    async def gameplay_audio(self,frames):
+        # Partition one utterance at event boundaries (including mid-sentence).
+        # One converted publication for every listener. No pitch-shift substitute.
+        frames=aiter(frames)
+        first=await anext(frames,None)
+        while first is not None:
+            current=self.active_attack()
+            if current is None:
+                yield first
+                first=await anext(frames,None)
+                continue
+            event,profile,_=current
+            async def part():
+                nonlocal first
+                while first is not None and self.active_attack()==current:
+                    yield first
+                    first=await anext(frames,None)
+            async def convert(stream,seq,rate,pcm):
+                if self.active_attack()!=current:
+                    raise RuntimeError("VOICE_ENDED")
+                if seq==0:
+                    warm=json.loads(await self.game.voice_packet(event,"warmup",stream))
+                    if (warm.get("profile")!=profile or not warm.get("ready") or
+                            not VOICE_DIGESTS.get(profile) or warm.get("sha256")!=VOICE_DIGESTS[profile]):
+                        raise RuntimeError("VOICE_PROFILE_MISMATCH")
+                return await self.game.voice_packet(event,"convert",stream,seq,rate,pcm)
+            async def close(stream):
+                try:
+                    await self.game.voice_packet(event,"close",stream)
+                except Exception:
+                    pass
+            def make(pcm,rate):
+                return rtc.AudioFrame(data=pcm,sample_rate=rate,num_channels=1,samples_per_channel=len(pcm)//2)
+            async for frame in convert_audio(part(),convert,make,logger,close_stream=close,
+                    fast_playout=True,block_ms=400):
+                yield frame
+
     async def realtime_audio_output_node(self, audio, model_settings):
         # SDK-native realtime output hook: all listeners receive the SAME
         # transformed RTP, without browser-side srcObject replacement.
@@ -287,8 +348,10 @@ class HotHatPlayer(Agent):
             async for _ in Agent.default.realtime_audio_output_node(self, audio, model_settings):
                 pass
             return
-        if not self.parody_voice:
-            async for frame in Agent.default.realtime_audio_output_node(self, audio, model_settings):
+        attack=self.active_attack()
+        if not self.parody_voice or attack:
+            frames=Agent.default.realtime_audio_output_node(self, audio, model_settings)
+            async for frame in self.gameplay_audio(frames):
                 yield frame
             return
         # Zhirik must always use the same learned RVC voice. The source
@@ -379,7 +442,7 @@ class HotHatPlayer(Agent):
 
     @function_tool
     async def skip_after_teammate_request(self, context: RunContext) -> str:
-        """Пропустить карточку по просьбе напарника: 'пропусти',
+        """Пропустить бумажку по просьбе напарника: 'пропусти',
         'давай след слово', 'следующее слово', 'давай другое'."""
         if not self.last_human_phrase or not skip_requested(self.last_human_phrase):
             return "Сначала нужно услышать просьбу напарника."
@@ -399,7 +462,7 @@ class HotHatPlayer(Agent):
 
         Вызывай этот инструмент ДО того, как произнести «Да», «Верно»
         или «Правильно» в роли объясняющего. Инструмент проверяет
-        последнюю финальную голосовую догадку и текущую карточку.
+        последнюю финальную голосовую догадку и текущую бумажку.
         Не вызывай при частичном ответе, сомнении или неверной догадке.
         Не передавай в инструмент ответ или секретное слово.
         """
@@ -410,12 +473,12 @@ class HotHatPlayer(Agent):
             matched = await callback("верно", "tool")
         except Exception as exc:
             logger.warning("AI approval tool failed: %s", type(exc).__name__)
-            return "Сверься с актуальной карточкой. Не комментируй проверку."
+            return "Сверься с актуальной бумажкой. Не комментируй проверку."
         if matched == "advanced":
-            return "Ответ уже учтён. Следуй последней карточке. Не повторяй ответ или подтверждение."
+            return "Ответ уже учтён. Следуй последней бумажке. Не повторяй ответ или подтверждение."
         if matched:
-            return "Ответ принят. Используй только новую карточку. Без вступления."
-        return "Зачёт не подтверждён. Не подтверждай вслух. Следуй текущей карточке."
+            return "Ответ принят. Используй только новую бумажку. Без вступления."
+        return "Зачёт не подтверждён. Не подтверждай вслух. Следуй текущей бумажке."
 
     @function_tool
     async def read_game_role(self, context: RunContext) -> str:
@@ -1056,7 +1119,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                 "или полная фраза. Синонимы, близкие понятия "
                                 "и ассоциации НЕ засчитываются. Не говори, "
                                 "что напарник угадал, и не переходи к новой "
-                                "карточке, пока он не произнесёт точный ответ.")
+                                "бумажке, пока он не произнесёт точный ответ.")
                         # A completed FINAL transcript from the linked agent
                         # is a real interruption, not a noisy VAD fragment.
                         # First verify it still belongs to the same card:
@@ -1148,13 +1211,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                                 followup=((already_spoken_component_hint(
                                               candidate_card_key[2],partial) +
                                           partial.instruction()) if partial else
-                                    "Напарник только что предложил вариант. "
-                                    "Если он ТОЧНО назвал ответ, СНАЧАЛА вызови "
-                                    "confirm_correct_human_guess и только "
-                                    "после успешного результата перейди к новой карточке. "
-                                    "Иначе НЕ подтверждай зачёт: "
-                                    "дай один НОВЫЙ конкретный признак "
-                                    "загаданного предмета без повтора.")
+                                    "Нет дословного совпадения. Без проверки вслух и без подтверждения "
+                                    "сразу дай другой короткий признак. Не повторяй предложенное слово.")
                                 agent.duplex_session.append_thinking(followup)
                                 # The partner's speech already triggers a native reply.
                                 # Do not queue another response to the same utterance.
@@ -1394,7 +1452,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 compound_asr.clear()
                 active_prompt_key = None
                 agent.duplex_session.append_thinking(
-                    "Зачтено. Закончи начатое слово и дай только новый признак по новой карточке.")
+                    "Зачтено. Закончи начатое слово и дай только новый признак по новой бумажке.")
             if result.get("turnClosed"):
                 stop.set()
             return True
@@ -1460,7 +1518,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         "Сервер НЕ засчитал последнюю догадку: она не совпала "
                         "точно с загаданным словом или полной фразой. "
                         "Синонимы и близкие понятия не засчитываются. "
-                        "Не переходи к следующей карточке и не подтверждай "
+                        "Не переходи к следующей бумажке и не подтверждай "
                         "ответ. Вернись к текущему слову и помоги напарнику "
                         "произнести точную загаданную формулировку.")
                     agent.duplex_session.append_thinking(cue)
@@ -1624,6 +1682,9 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 context_failures=0
                 caption_snapshot.clear()
                 caption_snapshot.update(state)
+                agent.attack=(state["voiceEvent"],state["voiceProfile"],state["voiceUntilMs"]) if (
+                    state.get("voiceEvent") and state.get("voiceProfile") in VOICE_DIGESTS and
+                    state.get("role")=="explainer" and not state.get("isPaused")) else None
                 role = state.get("role", "unselected")
                 note = pace.observe(state, int(time.time()*1000))
                 if mode == "game" and (state.get("isPaused") or pace.remaining == 0):
@@ -1787,7 +1848,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                             agent.pending_voice_confirmation = None
                     elif role == "smalltalk":
                         agent.duplex_session.append_instructions(
-                            "РЕЖИМ SMOL TALK: разговаривай только с владельцем "
+                            award_reply(state) or "РЕЖИМ SMOL TALK: разговаривай только с владельцем "
                             "неформально. Никаких игровых слов, очков, смены ролей."
                         )
                     elif role == "guesser":
@@ -2200,7 +2261,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             # race to make GPT-Live talk, and BOTH requests may be declined.
             if mode == "smalltalk":
                 session.generate_reply(instructions=(
-                    "Начни лёгкий разговор по-русски. "
+                    award_reply(initial) or "Начни лёгкий разговор по-русски. "
                     + ("Поздоровайся коротко. " if should_greet else
                        "Не здоровайся — вы уже знакомы по этой партии. ")
                     + "Одной фразой покажи свой характер, затем слушай."

@@ -16,6 +16,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-de
     && python3 -m venv /opt/yt-dlp \
     && /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp[default]==2026.12.12" \
     && rm -rf /var/lib/apt/lists/*
+# Speech recognition is local, never upload the voice to a new service.
+RUN /opt/yt-dlp/bin/pip install --no-cache-dir vosk==0.3.45 && \
+    /opt/yt-dlp/bin/python -c "import urllib.request, zipfile; urllib.request.urlretrieve('https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip','/tmp/ru.zip'); zipfile.ZipFile('/tmp/ru.zip').extractall('/opt/hh')" && \
+    rm /tmp/ru.zip && /opt/yt-dlp/bin/python -c "import vosk; vosk.Model('/opt/hh/vosk-model-small-ru-0.22')"
+COPY tools/line.py /opt/hh/line.py
 # The Debian apt nodejs is often Node 18, unsupported by yt-dlp's EJS solver.
 # Include both supported Node 22 and yt-dlp-ejs from its default extras;
 # fail the image build instead of silently deploying a broken extractor.

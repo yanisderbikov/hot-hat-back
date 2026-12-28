@@ -42,6 +42,17 @@ class GameClient:
             self.versioned_cards = True
         return view
 
+    async def voice_packet(self, event, op, stream, seq=0, rate=0, pcm=b""):
+        assert self.http is not None
+        path = "/".join(urllib.parse.quote(value,safe="") for value in (self.session_id,"voice",event,op))
+        headers = {"X-HH-AI-WORKER-KEY":self.secret,"Content-Type":"application/octet-stream"}
+        async with self.http.post(f"{self.base}/api/v2/machine/gpt-live/{path}",
+                headers=headers,params={"stream":stream,"rate":rate,"seq":seq},
+                data=pcm,allow_redirects=False,timeout=aiohttp.ClientTimeout(total=4)) as r:
+            if r.status!=200:
+                raise RuntimeError(f"Voice packet failed {r.status}")
+            return await r.read()
+
     def card_fields(self, turn_id: str, revision: int) -> dict:
         if not self.versioned_cards:
             return {}  # rolling upgrade

@@ -22,7 +22,7 @@ class TurnPace:
             return None
         # Recompute every poll. Prompt only for a new card or pace boundary,
         # including after late join, missed polls and a resumed deadline.
-        bucket = (n + 9) // 10 if n > 10 else 1 if n > 5 else 0 if n > 2 else -1
+        bucket = (n+4)//5 if n>5 else n-5
         key = (state.get("turnId"), state["role"], state.get("cardRevision"), bucket)
         if key == self.last_note:
             return None
@@ -69,7 +69,7 @@ _META = re.compile(
 
 _SKIP = re.compile(
     r"(?:^| )(?:пропусти|пропускай|пропускаем|следующее слово|след слово|давай следующее|"
-    r"следующую карточку|давай другое|давай новое слово|переходи к следующему|перейдем к следующему слову)(?: |$)")
+    r"следующую бумажку|давай другое|давай новое слово|переходи к следующему|перейдем к следующему слову)(?: |$)")
 
 
 def skip_requested(text):
@@ -117,7 +117,7 @@ def card_note(state, before, fresh, *, duo=False):
     if closed:
         final = closed[-1]
         if len(closed) > 1:
-            note += (f"Сразу закрыто карточек {len(closed)}, угадано {closed.count('guessed')}, "
+            note += (f"Сразу закрыто бумажек {len(closed)}, угадано {closed.count('guessed')}, "
                      f"пропущено {closed.count('skipped')}. ")
         if role == "guesser" and not duo:
             if final == "guessed":
@@ -128,7 +128,7 @@ def card_note(state, before, fresh, *, duo=False):
             note += "Прошлое слово угадано. " if final == "guessed" else "Прошлое слово пропущено. "
     if state.get("turnScore") is not None:
         note += f"За ход {int(state['turnScore'])} очков. "
-    note += (f"Карточка {n+1}. Прежняя закрыта. " if n else "Первая карточка. ")
+    note += (f"Бумажка {n+1}. Прежняя закрыта. " if n else "Первая бумажка. ")
     if role == "guesser":
         return note + ("Ты угадываешь. Больше не предлагай версии к старой подсказке. "
                        "Молча дождись нового признака. Обращение или вопрос к тебе не признак.")

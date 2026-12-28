@@ -23,6 +23,23 @@ import java.util.Map;
 public class AiVoiceWorkerController {
     private final AiVoiceGameService game;
     private final AiVoiceUsageService usage;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ru.hothat.testbot.api.VoiceModelGateway voices;
+
+    @io.swagger.v3.oas.annotations.Hidden
+    @PostMapping(value="/voice/{eventId}/{op}",consumes="application/octet-stream")
+    public ResponseEntity<byte[]> botVoice(@PathVariable String sessionId,@PathVariable String eventId,
+            @PathVariable String op,@RequestParam String stream,@RequestParam int rate,@RequestParam int seq,
+            @RequestHeader(value="X-HH-AI-WORKER-KEY",required=false) String secret,
+            jakarta.servlet.http.HttpServletRequest request)throws java.io.IOException{
+        authenticate(secret);
+        long length=request.getContentLengthLong();
+        if(length<0||length>76800)throw ApiException.of("RVC_INVALID_BLOCK",400);
+        String profile=game.voiceForSession(sessionId,eventId);
+        byte[] data=request.getInputStream().readNBytes((int)length+1);
+        if(data.length!=length)throw ApiException.of("RVC_INVALID_BLOCK",400);
+        return voices.botVoice(sessionId,eventId,profile,stream,rate,seq,data,op);
+    }
 
     @Value("${hot-hat.gpt-live.worker-secret:}")
     private String workerSecret;

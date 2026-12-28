@@ -59,7 +59,7 @@ public class HighlightController {
     @PostMapping(value="/{id}/segments",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Void> segment(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id,@Parameter(description="UUID фрагмента") @RequestParam String sid,@Parameter(description="Начало фрагмента, Unix timestamp мс") @RequestParam long start,@Parameter(description="Длительность фрагмента, мс") @RequestParam int duration,@Parameter(description="Оценка событий и реакции") @RequestParam double score,@Parameter(description="Самостоятельно воспроизводимый WebM или MP4") @RequestParam MultipartFile file,@RequestParam(defaultValue="false") boolean branded,@RequestParam(defaultValue="0") double hookScore,@RequestParam(defaultValue="") String focusTrack,@RequestParam(defaultValue="0") int peakMs,@RequestParam(defaultValue="") String story, HttpServletRequest request) throws Exception {
         if(mobile(request))throw ApiException.of("HIGHLIGHT_DESKTOP_ONLY",403);
-        if(file.getSize()>4_000_000)throw ApiException.of("HIGHLIGHT_INVALID_SEGMENT",400);
+        if(file.getSize()>8_000_000)throw ApiException.of("HIGHLIGHT_INVALID_SEGMENT",400);
         highlights.segment(user,id,sid,start,duration,score,file.getBytes(),branded,hookScore,focusTrack,peakMs,story);return ResponseEntity.noContent().build();
     }
     @Operation(summary="Получить клип и статус")
@@ -86,12 +86,16 @@ public class HighlightController {
     @GetMapping(value="/{id}/download",produces="video/mp4")
     @ApiResponse(responseCode="200",description="Оригинал клипа в формате MP4",
             content=@Content(mediaType="video/mp4",schema=@Schema(type="string",format="binary")))
-    public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> downloadGameHighlight(
-            @AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-            .contentType(MediaType.parseMediaType("video/mp4"))
-            .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\"HOT-HAT.mp4\"")
-            .body(highlights.original(user,id));
+    public void downloadGameHighlight(
+            @AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id,
+            jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        var stream=highlights.original(user,id);
+        response.setContentType("video/mp4");
+        response.setHeader(HttpHeaders.CACHE_CONTROL,"private, no-store");
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\"HOT-HAT.mp4\"");
+        // Stay inside the authenticated dispatch until the last byte.
+        stream.writeTo(response.getOutputStream());
+        response.flushBuffer();
     }
     @Operation(summary="Скачать вертикальный MP4")
     @GetMapping("/{id}/portrait") public ResponseEntity<byte[]> portrait(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id)throws Exception{

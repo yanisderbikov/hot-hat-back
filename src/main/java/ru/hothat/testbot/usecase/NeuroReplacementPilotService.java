@@ -4113,28 +4113,77 @@ public class NeuroReplacementPilotService {
         double maxTempo=(songNativeMode(job)||photoNativeMode(job))?MAX_NATIVE_SONG_SPEECH_TEMPO:MAX_SAFE_SPEECH_TEMPO;
         gameStep(job,"verify_tts");
         byte[] line=gamePhotoMode(job)?downloadGameResult(job,tts,MAX_VOICE_BYTES):null;
+        byte[] checked=line==null?null:gameMedia(job,()->checkGameLine(job,scene,line,"guide"));
         byte[] refVoice=gameMedia(job,()->{
             if(line==null)verifyExpressiveSpeechDuration(tts,scene,maxTempo);
-            else verifySpeechBytes(line,scene,maxTempo);
+            else verifySpeechBytes(checked,scene,maxTempo);
             // The game input is already preflight-validated PCM WAV.
             if(gamePhotoMode(job)&&voiceMime.equals("audio/wav"))return selected;
             return transcodeMedia(referenceVoice,voiceMime.contains("wav")?"wav":
                     voiceMime.equals("audio/mp4")?"m4a":"webm","wav",false,0);
         });
         job.stage="GenAPI Chatterbox: переношу индивидуальный голос";checkpoint(job);
+        String guideKey="neuro-replacements/"+job.ownerUid+"/"+job.id+"-guide-lipsync-voice.wav";
+        if(checked!=null && checked!=line)objectStore.put(guideKey,checked,"audio/wav");
+        String guideUrl=checked!=null&&checked!=line?cleanGenApiInputUrl(job,guideKey,"wav"):tts;
         String transferred=paidStage(job,"chatterbox-speech",
                 ()->submitMultipart("chatterbox-speech",
-                        Map.of("source_audio_url",tts),
+                        Map.of("source_audio_url",guideUrl),
                         "target_voice_audio_url","reference.wav","audio/wav",refVoice));
         job.stage=keyboardGpuMode(job)
                 ? "Проверка полного голоса и темпа перед Wan 3"
                 : "Проверка полного голоса и темпа до Kling";
         checkpoint(job);
         gameStep(job,"verify_voice");
-        byte[] verified=gamePhotoMode(job)?downloadGameResult(job,transferred,MAX_VOICE_BYTES):null;
+        byte[] transferredBytes=gamePhotoMode(job)?downloadGameResult(job,transferred,MAX_VOICE_BYTES):null;
+        byte[] verified=transferredBytes==null?null:gameMedia(job,()->checkGameLine(job,scene,transferredBytes,"voice"));
         double tempo=gameMedia(job,()->verified==null?verifyExpressiveSpeechDuration(transferred,scene,maxTempo):
                 verifySpeechBytes(verified,scene,maxTempo));
         return new NeuroVoiceReady(transferred,tempo,verified);
+    }
+
+    // No re-synthesis on a failed check. Local ASR isolates the complete
+    // requested line before conversion, and verifies the converted signal too.
+    private byte[] checkGameLine(Job job,NeuroScenePlan scene,byte[] line,String step)throws Exception{
+        if(!Files.exists(Path.of("/opt/hh/line.py")))return line; // offline tests
+        Path input=Files.createTempFile("hh-line-",".audio"),out=Files.createTempFile("hh-cut-",".wav");
+        try{
+            Files.write(input,line);
+            Process check=new ProcessBuilder("/opt/yt-dlp/bin/python","/opt/hh/line.py",input.toString(),out.toString(),
+                job.sceneAssignment,step).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            try(var stdin=check.getOutputStream()){stdin.write(scene.spokenText().getBytes(StandardCharsets.UTF_8));}
+            if(!check.waitFor(30,TimeUnit.SECONDS)){
+                check.destroyForcibly();throw new IOException("NEURO_SPEECH_CHECK_TIMEOUT");
+            }
+            LOG.info("NEURO_LINE_CHECK order={} step={} result={}",job.id,step,check.exitValue());
+            if(check.exitValue()==2)throw new IOException("NEURO_SPEECH_UNEXPECTED_DIALOGUE");
+            if(check.exitValue()!=0)throw new IOException("NEURO_SPEECH_CHECK_FAILED");
+            long size=Files.size(out);
+            if(size>MAX_VOICE_BYTES)throw new IOException("NEURO_SPEECH_CHECK_SIZE");
+            return size>44?Files.readAllBytes(out):line;
+        }finally{Files.deleteIfExists(input);Files.deleteIfExists(out);}
+    }
+
+    static String gameDelivery(NeuroScenePlan scene){
+        String style=scene.speechStyle();
+        String mode=style.contains("Do not sing")?"Удивлённый вопрос и уверенный ответ":
+            style.contains("German accent")?"Шутливое пение с немецким акцентом":
+            style.contains("a cappella")?"Напевно, без сопровождения":
+            style.contains("rap")?"Ритмичный речитатив":"Живая разговорная речь";
+        if(style.contains("softly"))mode+=", шёпотом";
+        if(style.contains("indignant"))mode+=", возмущённо";
+        if(style.contains("sad tone"))mode+=", грустно";
+        if(style.contains("playful tone"))mode+=", весело";
+        if(style.contains("projected"))mode+=", громко";
+        if(style.contains("solemn"))mode+=", торжественно";
+        if(style.contains("surprised")&&!style.contains("Do not sing"))mode+=", удивлённо";
+        return mode+". Только текст реплики, дословно, один раз.";
+    }
+
+    static double gameCut(NeuroScenePlan scene,double end){
+        if(!(end>0))return scene.durationSeconds();
+        boolean heart=scene.videoPrompt().contains("MANDATORY HAND HEART");
+        return Math.min(scene.durationSeconds(),Math.max(heart?2.0:1.65,end+(heart?.55:.32)));
     }
 
     private String gameSpeech(Job job,NeuroScenePlan scene,String guide) throws Exception {
@@ -4144,7 +4193,7 @@ public class NeuroReplacementPilotService {
         if(rejected==null || !rejected.equals(job.providerRequests.get("tts"))){
             try{
                 return paidStage(job,"tts",()->submitJson(TTS_MODEL_ID,Map.of(
-                    "prompt",scene.spokenText(),"voice",guide,"style_instructions",scene.speechStyle(),
+                    "prompt",scene.spokenText(),"voice",guide,"style_instructions",gamePhotoMode(job)?gameDelivery(scene):scene.speechStyle(),
                     "language_code","Russian (Russia)","model","gemini-2.5-flash-tts","output_format","mp3")));
             }catch(FreeSpeechRejection e){
                 if(!gamePhotoMode(job))throw e;
@@ -4200,9 +4249,16 @@ public class NeuroReplacementPilotService {
             // Keep the exact target-specific dialogue submitted for lip sync. The
             // video model may synthesize a different voice in its own soundtrack.
             gameStep(job,"mux_audio");
-            acting=muxWanAndVoice(acting,objectStore.get(prefix+"-lipsync-voice.wav"),scene.durationSeconds());
+            byte[] aligned=objectStore.get(prefix+"-lipsync-voice.wav");
+            double audibleEnd=lastAudibleWavSecond(aligned);
+            if(!(audibleEnd>0))throw new IOException("NEURO_SPEECH_SILENT");
+            double cut=gameCut(scene,audibleEnd);
+            acting=muxWanAndVoice(acting,aligned,cut);
             gameStep(job,"verify_final");
-            verifyPlayableMp4(acting,scene.durationSeconds());
+            MediaProbe trimmed=probeMp4(acting);
+            if(!trimmed.audio||!trimmed.video||!Double.isFinite(trimmed.seconds)||
+                    trimmed.seconds<Math.max(cut-.20,audibleEnd-.06)||trimmed.seconds>cut+.45)
+                throw new IOException("NEURO_SCENE_RESULT_LENGTH_OR_TRACKS_INVALID");
             if(probeMp4(acting).seconds>10.0)acting=capGamePhotoDuration(acting);
             MediaProbe finalMedia=probeMp4(acting);
             if(finalMedia.seconds>10.0)throw new IOException("NEURO_GAME_RESULT_OVER_TEN_SECONDS");
@@ -5886,7 +5942,7 @@ public class NeuroReplacementPilotService {
         }finally{Files.deleteIfExists(input);Files.deleteIfExists(output);}
     }
 
-    private byte[] muxWanAndVoice(byte[] acting,byte[] speech,int seconds) throws Exception {
+    private byte[] muxWanAndVoice(byte[] acting,byte[] speech,double seconds) throws Exception {
         Path video=Files.createTempFile("neuro-wan-original-", ".mp4");
         Path audio=Files.createTempFile("neuro-voice-aligned-", ".wav");
         Path output=Files.createTempFile("neuro-wan-with-voice-", ".mp4");
@@ -6241,7 +6297,9 @@ public class NeuroReplacementPilotService {
             }
             int minimumVoicedFrames = scene == null ? 35 : Math.max(10,
                     Math.min(60, scene.spokenText().split("\\s+").length * 3));
-            double minimumLastSpeech = scene == null ? 4.2 : 0.9;
+            boolean game=scene!=null&&scene.videoPrompt().contains("three photographs");
+            if(game)minimumVoicedFrames=Math.max(2,Math.min(24,scene.spokenText().split("\\s+").length+1));
+            double minimumLastSpeech = scene == null ? 4.2 : game?.20:.9;
             double maximumVoiceSeconds = scene == null ? 16
                     : scene.durationSeconds() - scene.speechStartSeconds();
             // The provider can return several seconds of trailing SILENCE.
@@ -6260,6 +6318,7 @@ public class NeuroReplacementPilotService {
             boolean exceedsSceneWindow = scene == null
                     ? fileSeconds > maximumVoiceSeconds + 0.25
                     : speechTempo > maxTempo;
+            if(game)LOG.info("NEURO_VOICE_TIMING voicedFrames={} speechEnd={} duration={} tempo={}",activeFrames,lastActiveSeconds,fileSeconds,speechTempo);
             if (tooShortOrSilent || exceedsSceneWindow) {
                 throw new IOException("NEURO_SPEECH_TOO_FAST_OR_SILENT voiced=" +
                         (activeFrames/10.0) + "s lastSpeech=" + lastActiveSeconds +

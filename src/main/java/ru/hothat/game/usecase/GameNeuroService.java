@@ -834,6 +834,7 @@ public class GameNeuroService {
         var card=new LinkedHashMap<String,Object>();
         card.put("id",o.id());card.put("title",NeuroGamePreset.of(o.preset()).title());
         card.put("createdAtMs",o.created());card.put("targetName",o.targetName());
+        if("custom".equals(o.preset())&&o.scenario()!=null)card.put("scenario",o.scenario());
         card.put("role",uid.equals(o.requester())?"requester":uid.equals(o.target())?"target":"owner");
         card.put("status",o.played()!=null?"applied":o.state());card.put("testOrder",o.testOrder());
         if(busy(o))card.put("delayed",clock.millis()-o.created()>=360000L);

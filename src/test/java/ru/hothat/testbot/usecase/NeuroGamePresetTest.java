@@ -44,6 +44,17 @@ class NeuroGamePresetTest {
             assertTrue(p.scene().videoPrompt().contains("closed-mouth reaction"));
         }
     }
+    @Test void shortHandHeartAndVoiceAreIndependent(){
+        var scene=NeuroGamePreset.CUSTOM.scene("Делает руками сердечко и говорит «Привет»");
+        assertEquals("Привет",scene.spokenText());
+        assertTrue(scene.videoPrompt().contains("MANDATORY HAND HEART"));
+        assertTrue(scene.videoPrompt().contains("thumb tips"));
+        assertFalse(NeuroGamePreset.CUSTOM.scene("Говорит «Сердечко»").videoPrompt().contains("MANDATORY HAND HEART"));
+        assertEquals(2.15,NeuroReplacementPilotService.gameCut(scene,1.6),.01);
+        assertEquals(10,NeuroReplacementPilotService.gameCut(scene,9.9));
+        for(var s:java.util.List.of(scene,NeuroGamePreset.BOILING.scene()))
+            assertFalse(NeuroReplacementPilotService.gameDelivery(s).matches(".*[a-zA-Z].*"));
+    }
     @Test void audioEndpointIgnoresPaddedSilence()throws Exception{
         byte[] pcm=new byte[24000*10*2];
         for(int i=0;i<24000*7;i++){short value=(short)(10000*Math.sin(2*Math.PI*i/80));pcm[2*i]=(byte)value;pcm[2*i+1]=(byte)(value>>8);}

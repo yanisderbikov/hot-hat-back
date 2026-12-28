@@ -132,6 +132,22 @@ public class VoiceModelGateway {
         prepareConferenceInBackground();
         throw ApiException.of("RVC_MODEL_NOT_READY",409);
     }
+    // Only the trusted live agent can reach this bridge. The session determines
+    // the profile and owns its isolated stream. No participant audio is stored.
+    public ResponseEntity<byte[]> botVoice(String session,String event,String profile,String stream,
+            int rate,int seq,byte[] body,String op){
+        if(!stream.matches("[a-f0-9]{32}"))throw ApiException.of("RVC_INVALID_BLOCK",400);
+        boolean audio=op.equals("convert"),close=op.equals("close");
+        if(!audio&&!close&&!op.equals("warmup"))throw ApiException.of("RVC_INVALID_BLOCK",400);
+        if(audio&&(seq<0||seq>=VoicePcmFormat.maxAdaptiveGameSequence(rate,body.length)))
+            throw ApiException.of("RVC_INVALID_BLOCK",400);
+        if(!audio&&body.length!=0)throw ApiException.of("RVC_INVALID_BLOCK",400);
+        String sid=BogdanVoiceController.boundStream(session,event,stream);
+        if(seq==0&&audio)LOG.info("GAME_BOT_VOICE_OUTPUT event={} profile={} rate={}",event,profile,rate);
+        if("bogdan".equals(profile))
+            return bogdan.proxy(close?"/stream/close":"/"+op,body,audio?body.length:2048,audio,sid,seq,rate);
+        return post(profile,"/"+op,body,audio?body.length:2048,9,sid,seq,rate);
+    }
     public void invalidate(){checkedAt=0;}
     public ResponseEntity<byte[]> post(String profile,String path,byte[] body,int limit,int timeout,String stream,int sequence,int rate){
         requireProfile(profile);return exchange("/"+profile+path,"POST",body,limit,timeout,stream,sequence,rate);

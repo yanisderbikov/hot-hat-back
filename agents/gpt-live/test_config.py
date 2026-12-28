@@ -518,7 +518,7 @@ class TurnStateRegressions(unittest.TestCase):
         pace = TurnPace()
         state = dict(phase="active", role="guesser", deadlineMs=61000, turnId="t", cardRevision=1)
         notes = [pace.observe(state, t) for t in range(1000, 61000, 150)]
-        self.assertEqual(len(list(filter(bool, notes))), 8)
+        self.assertEqual(len(list(filter(bool, notes))), 16)
         self.assertEqual(pace.remaining, 1)
         self.assertIsNone(pace.observe(dict(state,isPaused=True), 70000))
         state.update(deadlineMs=76000)
@@ -595,7 +595,7 @@ class PartnerTurnTests(unittest.TestCase):
             dict(turnId="t",word="прошлое",outcome="skipped")])
         self.assertIn("нажал «Угадали»",note)
         self.assertIn("угадано 2, пропущено 1",note)
-        self.assertIn("Карточка 4",note)
+        self.assertIn("Бумажка 4",note)
         for word in ("секрет","прошлое","Пропустить"):
             self.assertNotIn(word,note)
         state.update(cardRevision=4,cardResults=state["cardResults"]+["skipped"])
