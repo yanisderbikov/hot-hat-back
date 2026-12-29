@@ -26,6 +26,6 @@ public class RoomLineups implements RoomLineupPort {
     public String openPrivateRoom(PrivateRoomOrder order) {
         return founding.found(new RoomFounding.Order(
                 order.hostUid(), order.name(), order.capacity(), true,
-                GameMode.CLASSIC.wireValue(), null, false)).room().getId();
+                "sabotage".equals(order.mode()) ? "sabotage" : GameMode.CLASSIC.wireValue(), null, false)).room().getId();
     }
 }

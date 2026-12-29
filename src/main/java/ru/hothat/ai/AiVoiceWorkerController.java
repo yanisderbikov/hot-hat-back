@@ -22,6 +22,7 @@ import java.util.Map;
 @RequestMapping("/api/v2/machine/gpt-live/{sessionId}")
 public class AiVoiceWorkerController {
     private final AiVoiceGameService game;
+    @org.springframework.beans.factory.annotation.Autowired private MeetingVoice meetings;
     private final AiVoiceUsageService usage;
     @org.springframework.beans.factory.annotation.Autowired
     private ru.hothat.testbot.api.VoiceModelGateway voices;
@@ -95,7 +96,12 @@ public class AiVoiceWorkerController {
     public ResponseEntity<Map<String,Object>> context(@PathVariable String sessionId,
             @RequestHeader(value="X-HH-AI-WORKER-KEY",required=false) String secret) {
         authenticate(secret);
-        return ResponseEntity.ok(game.context(sessionId));
+        var s=usage.byId(sessionId).filter(MeetingVoice::meeting);
+        if(s.isPresent())return ResponseEntity.ok(meetings.context(s.get()));
+        var view=game.context(sessionId);
+        var memory=meetings.recall(String.valueOf(view.get("roomId")),String.valueOf(view.get("botUid")));
+        if(!memory.isEmpty())view.put("meetingMemory",memory);
+        return ResponseEntity.ok(view);
     }
 
     @PostMapping("/choose-explainer")

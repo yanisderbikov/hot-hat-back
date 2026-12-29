@@ -40,6 +40,7 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class CreateConferenceGameRoomUseCase {
 
+    @org.springframework.beans.factory.annotation.Autowired private ru.hothat.ai.MeetingVoice meetings;
     private final ConferenceAccess access;
     private final ConferenceStore store;
     private final ConferenceProjections projections;
@@ -63,6 +64,10 @@ public class CreateConferenceGameRoomUseCase {
         Set<String> participants = new LinkedHashSet<>();
         opened.participants().forEach(row -> participants.add(row.uid()));
         var members=accounts.accounts(participants);
+        for(String uid:request.participantUidsOrEmpty()) {
+            if(participants.contains(uid) && members.containsKey(uid) && members.get(uid).guest())
+                throw ApiException.of("CONFERENCE_GUEST_SIGNUP_REQUIRED",409);
+        }
         participants.removeIf(uid-> !members.containsKey(uid) || members.get(uid).guest());
         Set<String> seated = new LinkedHashSet<>();
         seated.add(user.uid());
@@ -71,12 +76,15 @@ public class CreateConferenceGameRoomUseCase {
                 seated.add(uid);
             }
         }
-        if (seated.size() > ConferenceRules.MAX_GAME_PLAYERS) {
+        var assistant=meetings==null?null:meetings.active(conferenceId).orElse(null);
+        int size=seated.size()+(assistant==null?0:1);
+        if (size > ConferenceRules.MAX_GAME_PLAYERS) {
             throw ApiException.of("CONFERENCE_GAME_TOO_MANY", 409);
         }
 
         String roomId = rooms.openPrivateRoom(new RoomLineupPort.PrivateRoomOrder(
-                user.uid(), "", ConferenceRules.gameRoomCapacityFor(seated.size())));
+                user.uid(), "", ConferenceRules.gameRoomCapacityFor(size),request.mode()==null?"classic":request.mode()));
+        if(assistant!=null)meetings.transfer(conferenceId,user,roomId,seated,assistant);
         store.attachGameRoom(conferenceId, roomId, List.copyOf(seated), Instant.now(clock));
         changes.conferenceChanged(conferenceId);
         return new ConferenceResponseDTO(projections.view(access.requireHost(conferenceId, user.uid())));

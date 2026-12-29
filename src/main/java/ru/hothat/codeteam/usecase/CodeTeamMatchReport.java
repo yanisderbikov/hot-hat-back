@@ -32,9 +32,7 @@ public class CodeTeamMatchReport {
 
     public void settled(MatchState match, LastTurn turn) {
         if (turn == null || turn.finalScore() == null || match.isTestRoom()
-                || turn.explainerUid() == null || turn.guesserUid() == null
-                || match.getTestBotIds().contains(turn.explainerUid())
-                || match.getTestBotIds().contains(turn.guesserUid())) return;
+                || turn.explainerUid() == null || turn.guesserUid() == null) return;
         db.update("""
                 INSERT INTO hh_code_team_turn(room_id,game_number,turn_id,team_id,explainer_uid,guesser_uid,score,rejected)
                 VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
@@ -81,6 +79,21 @@ public class CodeTeamMatchReport {
             if(!(raw instanceof List<?> roster)||roster.size()!=2)continue;
             Set<String> pair=humans(room,roster,players);
             Optional<TeamStore.TeamRow> fixed=permanent(t,pair);
+            for(Object seat:roster) if(seat instanceof String uid) {
+                RoomPlayer player=players.get(uid);
+                db.update("""
+                    INSERT INTO hh_match_seat(room_id,game_number,uid,room_name,team_id,team_name,fixed_team,
+                        nickname,bot,score,place,mode,ranked,guessed,explained,turns,rejected)
+                    SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,
+                        COALESCE(SUM(score) FILTER(WHERE guesser_uid=?),0),
+                        COALESCE(SUM(score) FILTER(WHERE explainer_uid=?),0),COUNT(*),COALESCE(SUM(rejected),0)
+                    FROM hh_code_team_turn WHERE room_id=? AND game_number=? AND team_id=?
+                    ON CONFLICT DO NOTHING
+                    """,room.getId(),room.getGameNumber(),uid,room.getName(),t.getTeamId(),t.getName(),
+                        fixed.map(TeamStore.TeamRow::teamId).orElse(null),player==null?null:player.getName(),
+                        !pair.contains(uid),score(t),place(all,t),room.getGameMode(),Boolean.TRUE.equals(room.getRanked()),
+                        uid,uid,room.getId(),room.getGameNumber(),t.getTeamId());
+            }
             if(fixed.isEmpty())continue;
             Counts c=counts(room,t.getTeamId());
             db.update("""

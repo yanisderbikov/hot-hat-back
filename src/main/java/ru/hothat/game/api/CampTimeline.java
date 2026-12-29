@@ -45,6 +45,8 @@ public final class CampTimeline {
         if(!clean&&remaining<(banner?24000:write?13000+1200L*r.text().length():29000))
             throw ApiException.of("NOT_ENOUGH_TIME",409);
         ledger.values().removeIf(c->now>=c.expires()||(!Objects.equals(c.turn(),r.turn())&&!Set.of("clean","write").contains(c.type())));
+        if(clean && ledger.values().stream().filter(c -> "clean".equals(c.type())).count() >= 2)
+            throw ApiException.of("CAMP_CLEAN_BUSY",409);
         if(ledger.values().stream().anyMatch(c->r.targetUid().equals(c.targetUid())))
             throw ApiException.of("CAMP_TARGET_BUSY",409);
         long epoch=m.getSceneEpochMs();

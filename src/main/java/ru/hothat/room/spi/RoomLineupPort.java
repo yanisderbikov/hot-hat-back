@@ -32,6 +32,7 @@ public interface RoomLineupPort {
      *
      * @param capacity сколько мест: чётное от 4 до 10
      */
-    record PrivateRoomOrder(String hostUid, String name, int capacity) {
+    record PrivateRoomOrder(String hostUid, String name, int capacity, String mode) {
+        public PrivateRoomOrder(String hostUid,String name,int capacity) { this(hostUid,name,capacity,"classic"); }
     }
 }

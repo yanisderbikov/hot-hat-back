@@ -297,6 +297,7 @@ public class AiVoiceDispatchScheduler {
                 past.getBackendInputTokens(),past.getBackendOutputTokens(),true,"WORKER_REPORT_TIMEOUT");
         }
         for(AiVoiceSession session:usage.activeSessions()){
+            if(MeetingVoice.live(session))continue;
             Room room=rooms.getById(session.getRoomId()).orElse(null);
             if(AwardVoices.award(session)){
                 long now=System.currentTimeMillis();

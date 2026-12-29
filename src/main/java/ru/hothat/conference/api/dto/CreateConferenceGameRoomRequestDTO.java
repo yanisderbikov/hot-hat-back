@@ -21,7 +21,9 @@ public record CreateConferenceGameRoomRequestDTO(
         @Schema(description = "Кто сядет за стол: участники, которые сейчас в звонке; пусто — только хозяин",
                 example = "[\"Qk3xZaTb9mNpR2sVuWyA1cEfGhJk\"]", nullable = true)
         @Size(max = ConferenceRules.MAX_PARTICIPANTS, message = "В звонке не больше шестнадцати человек.")
-        List<String> participantUids) {
+        List<String> participantUids,
+        @jakarta.validation.constraints.Pattern(regexp="classic|sabotage") String mode) {
+    public CreateConferenceGameRoomRequestDTO(List<String> users) { this(users,"classic"); }
 
     public List<String> participantUidsOrEmpty() {
         return participantUids == null ? List.of() : participantUids;

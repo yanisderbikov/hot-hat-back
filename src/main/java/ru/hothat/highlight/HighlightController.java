@@ -25,6 +25,11 @@ import java.util.*;
 @SecurityRequirement(name="Bearer")
 public class HighlightController {
     private final GameHighlights highlights;
+    @Operation(summary="Завершённые партии игрока и результаты пар")
+    @GetMapping("/games")
+    public List<Map<String,Object>> games(@AuthenticationPrincipal HotHatUser user,@RequestParam(defaultValue="0") int offset){
+        return highlights.games(user,offset);
+    }
     @Schema(description="Участие в автоматической записи клипа")
     public record Session(@Schema(description="Согласие на включение камеры и микрофона") Boolean consent,@Schema(description="Клиент может записывать фрагменты") boolean capture,
                           @Schema(description="Только доступ к общему клипу") boolean viewerOnly){}

@@ -76,12 +76,19 @@ public class GameHighlights {
         return Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM hh_highlight_player WHERE game_id=? AND uid=? AND NOT bot)",Boolean.class,id,uid));
     }
     private Map<String,Object> authorized(HotHatUser u,String id) {
-        registered(u); Map<String,Object> g=row(id); if(!u.owner()&&!member(id,u.uid())) throw bad("HIGHLIGHT_PLAYER_ONLY",403); return g;
+        if(u==null)throw bad("HIGHLIGHT_PLAYER_ONLY",403);
+        Map<String,Object> g=row(id);
+        if(u.guest()&&!Boolean.TRUE.equals(db.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM hh_highlight_player WHERE game_id=? AND uid=? AND consent AND NOT bot)",
+                Boolean.class,id,u.uid())))throw bad("HIGHLIGHT_PLAYER_ONLY",403);
+        if(!u.owner()&&!member(id,u.uid())) throw bad("HIGHLIGHT_PLAYER_ONLY",403); return g;
     }
     public Map<String,Object> session(HotHatUser user,String roomId,int game,Boolean consent,boolean capture,boolean viewerOnly) {
         capture=capture&&!viewerOnly;
-        registered(user);
+        if(user==null)throw bad("HIGHLIGHT_PLAYER_ONLY",403);
         Room room=guard.requireRoom(roomId);
+        if(user.guest() && (!("guest-solo".equals(room.getPracticeKind()) || "guest-quick".equals(room.getPracticeKind()))
+                || (!viewerOnly && !Boolean.TRUE.equals(consent)))) throw bad("HIGHLIGHT_PLAYER_ONLY",403);
         RoomPlayer player=guard.requireMember(user,roomId);
         if(Boolean.TRUE.equals(player.getIsTestBot()) || room.getGameNumber()==null || room.getGameNumber()!=game) throw bad("HIGHLIGHT_WRONG_GAME",409);
         if(!room.allowsHighlights(game)) return Map.of("status","disabled","capture",false);
@@ -104,7 +111,7 @@ public class GameHighlights {
 
                 if(capture)db.update("UPDATE hh_highlight_player SET auto_test_profile=true WHERE game_id=? AND uid=? AND NOT auto_test_profile",id,user.uid());
             }
-            if (live && Boolean.TRUE.equals(consent) && !mediaPermissions.acceptedMedia(user.uid())) {
+            if (live && !user.guest() && Boolean.TRUE.equals(consent) && !mediaPermissions.acceptedMedia(user.uid())) {
                 consent = false;
             }
             if(consent!=null && LIVE.contains(room.getPhase())) db.update("UPDATE hh_highlight_player SET consent=? WHERE game_id=? AND uid=?",consent,id,user.uid());
@@ -203,7 +210,7 @@ public class GameHighlights {
         segment(u,id,sid,start,duration,score,bytes,branded,hookScore,focusTrack,peakMs,"");
     }
     public void segment(HotHatUser u,String id,String sid,long start,int duration,double score,byte[] bytes,boolean branded,double hookScore,String focusTrack,int peakMs,String story) {
-        registered(u);
+        authorized(u,id);
         boolean scene=story!=null&&story.matches("scene:(?:sab_|test-sab-)[a-f0-9]{8,40}");
         if(!sid.matches("[0-9a-fA-F-]{36}")||duration<500||duration>(scene?12500:7000)||!Double.isFinite(score)||bytes.length<100||bytes.length>(scene?8_000_000:4_000_000))
             throw bad("HIGHLIGHT_INVALID_SEGMENT",400);
@@ -401,7 +408,7 @@ public class GameHighlights {
         String cover=coverUrl(str(g.get("output_key")));
         if(!cover.isEmpty())d.put("cover",cover);
         d.put("savedCount",db.queryForObject("SELECT count(*) FROM hh_highlight_save WHERE game_id=?",Long.class,id));
-        d.put("saved",u!=null&&Boolean.TRUE.equals(db.queryForObject("""
+        d.put("saved",u!=null&&!u.guest()&&Boolean.TRUE.equals(db.queryForObject("""
             SELECT EXISTS(SELECT 1 FROM hh_highlight_save WHERE game_id=? AND uid=?)
                 OR EXISTS(SELECT 1 FROM hh_highlight_player WHERE game_id=? AND uid=? AND NOT bot)
             """,Boolean.class,id,u.uid(),id,u.uid())));
@@ -422,6 +429,21 @@ public class GameHighlights {
         return HighlightTitle.disposition(((Number)g.get("game_number")).intValue(),db.queryForList("SELECT name,bot FROM hh_highlight_player WHERE game_id=? ORDER BY bot,name",id),true);
     }
     public Map<String,Object> info(HotHatUser u,String id){return dto(authorized(u,id),u,true);}
+    public List<Map<String,Object>> games(HotHatUser u,int offset) {
+        registered(u);
+        return db.queryForList("""
+            WITH mine AS (
+                SELECT room_id,game_number FROM hh_match_seat WHERE uid=?
+                ORDER BY finished_at DESC,room_id,game_number DESC LIMIT 40 OFFSET ?
+            )
+            SELECT s.*,s.uid=? AS me,
+                (SELECT string_agg(o.preset, ', ' ORDER BY o.applied_at) FROM neuro_game_order o
+                 WHERE o.room_id=s.room_id AND o.game_number=s.game_number AND o.target_uid=s.uid
+                   AND o.applied_at IS NOT NULL) AS scenes
+            FROM mine JOIN hh_match_seat s USING(room_id,game_number)
+            ORDER BY finished_at DESC,room_id,game_number DESC,place,team_id,uid
+            """,u.uid(),Math.max(0,offset),u.uid());
+    }
     public List<Map<String,Object>> library(HotHatUser u,boolean archive,int offset) {
         registered(u); if(archive&&!u.owner())throw bad("OWNER_ONLY",403);
         List<Map<String,Object>> games=archive
@@ -437,6 +459,7 @@ public class GameHighlights {
         return games.stream().map(g->dto(g,u,false)).toList();
     }
     public Map<String,Object> save(HotHatUser u,String id) {
+        registered(u);
         Map<String,Object> g=authorized(u,id);
         if(!"ready".equals(g.get("status")))throw bad("HIGHLIGHT_NOT_READY",409);
         db.update("INSERT INTO hh_highlight_save(game_id,uid) VALUES(?,?) ON CONFLICT DO NOTHING",id,u.uid());
