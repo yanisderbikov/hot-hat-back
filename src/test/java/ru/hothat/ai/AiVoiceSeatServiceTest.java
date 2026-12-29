@@ -160,11 +160,21 @@ class AiVoiceSeatServiceTest {
     }
 
     @Test
-    void roomHostWithAdminRoleStillCannotStageTwoAiPlayers() {
+    void roomHostCanStageOneDuoButCannotCompleteASecond() {
         HotHatUser adminHost=new HotHatUser(HUMAN,null,null,true,false,false);
         prepare(room(false),team(),List.of());
-        assertThrows(ApiException.class,()->seats.add(adminHost,ROOM,TEAM,"bubnil"));
-        verify(saver,never()).savePlayer(any());
+        var result=seats.add(adminHost,ROOM,TEAM,"bubnil");
+        var first=player(String.valueOf(result.get("uid")),true);
+        first.setName("Бубнил");
+        when(getter.getPlayers(ROOM)).thenReturn(List.of(first));
+        assertEquals("Плут",seats.add(adminHost,ROOM,TEAM,"plut").get("name"));
+        var a=player("ai-gpt-live-a",true);
+        var b=player("ai-gpt-live-b",true);
+        a.setTeamId("other");
+        b.setTeamId("other");
+        when(getter.getPlayers(ROOM)).thenReturn(List.of(a,b,first));
+        assertThrows(ApiException.class,()->seats.add(adminHost,ROOM,TEAM,"shustrik"));
+        verify(saver,times(2)).savePlayer(any());
     }
 
     @Test
