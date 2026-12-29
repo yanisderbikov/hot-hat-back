@@ -2,6 +2,9 @@ package ru.hothat.testbot.usecase;
 
 import org.junit.jupiter.api.Test;
 import ru.hothat.config.HotHatUser;
+import ru.hothat.game.store.MatchRoomRepo;
+import ru.hothat.game.store.RoomWordDraws;
+import org.springframework.jdbc.core.JdbcTemplate;
 import ru.hothat.media.spi.MemeLibraryPort;
 import ru.hothat.model.room.Room;
 import ru.hothat.repository.GetterRoom;
@@ -25,8 +28,10 @@ class TestBotInitialRoomSetupTest {
     private final GetterRoom read=mock(GetterRoom.class);
     private final SaverRoom write=mock(SaverRoom.class);
     private final MemeLibraryPort memes=mock(MemeLibraryPort.class);
-    private final TestBotsServiceImpl service = new TestBotsServiceImpl(read,write,memes,
-            mock(LiveKitService.class), mock(GameService.class),mock(ru.hothat.game.store.MatchRoomRepo.class));
+    private final MatchRoomRepo rooms=mock(MatchRoomRepo.class);
+    private final RoomWordDraws draws=new RoomWordDraws(read, write, mock(JdbcTemplate.class));
+    private final TestBotsServiceImpl service = new TestBotsServiceImpl(draws,read,write,memes,
+            mock(LiveKitService.class), mock(GameService.class),rooms);
     private final HotHatUser host=mock(HotHatUser.class);
 
     private Room room(){
@@ -35,7 +40,7 @@ class TestBotInitialRoomSetupTest {
                 .testOwnerUid("host-1").isTestRoom(true).phase("setup")
                 .gameMode("sabotage").maxPlayers(4)
                 .teamOrder(new ArrayList<>()).testBotIds(new ArrayList<>()).build();
-        when(read.getById(ROOM)).thenReturn(Optional.of(room));
+        when(rooms.lock(ROOM)).thenReturn(Optional.of(room));
         when(read.getWordSubmissions(ROOM)).thenReturn(List.of());
         when(memes.catalog(anyInt())).thenReturn(List.of());
         return room;
@@ -54,6 +59,8 @@ class TestBotInitialRoomSetupTest {
         verify(write,times(3)).savePlayer(argThat(bot->
                 Boolean.TRUE.equals(bot.getIsTestBot())));
         verify(write,times(2)).saveTeam(any());
+        verify(write).saveWordSubmission(argThat(row -> row.getCount() == 30
+                && row.getWords().stream().distinct().count() == 30));
         verify(write).save(room);
     }
 
@@ -66,6 +73,7 @@ class TestBotInitialRoomSetupTest {
         assertThat(result.get("botIds")).isEqualTo(List.of("testbot-abcdef-1"));
         verify(write,never()).savePlayer(any());
         verify(write,never()).saveTeam(any());
+        verify(write,never()).saveWordSubmission(any());
         verify(write,never()).save(any());
     }
 }
