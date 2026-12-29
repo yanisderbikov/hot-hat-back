@@ -90,7 +90,11 @@ public class StartMatchUseCase {
             names.put(player.getUid(), player.displayName());
             playing.add(player);
         }
-        if (rosters.values().stream().anyMatch(roster -> roster.size() != TEAM_SIZE)) {
+        if (!session.ranked()) {
+            rosters.values().removeIf(List::isEmpty);
+            order = List.copyOf(rosters.keySet());
+        }
+        if (order.size() < MIN_TEAMS || rosters.values().stream().anyMatch(roster -> roster.size() != TEAM_SIZE)) {
             throw ApiException.of("TEAMS_NOT_READY", 409);
         }
 
@@ -118,8 +122,9 @@ public class StartMatchUseCase {
             LoadoutRules.arm(player);
             player.setLastSeenAt(now);
         }
-        session.selectTestClip(Boolean.TRUE.equals(request.testClip()));
+        session.selectTestClip(user.owner() && Boolean.TRUE.equals(request.testClip()));
         session.commit();
+        if (!session.ranked()) session.moveUnassignedToAudience(names.keySet(), now);
         order.forEach(teamId -> teamPort.freezeRoster(roomId, teamId, rosters.get(teamId)));
         rooms.onMatchStarted(roomId, state.getGameNumber(), playing.stream().map(MatchPlayer::getUid).toList());
 

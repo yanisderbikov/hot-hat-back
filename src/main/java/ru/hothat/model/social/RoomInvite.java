@@ -25,6 +25,12 @@ public class RoomInvite {
     @Column(name = "room_id", nullable = false, length = 80)
     private String roomId;
 
+    @Column(name = "target_team_id", length = 80)
+    private String targetTeamId;
+
+    @Column(name = "seat_index")
+    private Integer seatIndex;
+
     @Column(name = "room_name", length = 160)
     private String roomName;
 

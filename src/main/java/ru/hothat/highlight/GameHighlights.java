@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class GameHighlights {
     private static final Logger log = LoggerFactory.getLogger(GameHighlights.class);
     private static final Set<String> LIVE = Set.of("turnIntro","active","appeal","between");
+    private final ru.hothat.profile.spi.MediaPermissions mediaPermissions;
     private final JdbcTemplate db;
     private final ObjectStore store;
     private final GetterRoom rooms;
@@ -88,8 +89,7 @@ public class GameHighlights {
         synchronized(lock) {
             List<Map<String,Object>> found=db.queryForList("SELECT * FROM hh_highlight_game WHERE room_id=? AND game_number=?",roomId,game);
             if(found.isEmpty()) {
-                // The first eligible desktop opens the shared session. Phone-only
-                // games must not leave a failed NO_FOOTAGE item in the archive.
+                // A viewer waits for a recorder. Phones can volunteer after desktop discovery.
                 if(!capture)return Map.of("status","no_recorder","capture",false);
                 if(!LIVE.contains(room.getPhase())) throw bad("HIGHLIGHT_GAME_NOT_ACTIVE",409);
                 db.update("INSERT INTO hh_highlight_game(id,room_id,game_number,room_name,host_uid,test_room) VALUES(?,?,?,?,?,?) ON CONFLICT(room_id,game_number) DO NOTHING",
@@ -101,8 +101,11 @@ public class GameHighlights {
             addPlayer(id,player);
             boolean live=LIVE.contains(room.getPhase());
             if(!viewerOnly && user.owner() && Boolean.TRUE.equals(room.getIsTestRoom()) && live) {
-                if(consent==null)consent=true;
+
                 if(capture)db.update("UPDATE hh_highlight_player SET auto_test_profile=true WHERE game_id=? AND uid=? AND NOT auto_test_profile",id,user.uid());
+            }
+            if (live && Boolean.TRUE.equals(consent) && !mediaPermissions.acceptedMedia(user.uid())) {
+                consent = false;
             }
             if(consent!=null && LIVE.contains(room.getPhase())) db.update("UPDATE hh_highlight_player SET consent=? WHERE game_id=? AND uid=?",consent,id,user.uid());
             // A phone can participate without touching a desktop's lease, even

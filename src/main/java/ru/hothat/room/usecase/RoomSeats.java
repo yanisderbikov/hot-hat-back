@@ -1,6 +1,8 @@
 package ru.hothat.room.usecase;
 
 import lombok.RequiredArgsConstructor;
+import ru.hothat.config.ApiException;
+import ru.hothat.util.Ids;
 import org.springframework.stereotype.Component;
 import ru.hothat.model.room.Room;
 import ru.hothat.model.room.RoomPlayer;
@@ -192,6 +194,7 @@ public class RoomSeats {
             if (members.contains(uid)) {
                 List<String> kept = new ArrayList<>(members);
                 kept.remove(uid);
+                if (uid.equals(team.getSecondSeatUid())) team.setSecondSeatUid(null);
                 team.setMemberUids(kept);
                 saverRoom.saveTeam(team);
                 changed = team;
@@ -224,6 +227,63 @@ public class RoomSeats {
     /** За какую команду человек играет в текущей партии; null — он в ней не участвует. */
     public static String frozenTeamOf(Room room, String uid) {
         return RosterRules.teamOf(frozenRosters(room), uid);
+    }
+
+    static boolean free(RoomTeam team, List<RoomPlayer> players, int seat, long now) {
+        if (seat < 0 || seat > 1) return false;
+        var occupants = players.stream().filter(p -> team.getTeamId().equals(p.getTeamId()))
+                .filter(p -> RoomPresence.playerAlive(Boolean.TRUE.equals(p.getIsTestBot()),
+                        p.getLastSeenAt() == null ? 0L : p.getLastSeenAt(), now)).toList();
+        if (occupants.isEmpty()) return true;
+        return occupants.size() == 1 && (seat == 0) == occupants.get(0).getUid().equals(team.getSecondSeatUid());
+    }
+
+    /** Never reserve a place for a pending invitation. Resolve races under the room lock. */
+    void assignInvite(Room room, RoomPlayer player, String preferred, Integer index, long now) {
+        if (player.getTeamId() != null && !player.getTeamId().isBlank()) return;
+        var teams = getterRoom.getTeams(room.getId());
+        var players = alivePlayers(room.getId(), now);
+        RoomTeam selected = null;
+        int seat = 0;
+        // Prefer the specified seat, then a partner in the same team, then
+        // an incomplete pair elsewhere, then the first empty pair.
+        for (int pass = 0; pass < 4 && selected == null; pass++) {
+            for (RoomTeam team : teams) {
+                if (pass < 2 && !team.getTeamId().equals(preferred)) continue;
+                boolean left = free(team, players, 0, now);
+                boolean right = free(team, players, 1, now);
+                if (!left && !right) continue;
+                if (pass == 0 && (index == null || !(index == 0 ? left : right))) continue;
+                if (pass == 2 && left && right) continue;
+                selected = team;
+                seat = pass == 0 ? index : (left ? 0 : 1);
+                break;
+            }
+        }
+        if (selected == null) {
+            if (teams.size() >= 5) throw ApiException.of("ROOM_FULL", 409);
+            int number = teams.size() + 1;
+            var names = teams.stream().map(RoomTeam::getName).toList();
+            while (names.contains("Команда " + number)) number++;
+            selected = RoomTeam.builder().roomId(room.getId()).teamId("team-" + Ids.hex(8))
+                    .order(teams.size()).name("Команда " + number).build();
+            var order = new ArrayList<String>(room.getTeamOrder() == null ? List.of() : room.getTeamOrder());
+            order.add(selected.getTeamId());
+            room.setTeamOrder(order);
+            saverRoom.save(room);
+        }
+        removeFromTeams(room.getId(), player.getUid());
+        var members = new ArrayList<String>();
+        for (RoomPlayer other : players) {
+            if (selected.getTeamId().equals(other.getTeamId())) members.add(other.getUid());
+        }
+        if (members.size() >= 2) throw ApiException.of("ROOM_TEAM_FULL", 409);
+        members.add(Math.min(seat, members.size()), player.getUid());
+        selected.setSecondSeatUid(seat == 1 ? player.getUid() : members.size() > 1 ? members.get(1) : null);
+        selected.setMemberUids(members);
+        saverRoom.saveTeam(selected);
+        player.setTeamId(selected.getTeamId());
+        saverRoom.savePlayer(player);
     }
 
     private RoomPlayer newPlayer(Room room, String uid, long now, Origin origin) {

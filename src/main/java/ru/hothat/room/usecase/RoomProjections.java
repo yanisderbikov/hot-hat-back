@@ -110,7 +110,7 @@ public class RoomProjections {
                 team.getOrder() == null ? 0 : team.getOrder(),
                 team.getScore() == null ? 0 : team.getScore(),
                 team.getMemberUids() == null ? List.of() : List.copyOf(team.getMemberUids()),
-                blankToNull(team.getRankedTeamId()));
+                blankToNull(team.getRankedTeamId()), blankToNull(team.getSecondSeatUid()));
     }
 
     public List<RoomTeamView> teams(List<RoomTeam> teams) {

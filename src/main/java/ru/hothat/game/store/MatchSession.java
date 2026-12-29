@@ -63,6 +63,23 @@ public final class MatchSession {
                 ? state.getGameNumber() : null);
     }
 
+    public boolean ranked() {
+        return Boolean.TRUE.equals(room.getRanked());
+    }
+
+    /** Run once, after saving the match. A spectator must not keep a publisher seat. */
+    public void moveUnassignedToAudience(java.util.Set<String> playing, long now) {
+        for (RoomPlayer p : rows.values()) {
+            if (playing.contains(p.getUid()) || Boolean.TRUE.equals(p.getIsTestBot())) continue;
+            if (p.getTeamId() != null && !p.getTeamId().isBlank() && state.getTeamOrder().contains(p.getTeamId())) continue;
+            saverRoom.saveSpectator(ru.hothat.model.room.RoomSpectator.builder()
+                    .roomId(room.getId()).uid(p.getUid()).name(p.getName()).avatarDataUrl(p.getAvatarDataUrl())
+                    .joinedAt(java.time.Instant.ofEpochMilli(now)).role("spectator").preview(false)
+                    .lastSeenAt(p.getLastSeenAt() == null ? now : p.getLastSeenAt()).build());
+            saverRoom.deletePlayer(room.getId(), p.getUid());
+        }
+    }
+
     public String hostUid() {
         return room.getCreatedBy();
     }

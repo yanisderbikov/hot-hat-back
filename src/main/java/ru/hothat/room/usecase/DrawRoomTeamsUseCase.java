@@ -86,6 +86,7 @@ public class DrawRoomTeamsUseCase {
             saverRoom.savePlayer(player);
         }
         for (RoomTeam team : teams) {
+            team.setSecondSeatUid(null);
             team.setMemberUids(new ArrayList<>(
                     draw.membersByTeam().getOrDefault(team.getTeamId(), List.of())));
             saverRoom.saveTeam(team);

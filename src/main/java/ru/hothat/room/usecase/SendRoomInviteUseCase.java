@@ -95,12 +95,25 @@ public class SendRoomInviteUseCase {
         String inviteId = "ri-" + Ids.hex(10);
         String hostNickname = cards.card(user.uid()).map(PlayerCardPort.Card::nickname).orElse(null);
         String text = "Приглашение в комнату «" + roomName + "»";
+        if (request.teamId() != null || request.seatIndex() != null) {
+            if (request.teamId() == null || request.seatIndex() == null) {
+                throw ApiException.of("ROOM_INVITE_UNAVAILABLE", 409);
+            }
+            var team = getterRoom.getTeam(roomId, request.teamId())
+                    .orElseThrow(() -> ApiException.of("ROOM_TEAM_NOT_FOUND", 404));
+            if (!RoomSeats.free(team, getterRoom.getPlayers(roomId), request.seatIndex(), now)) {
+                throw ApiException.of("ROOM_TEAM_FULL", 409);
+            }
+            text += " · " + team.getName() + " · место " + (request.seatIndex() + 1);
+        }
         int gameNumberAtInvite = Math.max(0, room.getGameNumber() == null ? 0 : room.getGameNumber());
 
         RoomInvite invite = saverSocial.saveRoomInvite(RoomInvite.builder()
                 .id(inviteId)
                 .roomId(room.getId())
                 .roomName(roomName)
+                .targetTeamId(request.teamId())
+                .seatIndex(request.seatIndex())
                 .fromUid(user.uid())
                 .fromNickname(hostNickname)
                 .toUid(friendUid)

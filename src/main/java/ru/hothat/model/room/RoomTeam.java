@@ -45,6 +45,10 @@ public class RoomTeam {
     @Column(name = "member_uids", nullable = false, columnDefinition = "jsonb")
     private List<String> memberUids = new ArrayList<>();
 
+    // A single member can occupy the second seat. Never use a fictitious UID.
+    @Column(name = "second_seat_uid", length = 160)
+    private String secondSeatUid;
+
     @Column(name = "ranked_team_id", length = 80)
     private String rankedTeamId;
 

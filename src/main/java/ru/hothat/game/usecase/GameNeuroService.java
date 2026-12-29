@@ -32,6 +32,7 @@ import java.io.IOException;
 @RequiredArgsConstructor
 @Slf4j
 public class GameNeuroService {
+    private final ru.hothat.profile.spi.MediaPermissions mediaPermissions;
     private final JdbcTemplate db;
     private final MatchStore matches;
     private final SabotageEngine sabotage;
@@ -118,6 +119,7 @@ public class GameNeuroService {
         MatchState s=matches.open(room).state();
         checkPreparation(user,s,game);
         String uid=user.uid();
+        if(allow && !mediaPermissions.acceptedMedia(uid)) throw ApiException.of("NEURO_GAME_CONSENT_REQUIRED",403);
         if(allow)db.update("""
             INSERT INTO neuro_game_consent(room_id,game_number,player_uid,prepare_at) VALUES (?,?,?,now())
             ON CONFLICT (room_id,game_number,player_uid) DO UPDATE
@@ -217,7 +219,7 @@ public class GameNeuroService {
     @Transactional
     public void consent(HotHatUser user,String room){
         MatchState s=matches.read(room);requirePlayer(s,user.uid());requireAvailable(s);
-        if(user.guest())throw ApiException.of("NEURO_GAME_CONSENT_REQUIRED",403);
+        if(user.guest() || !mediaPermissions.acceptedMedia(user.uid()))throw ApiException.of("NEURO_GAME_CONSENT_REQUIRED",403);
         db.update("INSERT INTO neuro_game_consent(room_id,game_number,player_uid) VALUES (?,?,?) ON CONFLICT DO NOTHING",
             room,s.getGameNumber(),user.uid());
     }

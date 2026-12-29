@@ -82,6 +82,9 @@ public class AcceptRoomInviteUseCase {
         RoomSeats.Seated seated = roomSeats.seatPlayer(room, user.uid(), card, loadout,
                 RoomSeats.Origin.invite(invite.getFromUid(), invite.getId()));
 
+        // Both checks run while holding the room lock. Retrying acceptance
+        // after a manual move must never undo the player's own choice.
+        roomSeats.assignInvite(room, seated.player(), invite.getTargetTeamId(), invite.getSeatIndex(), now);
         invite.setStatus("accepted");
         invite.setAcceptedAt(Instant.now());
         saverSocial.saveRoomInvite(invite);

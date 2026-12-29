@@ -37,5 +37,8 @@ public record RoomTeamView(
 
         @Schema(description = "Постоянная команда, которой принадлежит это место за столом; "
                 + "null — сборная на одну партию", example = "team-3f1c9a2b", nullable = true)
-        String rankedTeamId) {
+        String rankedTeamId,
+
+        @Schema(description = "Игрок на втором месте при адресной рассадке", nullable = true)
+        String secondSeatUid) {
 }

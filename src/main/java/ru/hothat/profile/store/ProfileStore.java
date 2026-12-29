@@ -47,7 +47,13 @@ import java.util.regex.Pattern;
  */
 @Component
 @RequiredArgsConstructor
-public class ProfileStore {
+public class ProfileStore implements ru.hothat.profile.spi.MediaPermissions {
+    @Override
+    public boolean acceptedMedia(String uid) {
+        return consents.existsByPlayerIdAndDocumentAndDocumentVersion(ids.playerId(uid),
+                PlayerConsent.RECORDING, ru.hothat.profile.spi.MediaPermissions.VERSION);
+    }
+
 
     /** Шесть документов контракта: имя в теле запроса → имя в таблице. */
     private static final Map<String, String> DOCUMENTS = Map.of(

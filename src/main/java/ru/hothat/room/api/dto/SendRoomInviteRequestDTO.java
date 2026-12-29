@@ -18,5 +18,17 @@ public record SendRoomInviteRequestDTO(
                 pattern = "^[A-Za-z0-9_-]{1,160}$")
         @NotBlank(message = "Не выбран друг.")
         @PlayerUid
-        String friendUid) {
+        String friendUid,
+
+        @Schema(description = "Команда для адресного приглашения")
+        @jakarta.validation.constraints.Size(max = 80)
+        String teamId,
+
+        @Schema(description = "Индекс места внутри пары", type = "integer")
+        @jakarta.validation.constraints.Min(0)
+        @jakarta.validation.constraints.Max(1)
+        Integer seatIndex) {
+    public SendRoomInviteRequestDTO(String friendUid) {
+        this(friendUid, null, null);
+    }
 }
