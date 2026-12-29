@@ -17,6 +17,38 @@ class PracticeE2ETest extends E2ETest {
         assertThat(game.at("/match/rosters").toString().split("ai-gpt-live-",-1)).hasSize(4);
         assertThat(game.number("/wordCount")).isEqualTo(30);
     }
+    @Test void partnersMustBothAcceptAndTrainOutsideRanking() {
+        var a=register("Andrey");
+        var b=register("Margo");
+        String friends="/api/v2/friends/requests";
+        String team="/api/v2/team";
+        String practice="/api/v2/practice/team";
+        assertThat(api.post(practice,a.token(),Map.of()).status()).isEqualTo(409);
+        var offer=api.post(friends+"/by-nickname",a.token(),Map.of("nickname","Margo"));
+        assertThat(offer.status()).as(offer.raw()).isBetween(200,204);
+        String id=api.get(friends+"/incoming",b.token()).text("/items/0/id");
+        var accepted=api.post(friends+"/"+id+"/acceptance",b.token(),null);
+        assertThat(accepted.status()).as(accepted.raw()).isBetween(200,204);
+        var create=api.post(team,a.token(),Map.of("name","TeamSpark","partnerNickname","Margo"));
+        assertThat(create.status()).as(create.raw()).isBetween(200,204);
+        String invite=api.get(team+"/invites",b.token()).text("/items/0/inviteId");
+        var confirm=api.post(team+"/invites/"+invite+"/acceptance",b.token(),null);
+        assertThat(confirm.status()).as(confirm.raw()).isBetween(200,204);
+        var ready=api.post(practice,a.token(),Map.of());
+        assertThat(ready.status()).as(ready.raw()).isEqualTo(200);
+        assertThat(ready.text("/state")).isEqualTo("waiting");
+        assertThat(api.get(practice,b.token()).text("/state")).isEqualTo("invited");
+        var match=api.post(practice,b.token(),Map.of());
+        assertThat(match.status()).as(match.raw()).isEqualTo(200);
+        String room=match.text("/roomId");
+        assertThat(api.get(practice,a.token()).text("/roomId")).isEqualTo(room);
+        var game=api.post("/api/v2/game/"+room,b.token(),Map.of("intent","FIRST_GAME"));
+        assertThat(game.status()).as(game.raw()).isEqualTo(201);
+        var seats=game.at("/match/rosters");
+        assertThat(seats.toString().split("ai-gpt-live-",-1)).hasSize(3);
+        assertThat(seats.toString()).contains(a.uid(),b.uid());
+    }
+
     @Test void progressAndOptOutAreIndependent() {
         var user=register("Liza");
         String path="/api/v2/profile/me/guide";
