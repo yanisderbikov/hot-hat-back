@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Hidden
+@io.swagger.v3.oas.annotations.security.SecurityRequirement(name="Bearer")
 @RestController
 @RequestMapping("/api/v2/practice")
 @PreAuthorize("hasRole('USER')")
