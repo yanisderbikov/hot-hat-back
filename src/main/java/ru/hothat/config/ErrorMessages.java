@@ -12,6 +12,11 @@ public final class ErrorMessages {
     }
 
     public static final Map<String, String> BY_CODE = Map.ofEntries(
+            Map.entry("AI_DISABLED","Голосовой помощник сейчас недоступен."),
+            Map.entry("AI_DISPATCH_FAILED","Не удалось подключить помощника. Повторите попытку."),
+            Map.entry("AI_SESSION_ENDED","Время разговора с помощником истекло."),
+            Map.entry("CAMP_CLEAN_BUSY","Оба человечка заняты. Дождитесь своей очереди."),
+            Map.entry("CONFERENCE_GUEST_SIGNUP_REQUIRED","Перед переходом в игру всем гостям нужно зарегистрироваться."),
             Map.entry("AI_ACTUAL_SEAT_MISSING", "Для этого ИИ-игрока нет места в текущем составе."),
             Map.entry("AI_ACTUAL_TEAM_MISMATCH", "Состав команды изменился. Проверьте место ИИ-игрока."),
             Map.entry("AI_DUO_LIMIT", "В комнате может быть только одна пара целиком из ИИ. Добавьте живого напарника."),

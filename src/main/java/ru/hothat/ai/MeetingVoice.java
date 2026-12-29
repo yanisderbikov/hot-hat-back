@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /** No second LiveKit room. The meeting uses one metered, tool-free seat. */
+@io.swagger.v3.oas.annotations.security.SecurityRequirement(name="Bearer")
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/v2/conference/{id}/assistant")
@@ -37,6 +38,7 @@ public class MeetingVoice {
     private final GetterRoom rooms;
     private final SaverRoom saver;
     private final AiVoiceSeatService seats;
+    private final org.springframework.transaction.PlatformTransactionManager transactions;
     @Value("${hot-hat.gpt-live.enabled:false}") private boolean enabled;
     @Value("${hot-hat.gpt-live.dispatch-enabled:false}") private boolean dispatch;
     @Value("${hot-hat.gpt-live.worker-secret:}") private String secret;
@@ -64,7 +66,8 @@ public class MeetingVoice {
         access.requireParticipant(id,user.uid());
         return active(id).map(this::view).orElseGet(Map::of);
     }
-    public record Pick(String character){}
+    @io.swagger.v3.oas.annotations.media.Schema(description="Персонаж для разговора в видеочате")
+    public record Pick(@io.swagger.v3.oas.annotations.media.Schema(description="Код персонажа") String character){}
     @PostMapping
     @PreAuthorize("hasRole('USER')")
     public synchronized Map<String,Object> start(@PathVariable String id,@AuthenticationPrincipal HotHatUser user,@RequestBody Pick pick){
@@ -159,7 +162,11 @@ public class MeetingVoice {
             excerpt.substring(Math.max(0,excerpt.length()-900)),System.currentTimeMillis()+1800000L));
         org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
             new org.springframework.transaction.support.TransactionSynchronization(){
-                @Override public void afterCommit(){end(s);}
+                @Override public void afterCommit(){
+                    var tx=new org.springframework.transaction.support.TransactionTemplate(transactions);
+                    tx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+                    tx.executeWithoutResult(status -> end(s));
+                }
             });
     }
 }

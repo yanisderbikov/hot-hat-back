@@ -88,7 +88,7 @@ public class GameHighlights {
         if(user==null)throw bad("HIGHLIGHT_PLAYER_ONLY",403);
         Room room=guard.requireRoom(roomId);
         if(user.guest() && (!("guest-solo".equals(room.getPracticeKind()) || "guest-quick".equals(room.getPracticeKind()))
-                || (!viewerOnly && !Boolean.TRUE.equals(consent)))) throw bad("HIGHLIGHT_PLAYER_ONLY",403);
+                || (!viewerOnly && LIVE.contains(room.getPhase()) && !Boolean.TRUE.equals(consent)))) throw bad("HIGHLIGHT_PLAYER_ONLY",403);
         RoomPlayer player=guard.requireMember(user,roomId);
         if(Boolean.TRUE.equals(player.getIsTestBot()) || room.getGameNumber()==null || room.getGameNumber()!=game) throw bad("HIGHLIGHT_WRONG_GAME",409);
         if(!room.allowsHighlights(game)) return Map.of("status","disabled","capture",false);
@@ -107,6 +107,7 @@ public class GameHighlights {
             Map<String,Object> g=found.get(0); String id=str(g.get("id"));
             addPlayer(id,player);
             boolean live=LIVE.contains(room.getPhase());
+            if(user.guest() && (!live || !Boolean.TRUE.equals(consent)))authorized(user,id);
             if(!viewerOnly && user.owner() && Boolean.TRUE.equals(room.getIsTestRoom()) && live) {
 
                 if(capture)db.update("UPDATE hh_highlight_player SET auto_test_profile=true WHERE game_id=? AND uid=? AND NOT auto_test_profile",id,user.uid());
@@ -439,10 +440,13 @@ public class GameHighlights {
             SELECT s.*,s.uid=? AS me,
                 (SELECT string_agg(o.preset, ', ' ORDER BY o.applied_at) FROM neuro_game_order o
                  WHERE o.room_id=s.room_id AND o.game_number=s.game_number AND o.target_uid=s.uid
-                   AND o.applied_at IS NOT NULL) AS scenes
+                   AND o.applied_at IS NOT NULL) AS scenes,
+                (SELECT string_agg(CAST(o.id AS text), ',' ORDER BY o.applied_at) FROM neuro_game_order o
+                 WHERE o.room_id=s.room_id AND o.game_number=s.game_number AND o.target_uid=s.uid
+                   AND o.applied_at IS NOT NULL AND ? IN (o.target_uid,o.requester_uid)) AS my_scenes
             FROM mine JOIN hh_match_seat s USING(room_id,game_number)
             ORDER BY finished_at DESC,room_id,game_number DESC,place,team_id,uid
-            """,u.uid(),Math.max(0,offset),u.uid());
+            """,u.uid(),Math.max(0,offset),u.uid(),u.uid());
     }
     public List<Map<String,Object>> library(HotHatUser u,boolean archive,int offset) {
         registered(u); if(archive&&!u.owner())throw bad("OWNER_ONLY",403);

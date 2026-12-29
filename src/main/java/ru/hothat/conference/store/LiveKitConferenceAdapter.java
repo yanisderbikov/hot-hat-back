@@ -33,6 +33,7 @@ public class LiveKitConferenceAdapter implements ConferenceVideoPort {
 
     private final LiveKitClient liveKit;
     private final TurnCredentials turn;
+    @org.springframework.beans.factory.annotation.Autowired private ru.hothat.auth.spi.AccountPort accounts;
 
     @Value("${livekit.url:}")
     private String livekitUrl;
@@ -47,6 +48,8 @@ public class LiveKitConferenceAdapter implements ConferenceVideoPort {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("conferenceId", conferenceId);
         metadata.put("role", "conference");
+        boolean effects=accounts!=null && accounts.account(identity).map(a->!a.guest()).orElse(false);
+        metadata.put("effects",effects);
         return liveKit.accessToken(new LiveKitClient.AccessTokenRequest(
                 identity, name, roomId(conferenceId), metadata,
                 true, true, true, false, false, false, false, true,
