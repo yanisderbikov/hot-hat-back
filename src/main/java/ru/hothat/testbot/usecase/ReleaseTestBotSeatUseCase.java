@@ -45,6 +45,19 @@ public class ReleaseTestBotSeatUseCase {
                 || !owner.uid().equals(room.getTestOwnerUid())) {
             throw ApiException.of("TEST_ROOM_ONLY", 403);
         }
+        return release(room, roomId, botUid);
+    }
+
+    @PreAuthorize("hasRole('USER')")
+    @Transactional
+    public void releaseByHost(HotHatUser user, String roomId, String botUid) {
+        features.requireEnabled();
+        Room room = access.requireHostRoomForWrite(user, roomId);
+        if (!Boolean.TRUE.equals(room.getIsTestRoom())) throw ApiException.of("TEST_ROOM_ONLY", 403);
+        release(room, roomId, botUid);
+    }
+
+    private ReleasedTestBotResponseDTO release(Room room, String roomId, String botUid) {
         if (!"setup".equals(room.getPhase())) {
             throw ApiException.of("GAME_ALREADY_STARTED", 409);
         }

@@ -247,6 +247,34 @@ class MatchScenarioE2ETest extends E2ETest {
     }
 
     @Test
+    @DisplayName("Только хозяин меняет название и распускает полную пару. Игроки остаются в комнате")
+    void manageOccupiedPair() {
+        var host = register("TeamHost");
+        var guest = register("TeamGuest");
+        var id = api.post("/api/v2/room", host.token(), Map.of("name","Игра","capacity",6)).text("/room/roomId");
+        var root = "/api/v2/room/" + id;
+        var a = createTeam(id, host, "Лисы");
+        createTeam(id, host, "Волки");
+        assertThat(api.put(root + "/players/me", guest.token(), Map.of()).status()).isEqualTo(200);
+        joinTeam(id, host, a);
+        joinTeam(id, guest, a);
+        var path = root + "/teams/" + a;
+        var name = Map.of("name", "Белые   совы");
+        assertThat(api.put(path, guest.token(), name).status()).isEqualTo(403);
+        assertThat(api.send("DELETE", path, guest.token(), null, Map.of()).status()).isEqualTo(403);
+        assertThat(api.put(path, host.token(), Map.of("name","волки")).status()).isEqualTo(409);
+        assertThat(api.put(path, host.token(), name).status()).isEqualTo(204);
+        var updated = api.get(root, guest.token());
+        assertThat(updated.text("/teams/0/name")).isEqualTo("Белые совы");
+        assertThat(updated.at("/teams/0/memberUids").size()).isEqualTo(2);
+        assertThat(api.send("DELETE", path, host.token(), null, Map.of()).status()).isEqualTo(204);
+        var after = api.get(root, guest.token());
+        assertThat(after.at("/teams").size()).isEqualTo(1);
+        assertThat(after.at("/players").size()).isEqualTo(2);
+        assertThat(after.raw()).doesNotContain(a);
+    }
+
+    @Test
     @DisplayName("Актуальное согласие читается повторно из того же профиля")
     void approvalPersists() {
         var p = register("AccountOne");

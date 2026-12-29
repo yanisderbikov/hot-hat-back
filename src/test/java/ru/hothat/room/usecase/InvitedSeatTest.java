@@ -59,4 +59,48 @@ class InvitedSeatTest {
         assertEquals(List.of("1","2"), draw.membersByTeam().get("a"));
         assertEquals(List.of("3","4"), draw.membersByTeam().get("b"));
     }
+
+    @Test void leavingTestGuestRestoresOriginalBotSeatAndLoadout() {
+        var read = mock(GetterRoom.class);
+        var write = mock(SaverRoom.class);
+        var seats = new RoomSeats(read, write, null);
+        var room = Room.builder().id("test").phase("setup").isTestRoom(true).build();
+        var data = java.util.Map.of("teamId", "a", "memeLoadout", List.of("test"));
+        room.getTestBotRuntime().put(RoomSeats.REPLACEMENTS, java.util.Map.of("guest",
+                java.util.Map.of("marker", "bot", "reservation", data)));
+        var team = RoomTeam.builder().teamId("a").memberUids(List.of("host","guest")).secondSeatUid("guest").build();
+        when(read.getTeams("test")).thenReturn(List.of(team));
+        seats.releaseOnDeparture(room, "guest");
+        assertEquals(List.of("host","bot"), team.getMemberUids());
+        assertEquals("bot", team.getSecondSeatUid());
+        assertEquals(java.util.Map.of("bot",data), room.getTestBotRuntime().get("__releasedBotSeats"));
+        assertFalse(room.getTestBotRuntime().containsKey(RoomSeats.REPLACEMENTS));
+    }
+
+    @Test void dissolvingMixedPairPreservesHumanAndRemovesBotAndReservation() {
+        var read = mock(GetterRoom.class);
+        var write = mock(SaverRoom.class);
+        var guard = mock(RoomAccessGuard.class);
+        var user = new ru.hothat.config.HotHatUser("host","","",false,false,false);
+        var room = Room.builder().id("r").phase("setup").isTestRoom(true).teamOrder(List.of("a","b"))
+                .testBotIds(List.of("bot","next")).build();
+        room.getTestBotRuntime().put("__releasedBotSeats", java.util.Map.of("x",java.util.Map.of("teamId","a")));
+        var team = RoomTeam.builder().teamId("a").build();
+        var other = RoomTeam.builder().teamId("b").order(1).build();
+        var human = RoomPlayer.builder().uid("host").teamId("a").build();
+        var bot = RoomPlayer.builder().uid("bot").teamId("a").isTestBot(true).build();
+        when(guard.requireHostRoomForWrite(user,"r")).thenReturn(room);
+        when(read.getTeam("r","a")).thenReturn(java.util.Optional.of(team));
+        when(read.getTeams("r")).thenReturn(List.of(other));
+        when(read.getPlayers("r")).thenReturn(List.of(human,bot));
+        new DeleteRoomTeamUseCase(guard,read,write).run(user,"r","a");
+        assertNull(human.getTeamId());
+        verify(write).savePlayer(human);
+        verify(write).deletePlayer("r","bot");
+        verify(write, never()).deletePlayer("r","host");
+        assertEquals(List.of("b"),room.getTeamOrder());
+        assertEquals(List.of("next"),room.getTestBotIds());
+        assertEquals(0, other.getOrder().intValue());
+        assertFalse(room.getTestBotRuntime().containsKey("__releasedBotSeats"));
+    }
 }

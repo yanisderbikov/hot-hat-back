@@ -39,12 +39,16 @@ public class GameNeuroController {
         @RequestParam boolean consent,@RequestPart MultipartFile video) throws IOException {
         service.enroll(user,roomId,consent,video); return ResponseEntity.noContent().build();
     }
-    public record Preparation(int gameNumber,boolean consent,String claimId){}
+    public record Preparation(int gameNumber,boolean consent,String claimId,boolean manualStart,boolean release){}
     @PostMapping("/{roomId}/neuro/preparation")
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     public Map<String,Object> prepare(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId,
             @RequestBody Preparation request){
-        return service.prepare(user,roomId,request.gameNumber(),request.consent(),request.claimId());
+        if(request.release()){
+            service.releasePreparation(user,roomId,request.gameNumber(),request.claimId());
+            return Map.of("released",true);
+        }
+        return service.prepare(user,roomId,request.gameNumber(),request.consent(),request.claimId(),request.manualStart());
     }
     @PostMapping(value="/{roomId}/neuro/preparation/media",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")

@@ -30,6 +30,7 @@ import ru.hothat.room.api.dto.RoomTeamMembershipResponseDTO;
 import ru.hothat.room.api.dto.RoomTeamResponseDTO;
 import ru.hothat.room.usecase.CreateRoomTeamUseCase;
 import ru.hothat.room.usecase.DeleteRoomTeamUseCase;
+import ru.hothat.room.usecase.RenameRoomTeamUseCase;
 import ru.hothat.room.usecase.DrawRoomTeamsUseCase;
 import ru.hothat.room.usecase.JoinRoomTeamUseCase;
 import ru.hothat.room.usecase.LeaveRoomTeamUseCase;
@@ -44,15 +45,7 @@ import ru.hothat.room.usecase.LeaveRoomTeamUseCase;
  * команды и строку каждого её участника — до четырёх чтений на одно нажатие, —
  * и всё равно оставались уговором: составы писались прямой записью документа.
  *
- * <p>Уровень прав у класса один: любой участник комнаты. Составы в комнате
- * незнакомых людей собирают все вместе, и жеребьёвка намеренно не хозяйская
- * ({@code app-core.js:11843}) — право пересадить всех не должно принадлежать
- * одному.
- *
- * <p>Отсюда и {@code members/me} в путях: посадить в команду чужого нельзя, и
- * адреса для этого не существует.
- *
- * <p>Старые пути пока живы: фронтенд переедет на эти маршруты отдельно.
+ * <p>Переименовать или распустить пару может только администратор комнаты до старта.
  */
 @Validated
 @RestController
@@ -65,6 +58,7 @@ public class RoomTeamController {
 
     private final CreateRoomTeamUseCase createTeam;
     private final DeleteRoomTeamUseCase deleteTeam;
+    private final RenameRoomTeamUseCase renameTeam;
     private final JoinRoomTeamUseCase joinTeam;
     private final LeaveRoomTeamUseCase leaveTeam;
     private final DrawRoomTeamsUseCase drawTeams;
@@ -86,15 +80,33 @@ public class RoomTeamController {
         return ResponseEntity.status(HttpStatus.CREATED).body(createTeam.run(user, roomId, request));
     }
 
+    @Operation(summary = "Переименовать команду",
+            description = "Администратор меняет название без изменения мест и очереди хода.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "Команда переименована"),
+            @ApiResponse(responseCode = "403", description = "HOST_ONLY — нужен администратор комнаты", content = @Content),
+            @ApiResponse(responseCode = "404", description = "ROOM_TEAM_NOT_FOUND: команды нет", content = @Content),
+            @ApiResponse(responseCode = "409", description = "ROOM_TEAM_NAME_TAKEN или ROOM_SETUP_ONLY", content = @Content)})
+    @PutMapping("/{teamId}")
+    public ResponseEntity<Void> renameRoomTeam(
+            @AuthenticationPrincipal HotHatUser user,
+            @Parameter(description = "Игровая комната", example = "hat-0f3a9c1d7b2e5480")
+            @PathVariable @RoomId String roomId,
+            @Parameter(description = "Команда внутри комнаты", example = "team-9f3a2b1c7d8e0f4a")
+            @PathVariable @Pattern(regexp = "^[A-Za-z0-9_-]{1,80}$", message = "Некорректная команда.")
+            String teamId,
+            @Valid @RequestBody CreateRoomTeamRequestDTO request) {
+        renameTeam.run(user, roomId, teamId, request.name());
+        return ResponseEntity.noContent().build();
+    }
+
     @Operation(summary = "Распустить команду",
-            description = "Только пустую: живые игроки сначала выходят сами. Мёртвым место не "
-                    + "держат — вычищать их отдельной кнопкой было бы лишним шагом.")
+            description = "До начала игры администратор может распустить любую команду. Люди остаются в комнате без команды, боты покидают её.")
     @ApiResponses({
             @ApiResponse(responseCode = "204", description = "Команда распущена"),
-            @ApiResponse(responseCode = "404", description = "ROOM_TEAM_NOT_FOUND: команды нет",
-                    content = @Content),
-            @ApiResponse(responseCode = "409", description = "ROOM_SETUP_ONLY: партия уже началась; "
-                    + "TEAM_NOT_EMPTY: в команде есть живые игроки", content = @Content)})
+            @ApiResponse(responseCode = "403", description = "HOST_ONLY — нужен администратор комнаты", content = @Content),
+            @ApiResponse(responseCode = "404", description = "ROOM_TEAM_NOT_FOUND: команды нет", content = @Content),
+            @ApiResponse(responseCode = "409", description = "ROOM_SETUP_ONLY — изменение состава недоступно", content = @Content)})
     @DeleteMapping("/{teamId}")
     public ResponseEntity<Void> delete(
             @AuthenticationPrincipal HotHatUser user,

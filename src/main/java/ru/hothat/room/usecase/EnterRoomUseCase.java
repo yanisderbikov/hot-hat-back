@@ -177,6 +177,10 @@ public class EnterRoomUseCase {
             Map<String,Object> runtime = new LinkedHashMap<>(savedRuntime);
             Map<String,Object> pending = new LinkedHashMap<>(openSlots);
             pending.remove(claimedBotUid);
+            // Keep the original marker for a later exit without booking a second seat.
+            var replacements = new LinkedHashMap<>(Json.map(runtime.get(RoomSeats.REPLACEMENTS)));
+            replacements.put(user.uid(), Map.of("marker", claimedBotUid, "reservation", claimData));
+            runtime.put(RoomSeats.REPLACEMENTS, replacements);
             if (pending.isEmpty()) runtime.remove(ReleaseTestBotSeatUseCase.RESERVED_SLOTS);
             else runtime.put(ReleaseTestBotSeatUseCase.RESERVED_SLOTS, pending);
             room.setTestBotRuntime(runtime);

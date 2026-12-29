@@ -11,28 +11,15 @@ import ru.hothat.model.room.RoomPlayer;
 import ru.hothat.model.room.RoomTeam;
 import ru.hothat.repository.GetterRoom;
 import ru.hothat.repository.SaverRoom;
-import ru.hothat.room.domain.RoomPhase;
-import ru.hothat.room.domain.RoomSeatingPolicy;
+import ru.hothat.testbot.usecase.ReleaseTestBotSeatUseCase;
+import ru.hothat.util.Json;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
-/**
- * Распустить команду.
- *
- * <p>Переезд {@code deleteTeam()} ({@code app-core.js:12723}). Клиентская
- * транзакция читала состав команды, затем строку каждого её участника, чтобы
- * узнать, жив ли он, — до двух чтений на команду поверх чтения комнаты. Здесь
- * живость считается по одной выборке мест, а порог берётся из общего правила.
- *
- * <p>Распустить можно только пустую команду: иначе двое оказались бы в партии
- * без места, а очередь ходов — с командой без игроков. «Пустая» здесь значит
- * «без живых»: держать место за человеком, чья вкладка закрылась полчаса
- * назад, нечестно, а вычищать его отдельной кнопкой — лишний шаг.
- *
- * <p>Мёртвым участникам, если они всё же вернутся, команда обнуляется здесь же:
- * их строка не должна ссылаться на распущенную.
- */
+/** Распустить пару до старта, сохранив участие людей в комнате. */
 @Service
 @RequiredArgsConstructor
 public class DeleteRoomTeamUseCase {
@@ -40,37 +27,53 @@ public class DeleteRoomTeamUseCase {
     private final RoomAccessGuard roomAuthz;
     private final GetterRoom getterRoom;
     private final SaverRoom saverRoom;
-    private final RoomSeats roomSeats;
 
     @PreAuthorize("hasRole('USER')")
     @Transactional
     public void run(HotHatUser user, String roomId, String teamId) {
-        Room room = roomAuthz.requireRoomForWrite(roomId);
+        Room room = roomAuthz.requireHostRoomForWrite(user, roomId);
         roomAuthz.requireMember(user, roomId);
-        RoomTeam team = getterRoom.getTeam(roomId, teamId)
+        if (!"setup".equals(room.getPhase()) || Boolean.TRUE.equals(room.getRanked())) {
+            throw ApiException.of("ROOM_SETUP_ONLY", 409);
+        }
+        getterRoom.getTeam(roomId, teamId)
                 .orElseThrow(() -> ApiException.of("ROOM_TEAM_NOT_FOUND", 404));
 
-        long now = System.currentTimeMillis();
-        List<RoomPlayer> alive = roomSeats.alivePlayers(roomId, now);
-        int aliveMembers = (int) alive.stream()
-                .filter(player -> teamId.equals(player.getTeamId()))
-                .count();
-        RoomSeatingPolicy.refuseTeamDeletion(RoomPhase.fromWire(room.getPhase()), aliveMembers)
-                .ifPresent(refusal -> {
-                    throw RoomRefusals.of(refusal);
-                });
-
+        var ids = new ArrayList<>(room.getTestBotIds() == null ? List.<String>of() : room.getTestBotIds());
+        Map<String,Object> runtime = new LinkedHashMap<>(
+                room.getTestBotRuntime() == null ? Map.of() : room.getTestBotRuntime());
         for (RoomPlayer player : getterRoom.getPlayers(roomId)) {
-            if (teamId.equals(player.getTeamId())) {
+            if (!teamId.equals(player.getTeamId())) continue;
+            if (Boolean.TRUE.equals(player.getIsTestBot())) {
+                ids.remove(player.getUid());
+                runtime.remove(player.getUid());
+                saverRoom.deletePlayer(roomId, player.getUid());
+            } else {
                 player.setTeamId(null);
                 saverRoom.savePlayer(player);
             }
         }
+        String reserved = ReleaseTestBotSeatUseCase.RESERVED_SLOTS;
+        var released = new LinkedHashMap<>(Json.map(runtime.get(reserved)));
+        released.values().removeIf(seat -> teamId.equals(Json.map(seat).get("teamId")));
+        if (released.isEmpty()) runtime.remove(reserved);
+        else runtime.put(reserved, released);
+        room.setTestBotRuntime(runtime);
+        room.setTestBotIds(ids);
         saverRoom.deleteTeam(roomId, teamId);
 
         List<String> order = new ArrayList<>(
                 room.getTeamOrder() == null ? List.<String>of() : room.getTeamOrder());
-        order.remove(team.getTeamId());
+        order.remove(teamId);
+        for (RoomTeam remaining : getterRoom.getTeams(roomId)) {
+            int index = order.indexOf(remaining.getTeamId());
+            if (index >= 0 && !Integer.valueOf(index).equals(remaining.getOrder())) {
+                remaining.setOrder(index);
+                saverRoom.saveTeam(remaining);
+            }
+        }
+        if (teamId.equals(room.getCurrentTeamId())) room.setCurrentTeamId(null);
+        room.setLastActivityAt(System.currentTimeMillis());
         room.setTeamOrder(order);
         saverRoom.save(room);
     }

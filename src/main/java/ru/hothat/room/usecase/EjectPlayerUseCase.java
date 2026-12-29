@@ -31,6 +31,8 @@ public class EjectPlayerUseCase {
     private final RoomAccessGuard roomAuthz;
     private final SaverRoom saverRoom;
     private final RoomSeats roomSeats;
+    private final ru.hothat.testbot.usecase.ReleaseTestBotSeatUseCase scriptedBots;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     @PreAuthorize("hasRole('USER')")
     @Transactional
@@ -42,7 +44,13 @@ public class EjectPlayerUseCase {
         if (!RoomPhase.fromWire(room.getPhase()).isSetup()) {
             throw ApiException.of("GAME_ALREADY_STARTED", 409);
         }
-        roomSeats.removeFromTeams(roomId, targetUid);
+        if (Boolean.TRUE.equals(room.getIsTestRoom()) && room.getTestBotIds() != null
+                && room.getTestBotIds().contains(targetUid)) {
+            scriptedBots.releaseByHost(user, roomId, targetUid);
+            return;
+        }
+        roomSeats.releaseOnDeparture(room, targetUid);
+        events.publishEvent(new ru.hothat.room.spi.RoomPlayerLeft(roomId, targetUid));
         saverRoom.deletePlayer(roomId, targetUid);
         saverRoom.deleteSpectator(roomId, targetUid);
     }

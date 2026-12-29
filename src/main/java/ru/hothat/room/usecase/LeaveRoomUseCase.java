@@ -36,6 +36,7 @@ public class LeaveRoomUseCase {
     private final RoomAccessGuard roomAuthz;
     private final SaverRoom saverRoom;
     private final RoomSeats roomSeats;
+    private final org.springframework.context.ApplicationEventPublisher events;
     private final RoomJanitorPort janitor;
 
     @PreAuthorize("hasRole('USER')")
@@ -44,11 +45,12 @@ public class LeaveRoomUseCase {
         Room room = roomAuthz.requireRoomForWrite(roomId);
         roomAuthz.requireMember(user, roomId);
 
-        Optional<RoomTeam> leftTeam = roomSeats.removeFromTeams(roomId, user.uid());
+        Optional<RoomTeam> leftTeam = roomSeats.releaseOnDeparture(room, user.uid());
         if (!RoomPhase.fromWire(room.getPhase()).isSetup()) {
             roomSeats.removeFromFrozenRoster(room, user.uid());
             saverRoom.save(room);
         }
+        events.publishEvent(new ru.hothat.room.spi.RoomPlayerLeft(roomId, user.uid()));
         saverRoom.deletePlayer(roomId, user.uid());
         saverRoom.deleteSpectator(roomId, user.uid());
 

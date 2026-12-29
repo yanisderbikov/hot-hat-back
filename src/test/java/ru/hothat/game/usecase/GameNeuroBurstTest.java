@@ -111,10 +111,23 @@ class GameNeuroBurstTest {
             when(session.state()).thenReturn(classic);
             assertThrows(ApiException.class,()->service.prepare(target,room,1,true,lease));
             when(session.state()).thenReturn(state);
+            if(mixed){
+                var owner=new HotHatUser(target.uid(),"owner@example.org","",true,true,false);
+                ReflectionTestUtils.setField(service,"primaryOwnerEmail","OWNER@example.org");
+                assertEquals(true,service.prepare(owner,room,1,true,lease).get("manual"));
+                assertEquals(false,service.prepare(owner,room,1,false,lease).get("claimed"));
+            }
             assertEquals(false,service.prepare(target,room,1,false,lease).get("claimed"));
             assertThrows(ApiException.class,()->service.saveSample(target,room,1,lease,media,voice));
             assertThrows(ApiException.class,()->service.prepare(target,room,2,true,lease));
-            assertEquals(true,service.prepare(target,room,1,true,lease).get("claimed"));
+            String old=UUID.randomUUID().toString();
+            var delegate=new HotHatUser(target.uid(),"second@example.org","",true,true,false);
+            assertEquals(true,service.prepare(delegate,room,1,true,old).get("claimed"));
+            service.playerLeft(new ru.hothat.room.spi.RoomPlayerLeft(room,target.uid()));
+            var primary=new HotHatUser(target.uid(),"owner@example.org","",true,true,false);
+            assertEquals(true,service.prepare(primary,room,1,true,lease,mixed).get("claimed"));
+            service.releasePreparation(target,room,1,old);
+            assertThrows(ApiException.class,()->service.saveSample(target,room,1,old,media,voice));
             assertEquals(false,service.prepare(target,room,1,true,UUID.randomUUID().toString()).get("claimed"));
             assertEquals(true,service.prepare(target,room,1,false,lease).get("splitVoice"));
             if(!mixed)service.saveSample(target,room,1,lease,media,voice);

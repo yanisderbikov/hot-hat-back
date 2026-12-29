@@ -41,6 +41,7 @@ public class GameNeuroService {
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
+    @Value("${hot-hat.owner-email:}") private String primaryOwnerEmail = "";
     @Value("${NEURO_GAME_ENABLED:true}") private boolean enabled;
     @Value("${NEURO_GAME_MAX_ORDERS_PER_DAY:0}") private int maxOrdersPerDay;
     // Explicitly requested, manual-only mixed bot rehearsal; regular matches retain their gate.
@@ -115,10 +116,37 @@ public class GameNeuroService {
         requireAvailable(s);
     }
     @Transactional
+    public void releasePreparation(HotHatUser user,String room,int game,String claimId){
+        // Serialize with publication. A pagehide from an older tab cannot revoke the new take.
+        matches.open(room);
+        db.update("""
+            UPDATE neuro_game_consent SET prepare_claim=NULL,prepare_until=NULL
+            WHERE room_id=? AND game_number=? AND player_uid=? AND prepare_claim=?
+            """,room,game,user.uid(),validId(claimId));
+    }
+
+    @org.springframework.context.event.EventListener
+    public void playerLeft(ru.hothat.room.spi.RoomPlayerLeft event){
+        db.update("""
+            UPDATE neuro_game_consent SET prepare_claim=NULL,prepare_until=NULL
+            WHERE room_id=? AND player_uid=? AND prepare_claim IS NOT NULL
+            """,event.roomId(),event.uid());
+    }
+
+    @Transactional
     public Map<String,Object> prepare(HotHatUser user,String room,int game,boolean allow,String claimId){
+        return prepare(user,room,game,allow,claimId,false);
+    }
+
+    @Transactional
+    public Map<String,Object> prepare(HotHatUser user,String room,int game,boolean allow,String claimId,boolean manualStart){
         MatchState s=matches.open(room).state();
         checkPreparation(user,s,game);
         String uid=user.uid();
+        if(s.isTestRoom() && user.owner() && !primaryOwnerEmail.isBlank()
+                && primaryOwnerEmail.trim().equalsIgnoreCase(user.emailLower()) && !manualStart){
+            return Map.of("manual",true,"ready",sample(room,game,uid)!=null,"consent",false,"claimed",false);
+        }
         if(allow && !mediaPermissions.acceptedMedia(uid)) throw ApiException.of("NEURO_GAME_CONSENT_REQUIRED",403);
         if(allow)db.update("""
             INSERT INTO neuro_game_consent(room_id,game_number,player_uid,prepare_at) VALUES (?,?,?,now())

@@ -188,13 +188,46 @@ public class RoomSeats {
      * продолжало бы получать ходы.
      */
     public Optional<RoomTeam> removeFromTeams(String roomId, String uid) {
+        return removeFromTeams(roomId, uid, null);
+    }
+
+    static final String REPLACEMENTS = "__testSeatOrigins";
+
+    Optional<RoomTeam> releaseOnDeparture(Room room, String uid) {
+        if (!Boolean.TRUE.equals(room.getIsTestRoom()) || !"setup".equals(room.getPhase())) {
+            return removeFromTeams(room.getId(), uid);
+        }
+        var runtime = new LinkedHashMap<>(Json.map(room.getTestBotRuntime()));
+        var origins = new LinkedHashMap<>(Json.map(runtime.get(REPLACEMENTS)));
+        var original = Json.map(origins.remove(uid));
+        String marker = Json.str(original.get("marker"));
+        if (marker.isBlank()) return removeFromTeams(room.getId(), uid);
+        String key = ru.hothat.testbot.usecase.ReleaseTestBotSeatUseCase.RESERVED_SLOTS;
+        var slots = new LinkedHashMap<>(Json.map(runtime.get(key)));
+        boolean available = !slots.containsKey(marker) && getterRoom.getPlayer(room.getId(), marker).isEmpty();
+        var removed = removeFromTeams(room.getId(), uid, available ? marker : null);
+        if (available && removed.isPresent()) {
+            var reservation = new LinkedHashMap<>(Json.map(original.get("reservation")));
+            reservation.put("teamId", removed.get().getTeamId());
+            slots.put(marker, reservation);
+            runtime.put(key, slots);
+        }
+        if (origins.isEmpty()) runtime.remove(REPLACEMENTS);
+        else runtime.put(REPLACEMENTS, origins);
+        room.setTestBotRuntime(runtime);
+        saverRoom.save(room);
+        return removed;
+    }
+
+    private Optional<RoomTeam> removeFromTeams(String roomId, String uid, String marker) {
         RoomTeam changed = null;
         for (RoomTeam team : getterRoom.getTeams(roomId)) {
             List<String> members = team.getMemberUids() == null ? List.of() : team.getMemberUids();
             if (members.contains(uid)) {
                 List<String> kept = new ArrayList<>(members);
-                kept.remove(uid);
-                if (uid.equals(team.getSecondSeatUid())) team.setSecondSeatUid(null);
+                if (marker == null) kept.remove(uid);
+                else kept.set(kept.indexOf(uid), marker);
+                if (uid.equals(team.getSecondSeatUid())) team.setSecondSeatUid(marker);
                 team.setMemberUids(kept);
                 saverRoom.saveTeam(team);
                 changed = team;
