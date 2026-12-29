@@ -74,7 +74,7 @@ public final class MatchSession {
             if (p.getTeamId() != null && !p.getTeamId().isBlank() && state.getTeamOrder().contains(p.getTeamId())) continue;
             saverRoom.saveSpectator(ru.hothat.model.room.RoomSpectator.builder()
                     .roomId(room.getId()).uid(p.getUid()).name(p.getName()).avatarDataUrl(p.getAvatarDataUrl())
-                    .joinedAt(java.time.Instant.ofEpochMilli(now)).role("spectator").preview(false)
+                    .joinedAt(java.time.Instant.ofEpochMilli(now)).role("bench").preview(false)
                     .lastSeenAt(p.getLastSeenAt() == null ? now : p.getLastSeenAt()).build());
             saverRoom.deletePlayer(room.getId(), p.getUid());
         }

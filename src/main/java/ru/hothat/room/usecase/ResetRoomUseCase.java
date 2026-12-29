@@ -113,6 +113,19 @@ public class ResetRoomUseCase {
             room.setRankedTeamSlots(new java.util.HashMap<>());
             room.setRankedTeamAssignments(new java.util.HashMap<>());
         }
+        if (finished) {
+            // Restore only former players, never spectators who chose to watch.
+            for (var viewer : getterRoom.getSpectators(roomId)) {
+                if (!"bench".equals(viewer.getRole()) || Boolean.TRUE.equals(viewer.getPreview())) continue;
+                if (getterRoom.getPlayer(roomId, viewer.getUid()).isEmpty()) {
+                    saverRoom.savePlayer(RoomPlayer.builder().roomId(roomId).uid(viewer.getUid())
+                            .name(viewer.getName()).avatarDataUrl(viewer.getAvatarDataUrl())
+                            .joinedAt(viewer.getJoinedAt()).lastSeenAt(viewer.getLastSeenAt())
+                            .cameraEnabled(false).microphoneEnabled(false).build());
+                }
+                saverRoom.deleteSpectator(roomId, viewer.getUid());
+            }
+        }
         roomMatchState.clear(room, teams.stream().map(RoomTeam::getTeamId).toList());
         saverRoom.save(room);
         return new RoomSetupResponseDTO(projections.room(room), projections.teams(teams),

@@ -102,7 +102,7 @@ public class SendRoomInviteUseCase {
             var team = getterRoom.getTeam(roomId, request.teamId())
                     .orElseThrow(() -> ApiException.of("ROOM_TEAM_NOT_FOUND", 404));
             if (!RoomSeats.free(team, getterRoom.getPlayers(roomId), request.seatIndex(), now)) {
-                throw ApiException.of("ROOM_TEAM_FULL", 409);
+                throw ApiException.of("TEAM_IS_FULL", 409);
             }
             text += " · " + team.getName() + " · место " + (request.seatIndex() + 1);
         }

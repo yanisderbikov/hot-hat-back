@@ -58,6 +58,7 @@ public class AcceptRoomInviteUseCase {
     private final RoomInvites roomInvites;
     private final RoomSeats roomSeats;
     private final RoomProjections projections;
+    private final EnterRoomUseCase enterRoom;
 
     @PreAuthorize("hasRole('USER')")
     @Transactional
@@ -75,6 +76,26 @@ public class AcceptRoomInviteUseCase {
             throw refusal(state);
         }
 
+        if (Boolean.TRUE.equals(room.getIsTestRoom())) {
+            // Reuse the test-room reservation transaction including the released bot's loadout.
+            String bot = null;
+            if (invite.getTargetTeamId() != null) {
+                var team = getterRoom.getTeam(room.getId(), invite.getTargetTeamId()).orElse(null);
+                if (team != null && team.getMemberUids() != null) {
+                    var ids = team.getMemberUids();
+                    var reserved = ru.hothat.util.Json.map(ru.hothat.util.Json.map(room.getTestBotRuntime())
+                            .get(ru.hothat.testbot.usecase.ReleaseTestBotSeatUseCase.RESERVED_SLOTS));
+                    int index = invite.getSeatIndex() == null ? 0 : invite.getSeatIndex();
+                    if (index < ids.size() && reserved.containsKey(ids.get(index))) bot = ids.get(index);
+                    else bot = ids.stream().filter(reserved::containsKey).findFirst().orElse(null);
+                }
+            }
+            var entered = enterRoom.run(user, room.getId(), new ru.hothat.room.api.dto.EnterRoomRequestDTO(true, bot));
+            accept(invite, user.uid());
+            return new AcceptedRoomInviteResponseDTO(roomInvites.describe(user.uid(), invite, room,
+                    armory.loadout(user.uid()).size(), now), entered.room(), entered.seat());
+        }
+
         List<String> loadout = armory.requireLoadout(user.uid());
         PlayerCardPort.Card card = cards.card(user.uid()).orElse(null);
         refuseByRoomRules(room, card, user.uid(), now);
@@ -85,18 +106,21 @@ public class AcceptRoomInviteUseCase {
         // Both checks run while holding the room lock. Retrying acceptance
         // after a manual move must never undo the player's own choice.
         roomSeats.assignInvite(room, seated.player(), invite.getTargetTeamId(), invite.getSeatIndex(), now);
+        accept(invite, user.uid());
+        return new AcceptedRoomInviteResponseDTO(
+                roomInvites.describe(user.uid(), invite, room, loadout.size(), now),
+                projections.room(room),
+                projections.seat(seated.player(), now));
+    }
+
+    private void accept(RoomInvite invite, String uid) {
         invite.setStatus("accepted");
         invite.setAcceptedAt(Instant.now());
         saverSocial.saveRoomInvite(invite);
         // Строка входящих принадлежит переписке, а не комнате: гасит карточку
         // её владелец. Иначе она осталась бы вечно «ждёт ответа», а у значка
         // оказалось бы два писателя из разных областей.
-        chat.markRoomInviteAccepted(user.uid(), invite.getId());
-
-        return new AcceptedRoomInviteResponseDTO(
-                roomInvites.describe(user.uid(), invite, room, loadout.size(), now),
-                projections.room(room),
-                projections.seat(seated.player(), now));
+        chat.markRoomInviteAccepted(uid, invite.getId());
     }
 
     /**

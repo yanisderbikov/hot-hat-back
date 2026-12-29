@@ -277,7 +277,7 @@ public class RoomSeats {
         for (RoomPlayer other : players) {
             if (selected.getTeamId().equals(other.getTeamId())) members.add(other.getUid());
         }
-        if (members.size() >= 2) throw ApiException.of("ROOM_TEAM_FULL", 409);
+        if (members.size() >= 2) throw ApiException.of("TEAM_IS_FULL", 409);
         members.add(Math.min(seat, members.size()), player.getUid());
         selected.setSecondSeatUid(seat == 1 ? player.getUid() : members.size() > 1 ? members.get(1) : null);
         selected.setMemberUids(members);

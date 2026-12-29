@@ -165,6 +165,7 @@ public class EnterRoomUseCase {
             int at = members.indexOf(claimedBotUid);
             if (at < 0) throw ApiException.of("TEST_BOT_SLOT_UNAVAILABLE", 409);
             members.set(at, user.uid());
+            freedTeam.setSecondSeatUid(members.size() == 2 ? members.get(1) : null);
             freedTeam.setMemberUids(members);
             saverRoom.saveTeam(freedTeam);
             seated.player().setTeamId(freedTeam.getTeamId());
@@ -179,7 +180,12 @@ public class EnterRoomUseCase {
             room.setTestBotRuntime(runtime);
         } else if (phase.isSetup()) {
             boolean autoAssign = request != null && request.autoAssignTeamOrDefault();
-            assignTeamIfNeeded(room, seated.player(), autoAssign, players, now);
+            if (autoAssign && !testRoom && !Boolean.TRUE.equals(room.getRanked())
+                    && !Boolean.TRUE.equals(room.getManagedMatchmaking()) && !seatExists) {
+                roomSeats.assignInvite(room, seated.player(), null, null, now);
+            } else {
+                assignTeamIfNeeded(room, seated.player(), autoAssign, players, now);
+            }
         }
         // Живой вход отодвигает уборщика: комната, в которую только что вошли,
         // не должна попасть под общий проход как брошенная.

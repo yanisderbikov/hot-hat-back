@@ -120,7 +120,11 @@ public class RoomVideoTokens {
     public Issued forSpectator(HotHatUser user, String roomId, String previewSession) {
         String id = Ids.requireRoomId(roomId);
         Room room = requireOpenRoom(id);
-        if (Boolean.TRUE.equals(room.getIsPrivate())) {
+        // Only a player moved to the audience by match start keeps access
+        // inside a private room. A lobby preview must never get this token.
+        if (Boolean.TRUE.equals(room.getIsPrivate()) && (previewSession != null ||
+                getterRoom.getSpectator(id, user.uid()).filter(s -> "bench".equals(s.getRole())
+                        && !Boolean.TRUE.equals(s.getPreview())).isEmpty())) {
             throw ApiException.of("PRIVATE_ROOM_NOT_WATCHABLE", 403);
         }
         RoomSpectator seat = getterRoom.getSpectator(id, user.uid())

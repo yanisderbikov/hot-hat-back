@@ -6,7 +6,6 @@ import ru.hothat.model.social.RoomInvite;
 import ru.hothat.room.api.dto.RoomInviteState;
 import ru.hothat.room.api.dto.RoomInviteStatusView;
 import ru.hothat.room.domain.RoomPhase;
-import ru.hothat.sabotage.spi.SabotageArmoryPort;
 
 /**
  * Живо ли приглашение в комнату — и что об этом сказать спрашивающему.
@@ -84,8 +83,8 @@ public class RoomInvites {
         String roomName = room != null && room.getName() != null && !room.getName().isBlank()
                 ? room.getName()
                 : (invite.getRoomName() == null ? "Комната" : invite.getRoomName());
-        Boolean loadoutReady = recipientLoadoutCount == null
-                ? null : recipientLoadoutCount >= SabotageArmoryPort.LOADOUT_SIZE;
+        // Memes are selected during play. Old clients still use this as an admission gate.
+        Boolean loadoutReady = recipientLoadoutCount == null ? null : Boolean.TRUE;
         return new RoomInviteStatusView(invite.getId(), state, state.available(),
                 invite.getRoomId(), roomName, loadoutReady, recipientLoadoutCount);
     }

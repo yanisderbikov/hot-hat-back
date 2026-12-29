@@ -11,6 +11,7 @@ import ru.hothat.profile.spi.MediaPermissions;
 
 import java.util.List;
 
+@SecurityRequirements
 @RestController
 @Tag(name = "Profile · согласия")
 public class MediaTermsController {
