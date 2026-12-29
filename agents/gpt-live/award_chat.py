@@ -22,7 +22,7 @@ def target(text, cast):
     hits = []
     for b in cast:
         name = b["name"].split(" ")[0].lower()
-        stem = name.rstrip("а") if len(name)>4 else name
+        stem = name[:-1] if name.endswith("а") and len(name)>4 else name
         hit = re.search(r"\b"+re.escape(stem)+r"(?:а|у|е|и|ы|ой|ом|чик|ка|я)?\b", text)
         if hit:
             hits.append((hit.start(), b["uid"]))
@@ -38,8 +38,9 @@ def stage(state, uid, left, done):
     if uid not in cast or left<=0:
         return None
     index = cast.index(uid)
-    if left<=16.5:
-        if "bye" not in done and left <= 16.5 - index*min(3,14/len(cast)):
+    goodbye_window=min(16.5,1.5+3*state.get("awardSeatCount",len(cast)))
+    if left<=goodbye_window:
+        if "bye" not in done and (index==0 or left<=goodbye_window-index*2.8):
             return "bye","Коротко попрощайся со всеми. В своём стиле скажи, что идёшь спать. До четырёх слов."
         return None
     if 44<left<56-index*1.7 and "hello" not in done:
@@ -109,7 +110,7 @@ async def conversation(ctx, game, initial, session, voice, grant, uid, usage):
         say.put_nowait((now,phrase,addressed))
     def delta(event):
         if grant.audible(time.monotonic()):
-            spoken.append(event.text)
+            spoken.append(str(getattr(event,"text","") or ""))
     def subscribe(track,pub,peer):
         if peer.identity not in allowed or pub.source!=rtc.TrackSource.SOURCE_MICROPHONE:
             return
@@ -196,7 +197,10 @@ async def conversation(ctx, game, initial, session, voice, grant, uid, usage):
                             if peers:await ctxroom.local_participant.publish_data(msg.encode(),reliable=True,
                                                 topic="hh-award-line",destination_identities=peers)
                         except Exception:pass
-                    if kind=="bye":break
+                    if kind=="bye":
+                        # Allow already released audio frames to reach listeners.
+                        await asyncio.sleep(min(.25,max(0,grant.end-time.monotonic())))
+                        break
                 elif now>=hold:
                     if await floor("hold"):
                         grant.until=now+1.55
@@ -230,14 +234,14 @@ async def conversation(ctx, game, initial, session, voice, grant, uid, usage):
             now=time.monotonic()
             left=grant.end-now
             cue=None
-            if left>16.5 and not say.empty():
+            if left>min(16.5,1.5+3*state.get("awardSeatCount",len(cast))) and not say.empty():
                 at,text,who=say.get_nowait()
                 if now-at<4.2:
                     if now-grant.human<.38 or (who=="*" and now-at<.17):
                         say.put_nowait((at,text,who))
                     else:
                         cue=("named" if who==uid else "reply","Ответь по смыслу последнего обращения к тебе одной короткой фразой. Никаких объявлений.")
-            elif now-grant.human>(.26 if left<=16.5 else 1.35):
+            elif now-grant.human>(.36 if left<=16.5 else 1.35):
                 cue=stage(state,uid,left,done)
             if cue and now-last_prompt>.18:
                 kind,instructions=cue
@@ -275,7 +279,8 @@ async def conversation(ctx, game, initial, session, voice, grant, uid, usage):
         grant.kind=""
         stopped.set()
         ctxroom.off("data_received",peer_line)
-        ctxroom.off("track_subscribed",subscribe)
+        try:ctxroom.off("track_subscribed",subscribe)
+        except (KeyError,ValueError):pass
         for task in tasks:task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
         try:await asyncio.wait_for(session.aclose(),2)

@@ -13,6 +13,8 @@ import ru.hothat.game.domain.MatchState;
 import ru.hothat.game.store.MatchStore;
 import ru.hothat.repository.GetterRoom;
 import java.util.*;
+import ru.hothat.ai.AwardVoiceController.AwardBot;
+import ru.hothat.ai.AwardVoiceController.AwardStatus;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** One paid minute per match. Session rows survive refresh, host changes and worker restarts. */
@@ -60,7 +62,7 @@ public class AwardVoices {
 
     // UI sends only the numbered match and (on stop) the requested seat.
     // Never accept a roster, score, role or deadline supplied by the browser.
-    synchronized Map<String,Object> controls(HotHatUser user,String id,int number,boolean start,String stop){
+    synchronized AwardStatus controls(HotHatUser user,String id,int number,boolean start,String stop){
         var room=rooms.getById(id).orElseThrow(()->ApiException.of("ROOM_NOT_FOUND",404));
         if(room.isClosed()||!"finished".equals(room.getPhase())||!Objects.equals(number,room.getGameNumber())||number<=0)
             throw ApiException.of("AI_AWARDS_ENDED",409);
@@ -87,7 +89,7 @@ public class AwardVoices {
             if(!seats.isEmpty()){
                 // Wait for the last turn's LiveKit identities to leave before reusing them.
                 if(usage.activeSessions().stream().anyMatch(s->!award(s)&&id.equals(s.getRoomId())))
-                    return Map.of("pending",true);
+                    return new AwardStatus(true,0,List.of());
                 var reserved=usage.reserveAwards(id,number,seats,user.uid());
                 for(var s:reserved){
                     try{
@@ -105,9 +107,9 @@ public class AwardVoices {
             }
         }
         long now=System.currentTimeMillis();
-        return Map.of("until",rows.stream().mapToLong(AwardVoices::until).max().orElse(0),
-                "bots",rows.stream().filter(s->live(s,now)).map(s->Map.of("uid",s.getBotUid(),
-                "name",g.nameOf(s.getBotUid()),"canStop",mayStop(g,room.getCreatedBy(),user.uid(),s.getBotUid()))).toList());
+        return new AwardStatus(false,rows.stream().mapToLong(AwardVoices::until).max().orElse(0),
+                rows.stream().filter(s->live(s,now)).map(s->new AwardBot(s.getBotUid(),
+                g.nameOf(s.getBotUid()),mayStop(g,room.getCreatedBy(),user.uid(),s.getBotUid()))).toList());
     }
 
     // One speaker lease per room. No conversation transcripts travel to the game API.
@@ -118,6 +120,9 @@ public class AwardVoices {
         String seat="";
         final Set<String> done=new HashSet<>();
         synchronized boolean take(String bot,String kind,long now,long deadline){
+            return take(bot,kind,now,deadline,5);
+        }
+        synchronized boolean take(String bot,String kind,long now,long deadline,int count){
             expires=deadline;
             if(now>=deadline)return false;
             if("release".equals(kind)){
@@ -130,10 +135,11 @@ public class AwardVoices {
             }
             if(now<until||now<quiet)return false;
             long left=deadline-now;
+            long window=1500+3000L*Math.min(5,Math.max(1,count));
             if("bye".equals(kind)){
-                if(left>16500||!done.add("bye:"+bot))return false;
+                if(left>window||!done.add("bye:"+bot))return false;
             }else{
-                if(left<=16500)return false;
+                if(left<=window)return false;
                 if("named".equals(kind)){
                     // Explicit follow-up, still subject to the shared quiet interval.
                 }else if("reply".equals(kind)){
@@ -154,6 +160,8 @@ public class AwardVoices {
         String key=s.getRoomId()+":"+s.getGameNumber();
         floors.entrySet().removeIf(e->e.getValue().expires>0&&e.getValue().expires<now);
         var f=floors.computeIfAbsent(key,k->new Floor());
-        return Map.of("granted",f.take(s.getBotUid(),kind,now,until(s)),"until",until(s));
+        int count=now>=until(s)-16500&&!"hold".equals(kind)&&!"release".equals(kind)?
+                usage.awards(s.getRoomId(),s.getGameNumber()).size():5;
+        return Map.of("granted",f.take(s.getBotUid(),kind,now,until(s),count),"until",until(s));
     }
 }

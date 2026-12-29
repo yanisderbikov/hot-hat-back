@@ -199,7 +199,9 @@ public class AiVoiceGameService {
             view.put("standings",AwardVoices.scoreboard(g,rooms.getTeams(u.getRoomId())));
         if(AwardVoices.award(u)){
             var room=rooms.getById(u.getRoomId()).orElseThrow(()->ApiException.of("ROOM_NOT_FOUND",404));
-            var active=usage.awards(u.getRoomId(),g.getGameNumber()).stream().filter(s->AwardVoices.live(s,now))
+            var allSeats=usage.awards(u.getRoomId(),g.getGameNumber());
+            view.put("awardSeatCount",allSeats.size());
+            var active=allSeats.stream().filter(s->AwardVoices.live(s,now))
                 .map(s->Map.of("uid",s.getBotUid(),"name",g.nameOf(s.getBotUid()))).toList();
             var present=rooms.getPlayers(u.getRoomId()).stream().filter(AiVoiceSeatPolicy::isHuman)
                     .map(ru.hothat.model.room.RoomPlayer::getUid).toList();

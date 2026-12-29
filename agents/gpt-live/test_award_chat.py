@@ -19,9 +19,9 @@ class CeremonyTests(unittest.TestCase):
         self.assertEqual(stage(self.ctx,"a",30,set())[0],"clip")
         self.assertIsNone(stage(self.ctx,"a",30,{"clip"}))
         self.assertIsNone(stage(dict(self.ctx,clipOffered=False),"b",28,set()))
-        self.assertEqual(stage(self.ctx,"a",16,set())[0],"bye")
+        self.assertEqual(stage(self.ctx,"a",7,set())[0],"bye")
         self.assertIsNone(stage(self.ctx,"b",16,set()))
-        self.assertEqual(stage(self.ctx,"b",11,set())[0],"bye")
+        self.assertEqual(stage(self.ctx,"b",4,set())[0],"bye")
         self.assertIsNone(stage(self.ctx,"b",0,set()))
         self.assertIsNone(stage(self.ctx,"c",30,set()))
 
