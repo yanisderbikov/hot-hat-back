@@ -201,16 +201,63 @@ class MatchScenarioE2ETest extends E2ETest {
     }
 
     @Test
-    @DisplayName("Комната не создаётся, пока не заряжены пять мемов")
-    void roomNeedsFullLoadout() {
-        // Обойма — единственная преграда на входе в комнату, и именно на ней
-        // спотыкался ручной прогон: без неё дальше первого шага не пройти.
-        Player bare = register("Naked");
+    @DisplayName("Без обоймы можно принять приглашение на место, лишний участник смотрит игру")
+    void invitationAndBench() {
+        var host = register("HostOne");
+        var guest = register("GuestTwo");
+        var third = register("Third");
+        var fourth = register("Fourth");
+        var viewer = register("Viewer");
+        var created = api.post("/api/v2/room", host.token(), Map.of("name", "Встреча", "capacity", 6));
+        assertThat(created.status()).as(created.raw()).isEqualTo(201);
+        var id = created.text("/room/roomId");
+        var root = "/api/v2/room/" + id;
+        var a = createTeam(id, host, "Красные");
+        var b = createTeam(id, host, "Синие");
+        createTeam(id, host, "Запасная");
 
-        ApiClient.Response refused = api.post("/api/v2/room", bare.token(), Map.of("name", "Без обоймы"));
+        var request = api.post("/api/v2/friends/requests/by-player", host.token(), Map.of("friendUid", guest.uid()));
+        assertThat(request.status()).as(request.raw()).isEqualTo(201);
+        var incoming = api.get("/api/v2/friends/requests/incoming", guest.token());
+        var approved = api.post("/api/v2/friends/requests/" + incoming.text("/items/0/id") + "/acceptance", guest.token(), null);
+        assertThat(approved.status()).as(approved.raw()).isEqualTo(200);
+        var invite = api.post(root + "/invites", host.token(),
+                Map.of("friendUid", guest.uid(), "teamId", b, "seatIndex", 1));
+        assertThat(invite.status()).as(invite.raw()).isEqualTo(201);
+        var entered = api.post("/api/v2/room/invites/" + invite.text("/inviteId") + "/acceptance", guest.token(), null);
+        assertThat(entered.status()).as(entered.raw()).isEqualTo(200);
+        assertThat(entered.text("/seat/teamId")).isEqualTo(b);
+        var joined = api.put(root + "/players/me", third.token(), Map.of("autoAssignTeam",true));
+        assertThat(joined.text("/seat/teamId")).isEqualTo(b);
+        joinTeam(id, host, a);
+        for (var player : List.of(fourth, viewer)) {
+            var here = api.put(root + "/players/me", player.token(), Map.of());
+            assertThat(here.status()).as(here.raw()).isEqualTo(200);
+        }
+        joinTeam(id, fourth, a);
+        var words = api.put("/api/v2/game/" + id + "/word-submissions/me", host.token(), Map.of("words", WORDS.get(0)));
+        assertThat(words.status()).as(words.raw()).isEqualTo(200);
+        var start = api.post("/api/v2/game/" + id, host.token(), Map.of("intent","FIRST_GAME"));
+        assertThat(start.status()).as(start.raw()).isEqualTo(201);
+        assertThat(start.number("/playerCount")).isEqualTo(4);
+        assertThat(start.number("/teamCount")).isEqualTo(2);
+        var snapshot = api.get(root, viewer.token());
+        assertThat(snapshot.text("/viewerSeat")).isEqualTo("spectator");
+        assertThat(snapshot.at("/players").size()).isEqualTo(4);
+    }
 
-        assertThat(refused.status()).isEqualTo(409);
-        assertThat(refused.raw()).contains("DEFAULT_LOADOUT_REQUIRED");
+    @Test
+    @DisplayName("Актуальное согласие читается повторно из того же профиля")
+    void approvalPersists() {
+        var p = register("AccountOne");
+        var version = api.get("/api/v2/app/features/media/terms", p.token()).text("/version");
+        var versions = Map.of("agreement","2026-12-29", "privacy","2026-12-29",
+                "personalData","2026-12-29","community","2026-12-29","divisions","2026-08-19","recording",version);
+        var result = api.post("/api/v2/profile/me/consents", p.token(), Map.of("versions",versions,"adultConfirmed",true));
+        assertThat(result.status()).as(result.raw()).isEqualTo(201);
+        var saved = api.get("/api/v2/profile/me/consents", p.token());
+        assertThat(saved.text("/versions/recording")).isEqualTo(version);
+        assertThat(saved.at("/adultConfirmed").asBoolean()).isTrue();
     }
 
     private String createTeam(String roomId, Player host, String name) {
