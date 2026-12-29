@@ -402,4 +402,45 @@ class AiVoiceDispatchSchedulerTest {
         scheduler.reconcile();
         verify(usage).beginStopping("active");
     }
+
+    @Test void removedDispatchReleasesChannelEvenWithoutFirstUsageReport(){
+        enable();
+        var session=AiVoiceSession.builder().sessionId("early").roomId(ROOM_ID).gameNumber(1)
+            .teamId(TEAM).botUid(BOT).status("running").livekitDispatchId("lk-1").build();
+        when(usage.activeSessions()).thenReturn(List.of(session));
+        scheduler.reconcile();
+        var order=inOrder(usage,livekit);
+        order.verify(usage).beginStopping("early");
+        order.verify(livekit).deleteAiDispatch(ROOM_ID,"lk-1");
+        order.verify(usage).dispatchRemoved("early");
+    }
+
+    @Test void unknownRemovalMustNotAllowTwoPaidAgents(){
+        enable();
+        var session=AiVoiceSession.builder().sessionId("late").roomId(ROOM_ID).gameNumber(1)
+            .teamId(TEAM).botUid(BOT).status("running").livekitDispatchId("lk-2").build();
+        when(usage.activeSessions()).thenReturn(List.of(session));
+        doThrow(new RuntimeException("offline")).when(livekit).deleteAiDispatch(ROOM_ID,"lk-2");
+        scheduler.reconcile();
+        verify(usage).beginStopping("late");
+        verify(usage,never()).dispatchRemoved(anyString());
+    }
+
+    @Test void settlingReservesBudgetAndAcceptsLateFinalUsage(){
+        var repo=mock(AiVoiceSessionRepository.class);
+        var service=new AiVoiceUsageService(repo);
+        for(String field:List.of("inputRate","outputRate","monthlyBudget"))
+            ReflectionTestUtils.setField(service,field,java.math.BigDecimal.ONE);
+        var s=AiVoiceSession.builder().sessionId("s").roomId(ROOM_ID).status("running").build();
+        when(repo.findOneBySessionId("s")).thenReturn(Optional.of(s));
+        when(repo.findByCreatedAtGreaterThanEqualOrderByCreatedAtDesc(any())).thenReturn(List.of(s));
+        service.beginStopping("s");
+        service.dispatchRemoved("s");
+        org.junit.jupiter.api.Assertions.assertEquals("settling",s.getStatus());
+        org.junit.jupiter.api.Assertions.assertEquals(new java.math.BigDecimal("0.20"),service.budget().get("reservedUsd"));
+        service.report("s",7,123,9,true,null);
+        service.dispatchRemoved("s");
+        org.junit.jupiter.api.Assertions.assertEquals("finished",s.getStatus());
+        org.junit.jupiter.api.Assertions.assertEquals(7,s.getVoiceSeconds().intValue());
+    }
 }

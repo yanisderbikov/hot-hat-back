@@ -60,7 +60,7 @@ public class AiVoiceUsageService {
 
     private boolean pending(AiVoiceSession s){
         return "pending".equals(s.getStatus()) || "running".equals(s.getStatus())
-                || "stopping".equals(s.getStatus());
+                || "stopping".equals(s.getStatus()) || "settling".equals(s.getStatus());
     }
 
     private List<AiVoiceSession> monthRows(){
@@ -175,9 +175,9 @@ public class AiVoiceUsageService {
 
     @Transactional
     public void markDispatched(String id,String dispatchId){
-        AiVoiceSession s=sessions.findById(id)
+        AiVoiceSession s=sessions.findOneBySessionId(id)
                 .orElseThrow(()->ApiException.of("AI_SESSION_NOT_FOUND",404));
-        if("finished".equals(s.getStatus()) || "failed".equals(s.getStatus()))return;
+        if(!"pending".equals(s.getStatus()))return;
         s.setLivekitDispatchId(dispatchId);
         s.setStatus("running");
         s.setStartedAt(Instant.now());
@@ -186,7 +186,7 @@ public class AiVoiceUsageService {
 
     @Transactional
     public void beginStopping(String id) {
-        sessions.findById(id).ifPresent(s -> {
+        sessions.findOneBySessionId(id).ifPresent(s -> {
             if (List.of("running","pending").contains(s.getStatus())) {
                 s.setStatus("stopping");
                 sessions.save(s);
@@ -194,9 +194,27 @@ public class AiVoiceUsageService {
         });
     }
 
+    // LiveKit has acknowledged removal. Keep the budget hold and allow the
+    // final usage callback, but never block another turn waiting for billing.
+    @Transactional
+    public void dispatchRemoved(String id) {
+        sessions.findOneBySessionId(id).ifPresent(s -> {
+            if ("stopping".equals(s.getStatus())) {
+                s.setStatus("settling");
+                sessions.save(s);
+            }
+        });
+    }
+
+    public List<AiVoiceSession> overdueReports() {
+        Instant cutoff=Instant.now().minusSeconds(300);
+        return sessions.findByStatusIn(List.of("settling")).stream()
+            .filter(s->s.getCreatedAt().isBefore(cutoff)).toList();
+    }
+
     @Transactional
     public void failDispatch(String id, String reason) {
-        sessions.findById(id).ifPresent(s -> {
+        sessions.findOneBySessionId(id).ifPresent(s -> {
             if ("pending".equals(s.getStatus())) {
                 s.setStatus("failed");
                 s.setFinishedAt(Instant.now());
@@ -251,7 +269,7 @@ public class AiVoiceUsageService {
 
     @Transactional
     public Map<String,Object> report(String id,double seconds,long input,long output,boolean finished,String errorCode){
-        AiVoiceSession s=sessions.findById(id)
+        AiVoiceSession s=sessions.findOneBySessionId(id)
                 .orElseThrow(()->ApiException.of("AI_SESSION_NOT_FOUND",404));
         if(!"finished".equals(s.getStatus()) && !"failed".equals(s.getStatus())){
             BigDecimal time=BigDecimal.valueOf(Math.max(0,Math.min(180.0,seconds)));

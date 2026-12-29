@@ -292,6 +292,10 @@ public class AiVoiceDispatchScheduler {
     }
 
     private void stopInactive() {
+        for (AiVoiceSession past : usage.overdueReports()) {
+            usage.report(past.getSessionId(),past.getVoiceSeconds().doubleValue(),
+                past.getBackendInputTokens(),past.getBackendOutputTokens(),true,"WORKER_REPORT_TIMEOUT");
+        }
         for(AiVoiceSession session:usage.activeSessions()){
             Room room=rooms.getById(session.getRoomId()).orElse(null);
             if(AwardVoices.award(session)){
@@ -331,17 +335,31 @@ public class AiVoiceDispatchScheduler {
                     && session.getStartedAt().isBefore(Instant.now().minusSeconds(deadline));
             if(keep && !expired && !"stopping".equals(session.getStatus()))continue;
             if(!"stopping".equals(session.getStatus())){
-                try {livekit.deleteAiDispatch(session.getRoomId(),session.getLivekitDispatchId());}
-                catch(RuntimeException e){log.warn("GPT-Live dispatch stop failed: {}",e.getMessage());}
                 usage.beginStopping(session.getSessionId());
+                String dispatch=session.getLivekitDispatchId();
+                if(dispatch!=null && !dispatch.isBlank()) {
+                    boolean removed=false;
+                    try {
+                        livekit.deleteAiDispatch(session.getRoomId(),dispatch);
+                        removed=true;
+                    } catch(RuntimeException e) {
+                        // A closed RTC room can remove its dispatch first.
+                        if(e instanceof ru.hothat.config.ApiException api && api.getStatus()==404)removed=true;
+                        else log.warn("GPT-Live dispatch stop failed: {}",e.getMessage());
+                    }
+                    if(removed) {
+                        usage.dispatchRemoved(session.getSessionId());
+                        continue;
+                    }
+                }
             }
             // Worker normally finishes and reports actual usage. Avoid a
             // permanent lock if the worker crashed before reporting.
             if("stopping".equals(session.getStatus()) &&
                 ((session.getLastUsageAt()!=null &&
                    session.getLastUsageAt().isBefore(Instant.now().minusSeconds(45)))
-                 || (session.getStartedAt()!=null &&
-                     session.getStartedAt().isBefore(Instant.now().minusSeconds(deadline+35))))) {
+                 || (Objects.requireNonNullElse(session.getStartedAt(),session.getCreatedAt())
+                     .isBefore(Instant.now().minusSeconds(deadline+35))))) {
                 usage.report(session.getSessionId(),
                     session.getVoiceSeconds().doubleValue(),
                     session.getBackendInputTokens(),

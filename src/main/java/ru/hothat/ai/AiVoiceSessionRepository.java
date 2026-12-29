@@ -6,6 +6,9 @@ import java.util.List;
 import java.util.Optional;
 
 public interface AiVoiceSessionRepository extends JpaRepository<AiVoiceSession,String> {
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    Optional<AiVoiceSession> findOneBySessionId(String sessionId);
+
     Optional<AiVoiceSession> findByRoomIdAndGameNumberAndTurnKey(
         String roomId,Integer gameNumber,String turnKey);
     List<AiVoiceSession> findByRoomIdAndGameNumberOrderByCreatedAtDesc(
