@@ -31,7 +31,7 @@ public class AiVoiceSmallTalkService {
     @Value("${hot-hat.gpt-live.worker-secret:}") private String workerSecret;
 
     private Room requireAccess(HotHatUser owner,String roomId,String botUid) {
-        if(owner==null || !owner.owner())throw ApiException.of("AI_SMALLTALK_OWNER_ONLY",403);
+        if(owner==null)throw ApiException.of("AI_SMALLTALK_OWNER_ONLY",403);
         Room room=rooms.getById(roomId).orElseThrow(()->ApiException.of("ROOM_NOT_FOUND",404));
         if(room.isClosed())throw ApiException.of("ROOM_CLOSED",409);
         if(!AiVoiceSeatPolicy.isAi(botUid) ||
@@ -40,7 +40,14 @@ public class AiVoiceSmallTalkService {
                 ()->ApiException.of("AI_SMALLTALK_REQUIRES_PLAYER_MIC",403));
         if(Boolean.TRUE.equals(speaker.getIsTestBot()))
             throw ApiException.of("AI_SMALLTALK_REQUIRES_PLAYER_MIC",403);
+        if(!partner(room,owner.uid(),botUid) && !(owner.owner() && Boolean.TRUE.equals(room.getIsTestRoom()) && "setup".equals(room.getPhase())))
+            throw ApiException.of("AI_PARTNER_ONLY",403);
         return room;
+    }
+
+    private boolean partner(Room room,String uid,String bot){
+        String team=rooms.getPlayer(room.getId(),uid).map(RoomPlayer::getTeamId).orElse("");
+        return !team.isBlank()&&rooms.getPlayer(room.getId(),bot).filter(p->team.equals(p.getTeamId())).isPresent();
     }
 
     public Map<String,Object> status(HotHatUser user,String roomId,String botUid) {
@@ -80,7 +87,9 @@ public class AiVoiceSmallTalkService {
 
     private Map<String,Object> start(HotHatUser owner,String roomId,String botUid,boolean prepare){
         Room room=requireAccess(owner,roomId,botUid);
+        if(!prepare && !partner(room,owner.uid(),botUid)) throw ApiException.of("AI_PARTNER_ONLY",403);
         if(prepare){
+            if(!owner.owner())throw ApiException.of("AI_PREPARATION_NOT_ALLOWED",403);
             var bot=rooms.getPlayer(roomId,botUid).orElseThrow();
             // Preparation reads only the fixed reference with the microphone
             // disabled. The owner must be a real player in this test room, but
@@ -92,13 +101,14 @@ public class AiVoiceSmallTalkService {
                 throw ApiException.of("AI_PREPARATION_NOT_ALLOWED",403);
             if(ZhirikPreparation.get(roomId,botUid).ready())return status(owner,roomId,botUid);
         }
-        // Never play an off-turn AI's smalltalk during another team's game.
-        // This also prevents Bubnil's male voice overlapping Rublisha's turn.
-        if(List.of("turnIntro","active","appeal","finished").contains(room.getPhase()))
+        String team=rooms.getPlayer(roomId,botUid).map(RoomPlayer::getTeamId).orElse("");
+        boolean table=!prepare && !"setup".equals(room.getPhase());
+        if("finished".equals(room.getPhase()) || (table && team.equals(room.getCurrentTeamId())))
             throw ApiException.of("AI_SMALLTALK_BLOCKED_DURING_MATCH",409);
         if(!featureEnabled || !dispatchEnabled || workerSecret==null || workerSecret.length()<32)
             throw ApiException.of("AI_VOICE_NOT_READY",503);
-        List<AiVoiceSession> pending=usage.activeSessions().stream().filter(s->!AwardVoices.award(s)).toList();
+        List<AiVoiceSession> pending=usage.activeSessions().stream().filter(s->!AwardVoices.award(s))
+                .filter(s->!table||!roomId.equals(s.getRoomId())||botUid.equals(s.getBotUid())).toList();
         if(!pending.isEmpty()) {
             AiVoiceSession active=pending.get(0);
             if("smalltalk".equals(active.getMode()) && roomId.equals(active.getRoomId())
@@ -107,7 +117,7 @@ public class AiVoiceSmallTalkService {
             throw ApiException.of("AI_VOICE_SESSION_ALREADY_RUNNING",409);
         }
         int gameNumber=room.getGameNumber()==null?0:room.getGameNumber();
-        String key=(prepare?"smalltalk:prepare:":"smalltalk:")+UUID.randomUUID().toString().replace("-","");
+        String key=(prepare?"smalltalk:prepare:":table?"smalltalk:table:":"smalltalk:")+UUID.randomUUID().toString().replace("-","");
         AiVoiceSession created=usage.reserve(roomId,gameNumber,
                 rooms.getPlayer(roomId,botUid).map(RoomPlayer::getTeamId).orElse(""),
                 botUid,key,owner.uid());
@@ -116,7 +126,7 @@ public class AiVoiceSmallTalkService {
             boolean greet=usage.shouldGreet(roomId,gameNumber,botUid,created.getSessionId());
             String metadata=mapper.writeValueAsString(Map.of(
                     "sessionId",created.getSessionId(),"roomId",roomId,
-                    "botUid",botUid,"mode","smalltalk","speakerUid",owner.uid(),
+                    "botUid",botUid,"mode",table?"table":"smalltalk","speakerUid",owner.uid(),
                     "gameNumber",gameNumber,"shouldGreet",greet,"maxSessionSeconds",prepare?45:180,
                     "prepareOnly",prepare));
             Map<String,Object> result=livekit.createAiDispatch(roomId,metadata);

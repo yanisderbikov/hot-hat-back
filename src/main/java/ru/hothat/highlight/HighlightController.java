@@ -111,6 +111,39 @@ public class HighlightController {
     @Operation(summary="Посмотреть клип по публичной ссылке")
     @SecurityRequirements
     @GetMapping("/share/{token}") public ResponseEntity<Map<String,Object>> shared(@Parameter(description="Непредсказуемый токен публичной ссылки") @PathVariable String token){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(highlights.publicClip(token));}
+    @io.swagger.v3.oas.annotations.Hidden
+    @GetMapping(value="/share/{token}/card",produces="text/html;charset=UTF-8")
+    public ResponseEntity<String> card(@PathVariable String token) {
+        var data=highlights.publicClip(token);
+        String title="Шляпа · Игра №"+data.get("game_number")+" — лучшие моменты";
+        String dest="/highlight-view.html?token="+token;
+        String image=String.valueOf(data.get("cover"));
+        if(image.isBlank())image="https://hot-hat.up.railway.app/assets/camp-bg.jpg";
+        String html="""
+            <!doctype html><html lang="ru"><head><meta charset="UTF-8">
+            <title>%1$s</title><meta name="viewport" content="width=device-width, initial-scale=1">
+            <meta property="og:title" content="%1$s"><meta property="og:site_name" content="HOT-HAT">
+            <meta property="og:type" content="video.other"><meta name="twitter:card" content="summary_large_image">
+            <meta property="og:description" content="Смотрите, как мы играли в Шляпу! Весь азарт партии за %2$s секунд.">
+            <meta property="og:image" content="%3$s"><meta property="og:image:alt" content="Обложка клипа HOT-HAT">
+            <meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
+            <style>body{background:#15182b;color:white;text-align:center;padding:9vh;font:700 18px system-ui}a{color:#ffcd37}</style>
+            </head><body><h1>%1$s</h1><a href="%4$s">Смотреть клип</a>
+            <script>location.replace('%4$s')</script></body></html>
+            """.formatted(title,data.get("duration"),org.springframework.web.util.HtmlUtils.htmlEscape(image),dest);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(html);
+    }
+
+    @io.swagger.v3.oas.annotations.Hidden
+    @GetMapping(value="/share/{token}/file",produces="video/mp4")
+    public void publicFile(@PathVariable String token,jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        var stream=highlights.sharedMovie(token);
+        response.setContentType("video/mp4");
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=HOT-HAT.mp4");
+        response.setHeader(HttpHeaders.CACHE_CONTROL,"private, no-store");
+        stream.writeTo(response.getOutputStream());
+    }
+
     @Operation(summary="Скачать готовый клип без перехода со страницы церемонии")
     @GetMapping(value="/{id}/download",produces="video/mp4")
     @ApiResponse(responseCode="200",description="Оригинал клипа в формате MP4",

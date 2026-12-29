@@ -78,12 +78,9 @@ public class CreateConferenceGameRoomUseCase {
         }
         var assistant=meetings==null?null:meetings.active(conferenceId).orElse(null);
         int size=seated.size()+(assistant==null?0:1);
-        if (size > ConferenceRules.MAX_GAME_PLAYERS) {
-            throw ApiException.of("CONFERENCE_GAME_TOO_MANY", 409);
-        }
-
+        size=Math.min(size,ConferenceRules.MAX_GAME_PLAYERS);
         String roomId = rooms.openPrivateRoom(new RoomLineupPort.PrivateRoomOrder(
-                user.uid(), "", ConferenceRules.gameRoomCapacityFor(size),request.mode()==null?"classic":request.mode()));
+                user.uid(), "", ConferenceRules.gameRoomCapacityFor(size),request.mode()==null?"classic":request.mode(),List.copyOf(seated)));
         if(assistant!=null)meetings.transfer(conferenceId,user,roomId,seated,assistant);
         store.attachGameRoom(conferenceId, roomId, List.copyOf(seated), Instant.now(clock));
         changes.conferenceChanged(conferenceId);

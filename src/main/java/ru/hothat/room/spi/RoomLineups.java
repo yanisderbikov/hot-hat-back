@@ -20,12 +20,20 @@ import ru.hothat.team.api.dto.GameMode;
 public class RoomLineups implements RoomLineupPort {
 
     private final RoomFounding founding;
+    @org.springframework.beans.factory.annotation.Autowired private ru.hothat.repository.SaverRoom saver;
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public String openPrivateRoom(PrivateRoomOrder order) {
-        return founding.found(new RoomFounding.Order(
+        var room=founding.found(new RoomFounding.Order(
                 order.hostUid(), order.name(), order.capacity(), true,
-                "sabotage".equals(order.mode()) ? "sabotage" : GameMode.CLASSIC.wireValue(), null, false)).room().getId();
+                "sabotage".equals(order.mode()) ? "sabotage" : GameMode.CLASSIC.wireValue(), null, false)).room();
+        if(!order.conferenceMembers().isEmpty()){
+            var data=new java.util.LinkedHashMap<String,Object>(ru.hothat.util.Json.map(room.getTestBotRuntime()));
+            data.put("conferenceMembers",order.conferenceMembers());
+            room.setTestBotRuntime(data);
+            saver.save(room);
+        }
+        return room.getId();
     }
 }

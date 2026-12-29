@@ -306,6 +306,11 @@ public class GameHighlights {
             List<Map<String,Object>> marks=db.queryForList("SELECT uid,at_ms FROM hh_highlight_mark WHERE game_id=? ORDER BY at_ms",id);
 
             var photos=db.queryForList("SELECT object_key FROM hh_highlight_segment WHERE game_id=? AND segment_id=?",String.class,id,HighlightFinale.SEGMENT);
+            var ranking=db.queryForList("""
+                SELECT DISTINCT s.place,s.team_id,s.team_name,s.score FROM hh_match_seat s
+                JOIN hh_highlight_game g ON g.room_id=s.room_id AND g.game_number=s.game_number
+                WHERE g.id=? ORDER BY s.place,s.team_id LIMIT 5
+                """,id);
             dir=Files.createTempDirectory("hh-highlight-");
             final Path work=dir;
             // Rank only acknowledged, played scenes in this game. Never import
@@ -328,7 +333,7 @@ public class GameHighlights {
                 full=new HighlightEdit.Source(path,str(feature.get("focus_track")),0,0,0,0,HighlightStory.length(feature),true);
             }
             List<HighlightStory.Cut> chosen=footage.isEmpty()?List.of():HighlightStory.edit(footage,marks,HighlightEdit.TOTAL-(full==null?0:full.takeMs())
-                -(photos.isEmpty()?0:HighlightFinale.MS));
+                -(photos.isEmpty()&&ranking.isEmpty()?0:HighlightFinale.MS));
             var pool=java.util.concurrent.Executors.newFixedThreadPool(3);
             List<java.util.concurrent.Future<HighlightEdit.Source>> pending=new ArrayList<>();
             int index=0;
@@ -346,6 +351,9 @@ public class GameHighlights {
             if(!photos.isEmpty())try{
                 photo=Files.write(work.resolve("awards.jpg"),store.get(photos.get(0)));
             }catch(Exception e){log.warn("No award still available for {}",id);}
+            if(photo==null&&!ranking.isEmpty())try{
+                photo=Files.write(work.resolve("results.jpg"),HighlightFinale.board(ranking));
+            }catch(Exception e){log.warn("Could not render standings {}",id,e);}
             List<HighlightEdit.Source> files=new ArrayList<>();
             try{for(var job:pending){try{var source=job.get(12,java.util.concurrent.TimeUnit.SECONDS);if(source!=null)files.add(source);}catch(Exception e){job.cancel(true);}}}
             finally{pool.shutdownNow();}
@@ -472,15 +480,23 @@ public class GameHighlights {
     public Map<String,Object> share(HotHatUser u,String id) {
         Map<String,Object> g=authorized(u,id);
         if(!"ready".equals(g.get("status")))throw bad("HIGHLIGHT_NOT_READY",409);
-        db.update("UPDATE hh_highlight_game SET share_token=COALESCE(share_token,?) WHERE id=?",uuid()+uuid(),id);
+        db.update("UPDATE hh_highlight_game SET share_token=COALESCE(share_token,?) WHERE id=?",java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new java.security.SecureRandom().generateSeed(18)),id);
         return Map.of("token",str(row(id).get("share_token")));
     }
     private static int duration(String key){
         return key==null||key.isBlank()||key.contains("/v45/")?HighlightMontage.LENGTH:30;
     }
-    public Map<String,Object> publicClip(String token) {
-        if(!token.matches("[0-9a-f-]{72}"))throw bad("HIGHLIGHT_NOT_FOUND",404);
+    private Map<String,Object> sharedRow(String token) {
+        if(!token.matches("(?:[0-9a-f-]{72}|[A-Za-z0-9_-]{24})"))throw bad("HIGHLIGHT_NOT_FOUND",404);
         Map<String,Object> g=db.queryForList("SELECT * FROM hh_highlight_game WHERE share_token=? AND status='ready'",token).stream().findFirst().orElseThrow(()->bad("HIGHLIGHT_NOT_FOUND",404));
+        return g;
+    }
+    public org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody sharedMovie(String token){
+        String key=str(sharedRow(token).get("output_key"));
+        return output->store.copyTo(key,output);
+    }
+    public Map<String,Object> publicClip(String token) {
+        Map<String,Object> g=sharedRow(token);
         // Public responses deliberately omit room, roster, user IDs and saved counts.
         String key=str(g.get("output_key"));
         int number=((Number)g.get("game_number")).intValue();

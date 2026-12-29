@@ -52,6 +52,10 @@ public class AiVoiceGameService {
             return new Verified(u,state,u.getSpeakerUid());
         }
         if ("smalltalk".equals(u.getMode())) {
+            if(AiVoiceUsageService.social(u) && (state.getPhase()==MatchPhase.FINISHED ||
+                    Objects.equals(state.getCurrentTeamId(),u.getTeamId()) ||
+                    !state.rosterOf(u.getTeamId()).containsAll(List.of(u.getBotUid(),u.getSpeakerUid()))))
+                throw ApiException.of("AI_PARTNER_ONLY",403);
             if(u.getSpeakerUid()==null || u.getSpeakerUid().isBlank() ||
                     rooms.getPlayer(u.getRoomId(),u.getSpeakerUid()).isEmpty() ||
                     rooms.getPlayer(u.getRoomId(),u.getBotUid()).isEmpty() ||
@@ -195,7 +199,18 @@ public class AiVoiceGameService {
             view.put("lastActionAtMs",g.getLastActionAtMs());
         }
         view.put("wordsLeft",g.getWordsLeft());
-        if(!smalltalk || AwardVoices.award(u))
+        if(AiVoiceUsageService.social(u)){
+            view.put("mode","table");
+            view.put("awardCast",List.of(Map.of("uid",u.getBotUid(),"name",g.nameOf(u.getBotUid()))));
+            view.put("humanSeats",rooms.getPlayers(u.getRoomId()).stream().filter(AiVoiceSeatPolicy::isHuman)
+                    .map(ru.hothat.model.room.RoomPlayer::getUid).toList());
+            view.put("awardUntil",u.getCreatedAt().toEpochMilli()+180000L);
+            view.put("discussion","Фаза "+g.getPhase()+", играет "+g.getCurrentTeamId()+
+                    ", объясняет "+(g.getExplainerUid()==null?"—":g.nameOf(g.getExplainerUid()))+
+                    ", последняя угаданная бумажка "+g.getLastGuessedWord()+", осталось секунд "+
+                    (g.getPhase()==MatchPhase.ACTIVE?Math.max(0,(TurnRules.deadline(g)-now)/1000):0));
+        }
+        if(!smalltalk || AwardVoices.award(u) || AiVoiceUsageService.social(u))
             view.put("standings",AwardVoices.scoreboard(g,rooms.getTeams(u.getRoomId())));
         if(AwardVoices.award(u)){
             var room=rooms.getById(u.getRoomId()).orElseThrow(()->ApiException.of("ROOM_NOT_FOUND",404));
@@ -268,6 +283,26 @@ public class AiVoiceGameService {
 
     /** ASR may add an introductory particle, punctuation or omit the dots on ё.
      * Keep the entire answer in order, including every inflection. */
+    @Transactional
+    public Map<String,Object> nextPaper(String roomId,String uid,String bot,String turn,long seen){
+        MatchSession txn=matches.open(roomId);
+        MatchState g=txn.state();
+        String team=g.getCurrentTeamId();
+        if(g.getPhase()!=MatchPhase.ACTIVE||g.isPaused()||!Objects.equals(g.getTurnId(),turn)
+                ||g.getLastActionAtMs()!=seen)throw ApiException.of("WORD_ADVANCED",409);
+        if(!AiVoiceSeatPolicy.isAi(bot)||!bot.equals(g.getExplainerUid())||!uid.equals(g.getGuesserUid())
+                ||!g.rosterOf(team).containsAll(List.of(uid,bot))
+                ||rooms.getPlayer(roomId,uid).filter(AiVoiceSeatPolicy::isHuman).filter(p->Objects.equals(team,p.getTeamId())).isEmpty()
+                ||rooms.getPlayer(roomId,bot).filter(p->Objects.equals(team,p.getTeamId())).isEmpty())
+            throw ApiException.of("AI_PARTNER_ONLY",403);
+        String id="next_"+java.util.UUID.randomUUID();
+        WordResolved result=engine.skip(g,turn,id);
+        txn.commit();
+        wordMemory.record(roomId,g.getGameNumber(),team,turn,id,result.word(),"skipped",
+                result.outcome()==WordResolved.Outcome.SKIPPED);
+        return Map.of("skipped",result.outcome()==WordResolved.Outcome.SKIPPED,"lastActionAtMs",g.getLastActionAtMs());
+    }
+
     public static boolean exactWordSpoken(String target,String transcript) {
         String expected=wordsOnly(target),heard=wordsOnly(transcript);
         if(expected.isBlank()||heard.isBlank())return false;

@@ -89,7 +89,7 @@ final class HighlightMontage {
     static HighlightEdit.Result createEdited(Path dir,List<HighlightEdit.Source> inputs)throws Exception {
         return createEdited(dir,inputs,null);
     }
-    // Reserve exactly 48 output frames. Keep each selected speech interval
+    // Reserve exactly 84 output frames. Keep each selected speech interval
     // complete and distribute the small speed change over the whole game.
     static List<HighlightEdit.Shot> plan(List<HighlightEdit.Source> inputs,Path photo){
         var shots=HighlightEdit.plan(inputs);

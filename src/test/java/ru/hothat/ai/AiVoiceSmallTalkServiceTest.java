@@ -45,11 +45,11 @@ class AiVoiceSmallTalkServiceTest {
     }
 
     @Test
-    void onlyServiceOwnerCanReadOrStartOrStopPaidSmallTalk(){
+    void outsidersCannotUseSmallTalk(){
         assertThrows(ApiException.class,()->service.status(ordinary,ROOM,AI));
         assertThrows(ApiException.class,()->service.start(ordinary,ROOM,AI));
         assertThrows(ApiException.class,()->service.stop(ordinary,ROOM,AI));
-        verifyNoInteractions(rooms,usage,livekit);
+        verifyNoInteractions(usage,livekit);
     }
 
     @Test
@@ -101,7 +101,7 @@ class AiVoiceSmallTalkServiceTest {
     }
 
     @Test
-    void offTurnAiCannotStartSmallTalkWhileAnotherTeamPlays() {
+    void offTurnPartnerCanTalkWhileAnotherTeamPlays() {
         when(rooms.getById(ROOM)).thenReturn(Optional.of(
             Room.builder().id(ROOM).phase("active").gameNumber(1)
                 .currentTeamId("team-b").build()));
@@ -112,8 +112,12 @@ class AiVoiceSmallTalkServiceTest {
             RoomPlayer.builder().roomId(ROOM).uid(OWNER_UID)
                 .teamId("team-a").isTestBot(false).build()));
         enabled();
-        assertThrows(ApiException.class,()->service.start(owner,ROOM,AI));
-        verifyNoInteractions(usage,livekit);
+        AiVoiceSession s=AiVoiceSession.builder().sessionId("ai_test_table")
+            .roomId(ROOM).botUid(AI).mode("smalltalk").speakerUid(OWNER_UID).status("running").build();
+        when(usage.activeSessions()).thenReturn(List.of(),List.of(s));
+        when(usage.reserve(eq(ROOM),eq(1),eq("team-a"),eq(AI),startsWith("smalltalk:table:"),eq(OWNER_UID))).thenReturn(s);
+        when(livekit.createAiDispatch(eq(ROOM),anyString())).thenReturn(Map.of("id","dispatch-1"));
+        assertEquals(true,service.start(ordinary,ROOM,AI).get("active"));
     }
 
     @Test

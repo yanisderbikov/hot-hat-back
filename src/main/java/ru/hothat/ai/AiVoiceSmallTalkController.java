@@ -13,7 +13,7 @@ import java.util.Map;
 /** Only the product OWNER can trigger paid off-turn chat. */
 @RestController @RequiredArgsConstructor
 @RequestMapping("/api/v2/room/{roomId}/ai-players/{botUid}/smalltalk")
-@PreAuthorize("hasRole('OWNER')")
+@PreAuthorize("hasAnyRole('USER','OWNER','ADMIN','GUEST')")
 public class AiVoiceSmallTalkController {
     private final AiVoiceSmallTalkService service;
 
@@ -29,6 +29,7 @@ public class AiVoiceSmallTalkController {
             @PathVariable @RoomId String roomId,@PathVariable String botUid){
         return ResponseEntity.ok(service.start(user,roomId,botUid));
     }
+    @PreAuthorize("hasRole('OWNER')")
     @PostMapping("/prepare")
     public ResponseEntity<Map<String,Object>> prepare(
             @AuthenticationPrincipal HotHatUser user,

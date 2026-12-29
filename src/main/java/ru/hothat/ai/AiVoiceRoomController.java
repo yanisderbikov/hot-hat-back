@@ -25,6 +25,17 @@ import java.util.Map;
 public class AiVoiceRoomController {
     private final AiVoiceSeatService seats;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private AiVoiceGameService game;
+    public record NextPaper(@NotBlank String turnId,long seen) {}
+    @io.swagger.v3.oas.annotations.Hidden
+    @PostMapping("/{botUid}/next-paper")
+    @PreAuthorize("hasAnyRole('USER','GUEST','OWNER','ADMIN')")
+    public Map<String,Object> nextPaper(@AuthenticationPrincipal HotHatUser user,@PathVariable @RoomId String roomId,
+            @PathVariable String botUid,@Valid @RequestBody NextPaper request){
+        return game.nextPaper(roomId,user.uid(),botUid,request.turnId(),request.seen());
+    }
+
     public record AddRequest(@NotBlank
          @Pattern(regexp="^[A-Za-z0-9_-]{1,80}$") String teamId,
          @Pattern(regexp="^(rublisha|bubnil|shustrik|mudrila|plut|zhirik)$") String characterId) {}

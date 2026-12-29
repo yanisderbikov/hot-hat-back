@@ -151,7 +151,7 @@ public class AiVoiceDispatchScheduler {
                 "finished".equals(s.getStatus()) ||
                 "failed".equals(s.getStatus()) && List.of(
                         "DUET_DEADLOCK","DUET_OPENING_FAILED","DUET_OPENING_SILENT",
-                        "DUET_DISPATCH_FAILED","DUET_PARTNER_UNAVAILABLE"
+                        "DUET_DISPATCH_FAILED","DUET_PARTNER_UNAVAILABLE","WORKER_REPORT_TIMEOUT"
                 ).contains(Objects.toString(s.getErrorCode(),"")));
         long deadline=GameRules.currentTurnDeadline(room);
         boolean enoughTime="turnIntro".equals(room.getPhase())
@@ -162,7 +162,7 @@ public class AiVoiceDispatchScheduler {
             // Reserve BOTH seats and BOTH budget holds atomically BEFORE
             // dispatching either. Never start a lone paid worker when the
             // second worker would exceed the monthly cap.
-            List<AiVoiceSession> current=usage.activeSessions().stream().filter(s->!AwardVoices.award(s)).toList();
+            List<AiVoiceSession> current=usage.activeSessions().stream().filter(s->!AwardVoices.award(s)&&!AiVoiceUsageService.social(s)).toList();
             if(!current.isEmpty()){
                 // Both seats were already launched on a prior reconcile.
                 if(current.size()==2 && current.stream().allMatch(s->
@@ -210,7 +210,7 @@ public class AiVoiceDispatchScheduler {
                         if(!other.getSessionId().equals(allocated.getSessionId())
                                 && dispatched.stream().noneMatch(s->
                                     s.getSessionId().equals(other.getSessionId())))
-                            usage.failDispatch(other.getSessionId(),"DUET_PARTNER_UNAVAILABLE");
+                            usage.failDispatch(other.getSessionId(),"DUET_PARTNER_UNAVAILABLE","WORKER_REPORT_TIMEOUT");
                     }
                     // If the first dispatch succeeded but the second failed,
                     // stop the first immediately rather than paying for silence.
@@ -235,7 +235,7 @@ public class AiVoiceDispatchScheduler {
 
         // Non-duet human+AI and scripted-pair sessions remain single-agent.
         for(String botUid:bots){
-            List<AiVoiceSession> active=usage.activeSessions().stream().filter(s->!AwardVoices.award(s)).toList();
+            List<AiVoiceSession> active=usage.activeSessions().stream().filter(s->!AwardVoices.award(s)&&!AiVoiceUsageService.social(s)).toList();
             boolean alreadyRunning=active.stream().anyMatch(s->
                     room.getId().equals(s.getRoomId())
                     && Objects.equals(room.getGameNumber(),s.getGameNumber())
@@ -296,7 +296,21 @@ public class AiVoiceDispatchScheduler {
             usage.report(past.getSessionId(),past.getVoiceSeconds().doubleValue(),
                 past.getBackendInputTokens(),past.getBackendOutputTokens(),true,"WORKER_REPORT_TIMEOUT");
         }
-        for(AiVoiceSession session:usage.activeSessions()){
+        var running=usage.activeSessions();
+        Instant nowCheck=Instant.now();
+        var silentRooms=running.stream().filter(s->"game".equals(s.getMode()) && "running".equals(s.getStatus()))
+                .filter(s->s.getLastUsageAt()!=null ? s.getLastUsageAt().isBefore(nowCheck.minusSeconds(16))
+                        : s.getStartedAt()!=null && s.getStartedAt().isBefore(nowCheck.minusSeconds(26)))
+                .map(AiVoiceSession::getRoomId).collect(java.util.stream.Collectors.toSet());
+        for(AiVoiceSession session:running){
+            if("game".equals(session.getMode()) && silentRooms.contains(session.getRoomId())){
+                usage.beginStopping(session.getSessionId());
+                try{livekit.deleteAiDispatch(session.getRoomId(),session.getLivekitDispatchId());}
+                catch(RuntimeException e){log.warn("Lost LiveKit dispatch {}",session.getSessionId());}
+                usage.report(session.getSessionId(),session.getVoiceSeconds()==null?0:session.getVoiceSeconds().doubleValue(),
+                        session.getBackendInputTokens(),session.getBackendOutputTokens(),true,"WORKER_REPORT_TIMEOUT");
+                continue;
+            }
             if(MeetingVoice.live(session))continue;
             Room room=rooms.getById(session.getRoomId()).orElse(null);
             if(AwardVoices.award(session)){
@@ -318,9 +332,12 @@ public class AiVoiceDispatchScheduler {
                         && Objects.equals(session.getGameNumber(),room.getGameNumber())
                         && rooms.getPlayer(room.getId(),session.getBotUid()).isPresent()
                         && rooms.getPlayer(room.getId(),session.getSpeakerUid()).isPresent()
-                        // A turn suppresses off-turn chat for ALL AI seats in
-                        // the room, regardless of whose team is playing.
-                        && !List.of("turnIntro","active","appeal","finished").contains(room.getPhase())
+                        && (AiVoiceUsageService.social(session)
+                          ? !"finished".equals(room.getPhase()) && !"setup".equals(room.getPhase())
+                            && !Objects.equals(session.getTeamId(),room.getCurrentTeamId())
+                            && rooms.getPlayer(room.getId(),session.getBotUid()).filter(p->Objects.equals(p.getTeamId(),session.getTeamId())).isPresent()
+                            && rooms.getPlayer(room.getId(),session.getSpeakerUid()).filter(p->Objects.equals(p.getTeamId(),session.getTeamId())).isPresent()
+                          : "setup".equals(room.getPhase()))
                     : validTable(room) && List.of("turnIntro","active").contains(room.getPhase())
                         && aiUidsForActiveTeam(room).contains(session.getBotUid())
                         && Objects.equals(session.getTeamId(),room.getCurrentTeamId())

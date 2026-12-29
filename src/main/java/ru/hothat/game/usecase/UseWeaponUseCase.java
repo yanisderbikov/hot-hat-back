@@ -43,6 +43,37 @@ public class UseWeaponUseCase {
     private final ApplicationEventPublisher events;
     private final ru.hothat.testbot.api.VoiceModelGateway voiceModels;
 
+    /** Trusted timer only. Recheck the turn under the same lock as a human shot. */
+    @Transactional
+    public boolean tryBotShot(String roomId,String turn,String uid,WeaponType type,int slot){
+        if(!ru.hothat.ai.AiVoiceSeatPolicy.isAi(uid)||type==WeaponType.REPLACEMENT)return false;
+        MatchSession tx=matchStore.open(roomId);
+        var g=tx.state();
+        if(!g.isSabotageMode() || g.isRanked() || !turn.equals(g.getTurnId()) ||
+                g.getTurnStartedAtMs()==null || g.activeRoster().contains(uid) || !g.isPlayer(uid))return false;
+        long since=g.getTurnStartedAtMs();
+        var shots=g.getRecentEvents().stream().filter(e->e.createdAtMs()>=since
+                && ru.hothat.ai.AiVoiceSeatPolicy.isAi(e.attackerUid())).toList();
+        if(shots.size()>slot || shots.stream().anyMatch(e->e.createdAtMs()+13500>System.currentTimeMillis()))return false;
+        var attacker=tx.player(uid);
+        String meme=null;
+        MemeMedia media=null;
+        if(type==WeaponType.MEME){
+            if(attacker.getAvailable().isEmpty())return false;
+            meme=attacker.getAvailable().get(0);
+            media=memes.find(meme).orElse(null);
+            if(media==null)return false;
+        }
+        String profile=ru.hothat.testbot.api.VoiceModelGateway.profileForWeapon(type.code());
+        if(profile!=null)voiceModels.requireAvailable(profile);
+        var random=java.util.concurrent.ThreadLocalRandom.current();
+        var outcome=sabotage.fire(g,attacker,new SabotageCommand(type,uid,meme,null,
+                random.nextDouble(.21,.8),random.nextDouble(.2,.65),media,false));
+        tx.commit();
+        events.publishEvent(new MatchEvents.SabotageApplied(roomId,outcome.event()));
+        return true;
+    }
+
     @PreAuthorize("@gameAuthz.isPlayer(#roomId)")
     @Transactional
     public SabotageEventResponseDTO run(HotHatUser user, String roomId, UseWeaponRequestDTO request) {

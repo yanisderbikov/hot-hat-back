@@ -35,7 +35,6 @@ import java.util.concurrent.atomic.AtomicLong;
 /** Owner-only local studio monitoring; no recording, persistent audio or public model access. */
 @RestController
 @RequestMapping("/api/v2")
-@PreAuthorize("isAuthenticated()")
 @SecurityRequirement(name = "Bearer")
 public class BogdanVoiceController {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(BogdanVoiceController.class);
@@ -106,6 +105,7 @@ public class BogdanVoiceController {
     // Warm a sleeping worker while the players are in the sabotage lobby.
     // No PCM or model access is granted by this endpoint, and concurrent
     // participants share a single bounded background attempt.
+    @PreAuthorize("isAuthenticated()")
     @PostMapping("/game/bogdan/{roomId}/prepare")
     public ResponseEntity<Void> prepare(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId) {
         if(user==null||!roomId.matches("hat-[a-f0-9]{16}")||!rooms.isMember(roomId,user.uid()))
@@ -143,6 +143,7 @@ public class BogdanVoiceController {
         worker.start();
     }
 
+    @PreAuthorize("isAuthenticated()")
     @PostMapping("/game/bogdan/{roomId}/{eventId}/warmup")
     public ResponseEntity<byte[]> gameWarmup(@AuthenticationPrincipal HotHatUser user,
             @PathVariable String roomId,@PathVariable String eventId) {
@@ -150,6 +151,7 @@ public class BogdanVoiceController {
         return VoicePcmFormat.gameWarmup(proxy("/warmup",new byte[0],2048,false,null,0,0));
     }
 
+    @PreAuthorize("isAuthenticated()")
     @PostMapping(value="/game/bogdan/{roomId}/{eventId}/convert",consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
     public ResponseEntity<byte[]> gameConvert(@AuthenticationPrincipal HotHatUser user,
             @PathVariable String roomId,@PathVariable String eventId,
@@ -165,6 +167,7 @@ public class BogdanVoiceController {
         return proxy("/convert",pcm,size,true,stream,sequence,sampleRate);
     }
 
+    @PreAuthorize("isAuthenticated()")
     @PostMapping("/game/bogdan/{roomId}/{eventId}/close")
     public ResponseEntity<byte[]> gameClose(@AuthenticationPrincipal HotHatUser user,
             @PathVariable String roomId,@PathVariable String eventId,HttpServletRequest request) {
@@ -192,6 +195,7 @@ public class BogdanVoiceController {
     }
 
     @PreAuthorize("hasRole('OWNER')")
+    @PreAuthorize("isAuthenticated()")
     @PostMapping("/admin/bogdan/close")
     public ResponseEntity<byte[]> close(@RequestParam String streamId) {
         requireConfigured();
@@ -203,12 +207,14 @@ public class BogdanVoiceController {
     private static final int CHUNK_BYTES = 512 * 1024;
 
     @PreAuthorize("hasRole('OWNER')")
+    @PreAuthorize("isAuthenticated()")
     @PostMapping("/admin/bogdan/archive/status")
     public ResponseEntity<byte[]> archiveStatus() {
         return archiveProxy("/model/upload/status", new byte[0], 30);
     }
 
     @PreAuthorize("hasRole('OWNER')")
+    @PreAuthorize("isAuthenticated()")
     @PostMapping(value="/admin/bogdan/archive/chunk", consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
     public ResponseEntity<byte[]> archiveChunk(@RequestParam long offset, HttpServletRequest request) throws IOException {
         requireConfigured();
@@ -222,6 +228,7 @@ public class BogdanVoiceController {
     }
 
     @PreAuthorize("hasRole('OWNER')")
+    @PreAuthorize("isAuthenticated()")
     @PostMapping("/admin/bogdan/archive/finish")
     public ResponseEntity<byte[]> archiveFinish() {
         return archiveProxy("/model/upload/finish", new byte[0], 180);
@@ -259,12 +266,14 @@ public class BogdanVoiceController {
     }
 
     @PreAuthorize("hasRole('OWNER')")
+    @PreAuthorize("isAuthenticated()")
     @PostMapping("/admin/bogdan/warmup")
     public ResponseEntity<byte[]> warmup() {
         return proxy("/warmup", new byte[0], 2048, false, null, 0, 0);
     }
 
     @PreAuthorize("hasRole('OWNER')")
+    @PreAuthorize("isAuthenticated()")
     @PostMapping(value="/admin/bogdan/convert", consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
     public ResponseEntity<byte[]> convert(@RequestParam int sampleRate,
             @RequestParam String streamId, @RequestParam int sequence,

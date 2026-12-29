@@ -22,6 +22,11 @@ import java.util.stream.Collectors;
  */
 @Service @RequiredArgsConstructor
 public class AiVoiceUsageService {
+    static boolean social(AiVoiceSession s){
+        return "smalltalk".equals(s.getMode()) && tableKey(s.getTurnKey());
+    }
+    private static boolean tableKey(String key){return key!=null && key.startsWith("smalltalk:table:");}
+
     private static final BigDecimal ZERO=BigDecimal.ZERO;
     private static final BigDecimal VOICE_USD_PER_SECOND=new BigDecimal("0.000833333333");
     // A session is capped at 180s: at $0.000833/s that is $0.15 of voice.
@@ -107,7 +112,9 @@ public class AiVoiceUsageService {
         Optional<AiVoiceSession> existing=sessions.findByRoomIdAndGameNumberAndTurnKey(roomId,gameNumber,turnKey);
         if(existing.isPresent())return existing.get();
         List<AiVoiceSession> rows=monthRows();
-        List<AiVoiceSession> running=activeSessions().stream().filter(s->!AwardVoices.award(s)).toList();
+        List<AiVoiceSession> running=activeSessions().stream().filter(s->!AwardVoices.award(s))
+                .filter(s->roomId.equals(s.getRoomId()) && (tableKey(turnKey) || social(s))
+                        ? botUid.equals(s.getBotUid()) : true).toList();
         boolean secondForDuo=ownerAiDuo && ownerSpeakerUid==null && running.size()==1
             && "game".equals(running.get(0).getMode())
             && !"stopping".equals(running.get(0).getStatus())
@@ -155,7 +162,7 @@ public class AiVoiceUsageService {
             return List.of(prior.get(0).get(),prior.get(1).get());
         if(prior.get(0).isPresent() || prior.get(1).isPresent())
             throw ApiException.of("AI_DUET_PAIR_INCOMPLETE",409);
-        if(activeSessions().stream().anyMatch(s->!AwardVoices.award(s)))
+        if(activeSessions().stream().anyMatch(s->!AwardVoices.award(s) && !(social(s) && roomId.equals(s.getRoomId()) && !botUids.contains(s.getBotUid()))))
             throw ApiException.of("AI_VOICE_SESSION_ALREADY_RUNNING",409);
         BigDecimal pairHold=SESSION_RESERVATION_USD.multiply(BigDecimal.valueOf(2));
         if(reservedPlusSpent(monthRows()).add(pairHold).compareTo(monthlyBudget)>0)

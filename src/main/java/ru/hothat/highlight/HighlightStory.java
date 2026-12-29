@@ -118,8 +118,9 @@ final class HighlightStory {
             if(!head&&!tail)return;
             int i=head?0:cuts.size()-1;
             Cut c=cuts.get(i);String voice=info(c.row).voice;
-            int pos=head?voice.indexOf("000000"):voice.lastIndexOf("000000");
-            int point=(pos+3)*50;
+            // Drop an orphaned word at a breath, preserving the onset of the next phrase.
+            int pos=head?voice.indexOf("0000000"):voice.lastIndexOf("0000000");
+            int point=(pos+(head?3:4))*50;
             if(pos<0||point-c.from<100||point>c.until-100||
                     (head?c.until-point:point-c.from)<1050){broken=true;return;}
             ms-=head?point-c.from:c.until-point;
@@ -180,7 +181,9 @@ final class HighlightStory {
                 Scene s=scenes.get(i);
                 long team=1L<<s.team,who=1L<<s.subject;
                 value+=(s.quality-40)*s.ms/4300.0+Integer.bitCount(s.kind&~kinds)*20;
-                if(s.broken)value-=480;
+                if(s.broken)value-=850;
+                if(previous!=null && previous.subject==s.subject && previous.kind==s.kind &&
+                        !near(previous.cuts.get(previous.cuts.size()-1).row,s.cuts.get(0).row))value-=21;
                 value-=Math.max(0,s.ms-6300)*.011+Math.max(0,s.ms-9150)*.015;
                 if(s.ms>=1900&&s.ms<=5450)value+=9;
                 if(s.kind==0&&s.quality<16)value-=26;

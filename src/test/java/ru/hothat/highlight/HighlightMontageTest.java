@@ -22,12 +22,17 @@ class HighlightMontageTest {
         Path portrait=HighlightMontage.vertical(dir,output);
         verify(portrait,1080,1920);
     }
+    @Test void missingCameraStillGetsAFullHdTable() throws Exception{
+        byte[] board=HighlightFinale.board(List.of(java.util.Map.of("team_name","Искры","place",1,"score",17)));
+        assertArrayEquals(board,HighlightFinale.jpeg(java.util.Base64.getEncoder().encodeToString(board)));
+        assertNull(HighlightFinale.board(List.of()));
+    }
     @Test void awardPhotoFollowsCompleteDialogueAndNeverEntersRanking(){
         var source=new HighlightEdit.Source(dir.resolve("game.webm"),"0:500:210",5,40,600,100,5100);
         var photo=dir.resolve("award.jpg");
         var shots=HighlightMontage.plan(java.util.Collections.nCopies(6,source),photo);
         assertEquals(45000,shots.stream().mapToInt(HighlightEdit.Shot::ms).sum());
-        assertEquals(1600,shots.get(shots.size()-1).ms());
+        assertEquals(2800,shots.get(shots.size()-1).ms());
         assertEquals(photo,shots.get(shots.size()-1).source().path());
         assertTrue(shots.subList(0,6).stream().allMatch(s->s.source().equals(source)));
         assertTrue(HighlightMontage.plan(List.of(source),null).stream().noneMatch(s->s.source().path().equals(photo)));

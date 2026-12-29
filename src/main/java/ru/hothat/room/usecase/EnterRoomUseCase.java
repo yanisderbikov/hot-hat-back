@@ -143,6 +143,13 @@ public class EnterRoomUseCase {
                         player.getLastSeenAt() == null ? 0L : player.getLastSeenAt(), now))
                 .count();
 
+        // A caller beyond the tenth seat joins setup unpaired. The room lock serializes arrivals.
+        var call=Json.list(savedRuntime.get("conferenceMembers"));
+        boolean fromCall=phase.isSetup() && Boolean.TRUE.equals(room.getIsPrivate())
+                && !Boolean.TRUE.equals(room.getRanked()) && !testRoom && call.contains(user.uid());
+        long occupied=players.stream().filter(p->p.getTeamId()!=null&&!p.getTeamId().isBlank())
+                .filter(p->RoomPresence.playerAlive(Boolean.TRUE.equals(p.getIsTestBot()),
+                        p.getLastSeenAt()==null?0L:p.getLastSeenAt(),now)).count();
         RoomAccessPolicy.RoomFacts facts = new RoomAccessPolicy.RoomFacts(
                 phase,
                 room.isClosed(),
@@ -156,7 +163,7 @@ public class EnterRoomUseCase {
                 Divisions.normalize(card == null ? null : card.divisionLanguage()),
                 seatExists,
                 frozenTeamId != null,
-                othersAlive);
+                fromCall ? Math.min(othersAlive,room.effectiveMaxPlayers()-1) : othersAlive);
         RoomAccessPolicy.refuseSeat(facts, applicant).ifPresent(refusal -> {
             throw RoomRefusals.of(refusal);
         });
@@ -186,7 +193,8 @@ public class EnterRoomUseCase {
             else runtime.put(ReleaseTestBotSeatUseCase.RESERVED_SLOTS, pending);
             room.setTestBotRuntime(runtime);
         } else if (phase.isSetup()) {
-            boolean autoAssign = request != null && request.autoAssignTeamOrDefault();
+            boolean autoAssign = fromCall ? occupied<Math.min(10,room.effectiveMaxPlayers())
+                    : request != null && request.autoAssignTeamOrDefault();
             if (autoAssign && !testRoom && !Boolean.TRUE.equals(room.getRanked())
                     && !Boolean.TRUE.equals(room.getManagedMatchmaking()) && !seatExists) {
                 roomSeats.assignInvite(room, seated.player(), null, null, now);
