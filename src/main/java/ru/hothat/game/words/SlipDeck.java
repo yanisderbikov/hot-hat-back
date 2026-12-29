@@ -119,7 +119,7 @@ public final class SlipDeck {
                 index = random.nextInt(pool.size());
             }
             Collections.swap(pool, index, pool.size() - 1);
-            Slip choice = pool.removeLast();
+            Slip choice = pool.remove(pool.size() - 1);
             result.add(choice.text());
             used.addAll(choice.stems());
         }

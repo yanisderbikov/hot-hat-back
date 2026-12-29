@@ -40,7 +40,7 @@ class SlipDeckTest {
         assertEquals(Set.of(1, 2, 3), lengths);
         Set<String> excluded = new HashSet<>();
         deck.cards().forEach(card -> excluded.add(card.key()));
-        String only = deck.cards().getFirst().key();
+        String only = deck.cards().get(0).key();
         excluded.remove(only);
         assertEquals(List.of(only), deck.draw(10, excluded, Set.of(only)).stream().map(SlipDeck::key).toList());
     }
