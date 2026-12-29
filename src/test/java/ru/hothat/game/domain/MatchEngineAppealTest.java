@@ -106,7 +106,7 @@ class MatchEngineAppealTest {
     void singleVoteIsNotMajority() {
         MatchState state = turnWithThreeGuesses();
         engine.vote(state, CAT, "w1", true);
-        clock.advance(TurnRules.APPEAL_MS);
+        clock.advance(TurnRules.APPEAL_DISCUSSION_MS);
 
         AppealClosed closed = engine.closeAppeal(state, turnId(state));
 
@@ -123,7 +123,7 @@ class MatchEngineAppealTest {
         int wordsBefore = state.getWordsLeft();
         engine.vote(state, CAT, "w1", true);
         engine.vote(state, DAN, "w1", true);
-        clock.advance(TurnRules.APPEAL_MS);
+        clock.advance(TurnRules.APPEAL_DISCUSSION_MS);
 
         AppealClosed closed = engine.closeAppeal(state, turnId(state));
 
@@ -142,7 +142,7 @@ class MatchEngineAppealTest {
         engine.vote(state, CAT, "w1", true);
         engine.vote(state, DAN, "w1", true);
         engine.vote(state, DAN, "w1", false);
-        clock.advance(TurnRules.APPEAL_MS);
+        clock.advance(TurnRules.APPEAL_DISCUSSION_MS);
 
         AppealClosed closed = engine.closeAppeal(state, turnId(state));
 
@@ -168,7 +168,7 @@ class MatchEngineAppealTest {
         MatchState state = turnWithThreeGuesses();
         engine.vote(state, CAT, "w1", true);
         engine.vote(state, DAN, "w1", true);
-        clock.advance(TurnRules.APPEAL_MS);
+        clock.advance(TurnRules.APPEAL_DISCUSSION_MS);
         AppealClosed first = engine.closeAppeal(state, turnId(state));
         int wordsAfterFirst = state.getWordsLeft();
 
@@ -198,7 +198,7 @@ class MatchEngineAppealTest {
         MatchState state = turnWithThreeGuesses();
         engine.vote(state, CAT, "w1", true);
         engine.vote(state, DAN, "w1", true);
-        clock.advance(TurnRules.APPEAL_MS);
+        clock.advance(TurnRules.APPEAL_DISCUSSION_MS);
 
         AppealClosed closed = engine.closeAppeal(state, turnId(state));
 
@@ -242,5 +242,53 @@ class MatchEngineAppealTest {
         assertThat(closed.matchFinished()).isTrue();
         assertThat(state.getPhase()).isEqualTo(MatchPhase.FINISHED);
         assertThat(state.getCurrentTeamId()).isEqualTo(RED);
+    }
+
+    @Test
+    void firstObjectionReplacesDeadlineOnceEvenAfterUndoOrRetry() {
+        MatchState state = turnWithThreeGuesses();
+        long original = state.getAppealEndsAt();
+        engine.vote(state, CAT, "w1", false);
+        assertThat(state.getAppealEndsAt()).isEqualTo(original);
+        clock.advance(9999);
+        engine.vote(state, CAT, "w1", true);
+        long end = clock.millis() + 30_000;
+        assertThat(state.getAppealEndsAt()).isEqualTo(end);
+        clock.advance(1);
+        assertThat(engine.closeAppeal(state, turnId(state)).outcome()).isEqualTo(AppealClosed.Outcome.STILL_OPEN);
+        engine.vote(state, CAT, "w1", true);
+        engine.vote(state, CAT, "w1", false);
+        clock.advance(20_000);
+        engine.vote(state, DAN, "w2", true);
+        engine.vote(state, CAT, "w2", true);
+        engine.vote(state, CAT, "w3", true);
+        assertThat(state.getAppealEndsAt()).isEqualTo(end);
+        clock.advance(9999);
+        assertThat(catchThrowableOfType(() -> engine.vote(state, DAN, "w3", true),
+                ApiException.class).getCode()).isEqualTo("APPEAL_CLOSED");
+        AppealClosed closed = engine.closeAppeal(state, turnId(state));
+        assertThat(closed.invalidWordIds()).containsExactly("w2");
+        assertThat(closed.finalScore()).isEqualTo(2);
+        assertThat(closed.returnedWords()).hasSize(1);
+        assertThat(state.getBag()).containsAll(closed.returnedWords());
+    }
+
+    @Test
+    void pausePreservesTheDiscussionAndANewTurnStartsWithTenSeconds() {
+        MatchState state = turnWithThreeGuesses();
+        engine.vote(state, CAT, "w2", true);
+        clock.advance(4400);
+        engine.pauseByHost(state);
+        assertThat(state.getPausedAppealRemainingMs()).isEqualTo(25_600);
+        clock.advance(90_000);
+        engine.resume(state);
+        engine.vote(state, DAN, "w1", true);
+        assertThat(state.getAppealEndsAt()).isEqualTo(clock.millis() + 25_600);
+        clock.advance(25_600);
+        assertThat(engine.closeAppeal(state, turnId(state)).finalScore()).isEqualTo(3);
+        TurnStarted next = engine.beginTurn(state, CAT);
+        engine.complete(state, next.turnId());
+        assertThat(state.getAppealEndsAt()).isEqualTo(clock.millis() + 10_000);
+        assertThat(state.getAppealVotes()).isEmpty();
     }
 }

@@ -369,7 +369,8 @@ public final class MatchEngine {
             throw ApiException.of("APPEAL_NOT_ACTIVE", 409);
         }
         requireNotPaused(state);
-        if (now() > state.getAppealEndsAt()) {
+        long moment = now();
+        if (moment >= state.getAppealEndsAt()) {
             throw ApiException.of("APPEAL_CLOSED", 409);
         }
         if (!AppealRules.mayVote(state, uid)) {
@@ -385,9 +386,17 @@ public final class MatchEngine {
         List<String> mine = new ArrayList<>(votes.getOrDefault(uid, List.of()));
         mine.remove(wordId);
         if (cancelWord) {
+            // An empty map means nobody has objected in this turn. A withdrawal
+            // keeps its voter's key (persisted as [] in the room JSON), so even
+            // after a reload or a pause no one can restart the discussion.
+            if (votes.isEmpty()) {
+                state.setAppealEndsAt(moment + TurnRules.APPEAL_DISCUSSION_MS);
+            }
             mine.add(wordId);
+            votes.put(uid, mine);
+        } else if (votes.containsKey(uid)) {
+            votes.put(uid, mine);
         }
-        votes.put(uid, mine);
         state.setAppealVotes(votes);
         int eligible = AppealRules.eligible(state).size();
         return new AppealVoteCast(List.copyOf(mine), eligible, AppealRules.votesFor(state, wordId),
