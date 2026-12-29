@@ -14,6 +14,9 @@ public final class ErrorMessages {
     public static final Map<String, String> BY_CODE = Map.ofEntries(
             Map.entry("AI_ACTUAL_SEAT_MISSING", "Для этого ИИ-игрока нет места в текущем составе."),
             Map.entry("AI_ACTUAL_TEAM_MISMATCH", "Состав команды изменился. Проверьте место ИИ-игрока."),
+            Map.entry("AI_DUO_LIMIT", "В комнате может быть только одна пара целиком из ИИ. Добавьте живого напарника."),
+            Map.entry("AI_PRACTICE_PAIR", "Для совместной тренировки нужна подтверждённая команда из двух человек."),
+            Map.entry("AI_MATCHMAKING", "В автоматическом подборе играют только люди."),
             Map.entry("AI_ALREADY_IN_TEAM", "Этот ИИ-игрок уже в команде."),
             Map.entry("AI_AWARDS_ENDED", "Разговор после игры уже завершён."),
             Map.entry("AI_AWARDS_INVALID", "Не удалось определить состав ботов для церемонии."),

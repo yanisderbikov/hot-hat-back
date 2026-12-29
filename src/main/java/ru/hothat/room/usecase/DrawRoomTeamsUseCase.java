@@ -72,6 +72,18 @@ public class DrawRoomTeamsUseCase {
         List<String> candidates = Shuffle.of(alive.stream().map(RoomPlayer::getUid).toList());
         var draw = drawPairs(candidates, Shuffle.of(teams), reservations, Boolean.TRUE.equals(room.getRanked()));
 
+        if (!user.owner() && reservations.isEmpty()) {
+            // Split excess AI duos across human pairs, preserving the random order otherwise.
+            boolean duo = false;
+            for (var pair : draw.membersByTeam().values()) {
+                if (pair.size()!=2 || !pair.stream().allMatch(ru.hothat.ai.AiVoiceSeatPolicy::isAi)) continue;
+                if (!duo) { duo=true; continue; }
+                var others = draw.membersByTeam().values().stream()
+                        .filter(p -> p.size()==2 && p.stream().noneMatch(ru.hothat.ai.AiVoiceSeatPolicy::isAi))
+                        .findFirst().orElseThrow(() -> ru.hothat.config.ApiException.of("AI_DUO_LIMIT",409));
+                pair.set(1,others.set(1,pair.get(1)));
+            }
+        }
         int seated = 0;
         for (RoomPlayer player : getterRoom.getPlayers(roomId)) {
             String teamId = teamOf(draw.membersByTeam(), player.getUid());

@@ -98,6 +98,7 @@ public class StartMatchUseCase {
             throw ApiException.of("TEAMS_NOT_READY", 409);
         }
 
+        ru.hothat.ai.AiVoiceSeatPolicy.checkRosters(rosters.values(), user.owner());
         // The fictional owner-only parody must complete the separate
         // reference preparation before a first match. No other bot is gated.
         for(MatchPlayer player:playing){

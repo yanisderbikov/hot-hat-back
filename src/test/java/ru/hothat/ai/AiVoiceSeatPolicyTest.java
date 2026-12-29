@@ -35,11 +35,25 @@ class AiVoiceSeatPolicyTest {
         assertThrows(ApiException.class,()->AiVoiceSeatPolicy.requireEligible(room(false,false),"team-a",
                 List.of(player("testbot-abcdef-1","team-a",true))));
     }
-    @Test void rejectsRankedAndAIAIAndFullRealPair(){
+    @Test void rejectsRankedAndFullRealPair(){
         assertThrows(ApiException.class,()->AiVoiceSeatPolicy.requireEligible(room(true,false),"team-a",
                 List.of(player("human-1","team-a",false))));
-        assertThrows(ApiException.class,()->AiVoiceSeatPolicy.requireEligible(room(false,false),"team-a",
-                List.of(player("ai-gpt-live-123","team-a",true))));
+        Room managed=room(false,false);
+        managed.setManagedMatchmaking(true);
+        assertThrows(ApiException.class,()->AiVoiceSeatPolicy.requireEligible(managed,"team-a",List.of(),true));
+    }
+    @Test void oneDuoPerOrdinaryRoomWithHostAndOwnerPolicies(){
+        Room r=room(false,false);
+        var players=List.of(player("ai-gpt-live-1","A",true),player("ai-gpt-live-2","A",true),
+                player("ai-gpt-live-3","B",true),player("human","C",false));
+        assertDoesNotThrow(()->AiVoiceSeatPolicy.requireEligible(r,"A",List.of()));
+        assertDoesNotThrow(()->AiVoiceSeatPolicy.requireEligible(r,"A",players.subList(0,1)));
+        assertThrows(ApiException.class,()->AiVoiceSeatPolicy.requireEligible(r,"B",players));
+        assertDoesNotThrow(()->AiVoiceSeatPolicy.requireEligible(r,"B",players,true));
+        assertDoesNotThrow(()->AiVoiceSeatPolicy.requireEligible(r,"C",players));
+        var teams=List.of(List.of("ai-gpt-live-1","ai-gpt-live-2"),List.of("ai-gpt-live-3","ai-gpt-live-4"));
+        assertThrows(ApiException.class,()->AiVoiceSeatPolicy.checkRosters(teams,false));
+        assertDoesNotThrow(()->AiVoiceSeatPolicy.checkRosters(teams,true));
         assertThrows(ApiException.class,()->AiVoiceSeatPolicy.requireEligible(room(false,false),"team-a",
                 List.of(player("human-1","team-a",false),player("human-2","team-a",false))));
     }

@@ -42,7 +42,7 @@ public class AiVoiceSeatService {
         return add(user,roomId,teamId,"rublisha");
     }
 
-    /** Server-authoritative cast selection; only the SITE owner may create an AI-only pair. */
+    /** Server-authoritative cast selection; admission checked while holding the room lock. */
     @Transactional
     public Map<String,Object> add(HotHatUser user, String roomId, String teamId, String characterId) {
         AiVoiceCharacters.Character character=AiVoiceCharacters.byId(characterId);
@@ -128,9 +128,8 @@ public class AiVoiceSeatService {
                 .distinct()
                 .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
         ids.add(aiUid);
-        // The site owner can stage the first half of an experimental AI+AI
-        // pair; ordinary teams must still contain exactly two players.
-        if (ids.size()!=2 && !(user.owner() && ids.size()==1
+        // First seat can wait for its partner. Match start still requires complete pairs.
+        if (ids.size()!=2 && !(ids.size()==1
                 && AiVoiceSeatPolicy.isAi(ids.get(0)))) {
             throw ApiException.of("AI_TEAM_SIZE_INVALID",409);
         }
