@@ -235,7 +235,13 @@ public class RoomSeats {
                 .filter(p -> RoomPresence.playerAlive(Boolean.TRUE.equals(p.getIsTestBot()),
                         p.getLastSeenAt() == null ? 0L : p.getLastSeenAt(), now)).toList();
         if (occupants.isEmpty()) return true;
-        return occupants.size() == 1 && (seat == 0) == occupants.get(0).getUid().equals(team.getSecondSeatUid());
+        if (occupants.size() != 1) return false;
+        String second = team.getSecondSeatUid();
+        // Test games retain both positions when the host releases a bot.
+        if (second == null && team.getMemberUids() != null && team.getMemberUids().size() == 2) {
+            second = team.getMemberUids().get(1);
+        }
+        return (seat == 0) == occupants.get(0).getUid().equals(second);
     }
 
     /** Never reserve a place for a pending invitation. Resolve races under the room lock. */

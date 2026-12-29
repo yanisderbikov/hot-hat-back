@@ -40,4 +40,23 @@ class InvitedSeatTest {
         seats.assignInvite(room, people.get(2), "a", 1, now);
         verify(write, times(3)).savePlayer(any());
     }
+    @Test void releasingTheFirstBotLeavesTheSecondInPlaceEvenAfterShuffling() {
+        var a = RoomTeam.builder().teamId("a").memberUids(List.of("removed","bot")).build();
+        var b = RoomTeam.builder().teamId("b").memberUids(List.of("p","q")).build();
+        var bot = RoomPlayer.builder().uid("bot").teamId("a").isTestBot(true).build();
+        assertTrue(RoomSeats.free(a, List.of(bot), 0, 1L));
+        assertFalse(RoomSeats.free(a, List.of(bot), 1, 1L));
+        var draw = DrawRoomTeamsUseCase.drawPairs(List.of("q","p","bot"), List.of(a,b),
+                java.util.Set.of("removed"), false);
+        assertEquals(List.of("removed","q"), draw.membersByTeam().get("a"));
+        assertEquals(List.of("p","bot"), draw.membersByTeam().get("b"));
+    }
+
+    @Test void fivePlayersAndThreeTeamsDrawTwoWholePairsAndOneSpectator() {
+        var teams = List.of("a","b","c").stream().map(id -> RoomTeam.builder().teamId(id).build()).toList();
+        var draw = DrawRoomTeamsUseCase.drawPairs(List.of("1","2","3","4","5"),teams,java.util.Set.of(),false);
+        assertEquals(List.of("5"), draw.benched());
+        assertEquals(List.of("1","2"), draw.membersByTeam().get("a"));
+        assertEquals(List.of("3","4"), draw.membersByTeam().get("b"));
+    }
 }

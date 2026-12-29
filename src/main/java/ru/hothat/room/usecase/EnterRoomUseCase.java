@@ -106,7 +106,9 @@ public class EnterRoomUseCase {
                                 && t.getMemberUids() != null
                                 && t.getMemberUids().contains(botUid))
                         .findFirst().orElse(null);
-                if (team == null) continue;
+                if (team == null || team.getMemberUids().size() > 2) continue;
+                int at = team.getMemberUids().indexOf(botUid);
+                if (!RoomSeats.free(team, players, at, now)) continue;
                 claimedBotUid = botUid;
                 freedTeam = team;
                 claimData = data;

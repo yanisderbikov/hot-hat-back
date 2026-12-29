@@ -65,14 +65,12 @@ public class DrawRoomTeamsUseCase {
                 });
 
         List<String> teamIds = teams.stream().map(RoomTeam::getTeamId).toList();
-        List<String> slots = new ArrayList<>();
-        // По одному кругу на каждое место в команде: так первая пара мест
-        // достаётся случайным командам, а не всегда первой по очереди.
-        for (int round = 0; round < RoomSeatingPolicy.TEAM_SIZE; round++) {
-            slots.addAll(Shuffle.of(teamIds));
-        }
+        var reservations = Boolean.TRUE.equals(room.getIsTestRoom())
+                ? ru.hothat.util.Json.map(ru.hothat.util.Json.map(room.getTestBotRuntime())
+                        .get(ru.hothat.testbot.usecase.ReleaseTestBotSeatUseCase.RESERVED_SLOTS)).keySet()
+                : java.util.Set.<String>of();
         List<String> candidates = Shuffle.of(alive.stream().map(RoomPlayer::getUid).toList());
-        RoomSeatingPolicy.Draw draw = RoomSeatingPolicy.draw(candidates, slots);
+        var draw = drawPairs(candidates, Shuffle.of(teams), reservations, Boolean.TRUE.equals(room.getRanked()));
 
         int seated = 0;
         for (RoomPlayer player : getterRoom.getPlayers(roomId)) {
@@ -95,6 +93,36 @@ public class DrawRoomTeamsUseCase {
         saverRoom.save(room);
 
         return new RoomTeamDrawResponseDTO(projections.teams(teams), seated, draw.benched().size());
+    }
+
+    /** Keep test links bound to their original slots. In casual rooms build
+     * complete pairs first, leaving an odd extra player on the bench. */
+    static RoomSeatingPolicy.Draw drawPairs(List<String> candidates, List<RoomTeam> teams,
+                                            java.util.Set<String> reserved, boolean ranked) {
+        List<String> slots = new ArrayList<>();
+        for (RoomTeam team : teams) {
+            int capacity = RoomSeatingPolicy.TEAM_SIZE;
+            if (team.getMemberUids() != null) {
+                for (String uid : team.getMemberUids()) if (reserved.contains(uid)) capacity--;
+            }
+            for (int i = 0; i < capacity; i++) slots.add(team.getTeamId());
+        }
+        if (!ranked && reserved.isEmpty() && candidates.size() >= 5 &&
+                candidates.size() < slots.size() && candidates.size() % 2 != 0) {
+            slots = slots.subList(0, candidates.size() - 1);
+        }
+        var draw = RoomSeatingPolicy.draw(candidates, slots);
+        if (reserved.isEmpty()) return draw;
+        for (RoomTeam team : teams) {
+            if (team.getMemberUids() == null) continue;
+            List<String> ids = draw.membersByTeam().computeIfAbsent(team.getTeamId(), k -> new ArrayList<>());
+            int pos = 0;
+            for (String uid : team.getMemberUids()) {
+                if (reserved.contains(uid)) ids.add(Math.min(ids.size(), pos), uid);
+                pos++;
+            }
+        }
+        return draw;
     }
 
     private static String teamOf(Map<String, List<String>> membersByTeam, String uid) {
