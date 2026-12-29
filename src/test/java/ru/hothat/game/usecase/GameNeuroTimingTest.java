@@ -31,7 +31,7 @@ class GameNeuroTimingTest {
         when(session.findPlayer("uid")).thenReturn(java.util.Optional.of(player));
         var tx=mock(org.springframework.transaction.PlatformTransactionManager.class);
         when(tx.getTransaction(any())).thenAnswer(c -> new org.springframework.transaction.support.SimpleTransactionStatus());
-        var service=new GameNeuroService(uid -> true,db,matches,null,null,null,null,java.time.Clock.systemUTC());
+        var service=new GameNeuroService(accountId -> true,db,matches,null,null,null,null,java.time.Clock.systemUTC());
         ReflectionTestUtils.setField(service,"transactions",tx);
         var ctor=Class.forName(GameNeuroService.class.getName()+"$Order").getDeclaredConstructors()[0];
         ctor.setAccessible(true);
@@ -143,7 +143,7 @@ class GameNeuroTimingTest {
                 .<org.springframework.jdbc.core.RowMapper<GameNeuroService.Availability>>any(),
                 eq(state.getRoomId()),eq(state.getGameNumber())))
             .thenReturn(List.of(new GameNeuroService.Availability(Matches.ANN,true,true)));
-        var service=new GameNeuroService(uid -> true,db,matches,null,pilot,null,null,clock);
+        var service=new GameNeuroService(accountId -> true,db,matches,null,pilot,null,null,clock);
         ReflectionTestUtils.setField(service,"enabled",true);
         ReflectionTestUtils.setField(service,"mixedTestEnabled",true);
         ReflectionTestUtils.setField(service,"maxOrdersPerDay",0);
