@@ -70,7 +70,8 @@ public class AiVoiceWorkerController {
             String speakerUid,String transcript,String approvalText,
             String turnId,int cardRevision,String actionId) {}
     public record UsageReport(double voiceSeconds,long backendInputTokens,
-                              long backendOutputTokens,boolean finished,String errorCode) {}
+                              long backendOutputTokens,boolean finished,String errorCode,
+                              @Schema(description="Последняя публичная реплика самого помощника. Только для видеочата.") String publicReply) {}
 
     public record PreparationReport(int percent,String stage,String notes) {}
 
@@ -155,6 +156,8 @@ public class AiVoiceWorkerController {
             @RequestHeader(value="X-HH-AI-WORKER-KEY",required=false) String secret,
             @RequestBody UsageReport body) {
         authenticate(secret);
+        if(body.publicReply()!=null&&!body.publicReply().isBlank())
+            usage.byId(sessionId).filter(MeetingVoice::meeting).ifPresent(s->meetings.remember(s,body.publicReply()));
         return ResponseEntity.ok(usage.report(sessionId,body.voiceSeconds(),
                 body.backendInputTokens(),body.backendOutputTokens(),
                 body.finished(),body.errorCode()));

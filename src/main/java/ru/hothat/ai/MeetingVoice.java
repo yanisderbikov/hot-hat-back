@@ -1,6 +1,9 @@
 package ru.hothat.ai;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -45,7 +48,7 @@ public class MeetingVoice {
 
     static boolean meeting(AiVoiceSession s){
         return s.getRoomId()!=null && s.getRoomId().startsWith("conf-") && "smalltalk".equals(s.getMode())
-                && s.getTeamId().startsWith("meeting-");
+                && s.getTeamId()!=null && s.getTeamId().startsWith("meeting-");
     }
     static boolean live(AiVoiceSession s){
         return meeting(s) && List.of("running","pending").contains(s.getStatus())
@@ -57,20 +60,27 @@ public class MeetingVoice {
     public Optional<AiVoiceSession> active(String id){
         return usage.activeSessions().stream().filter(s->("conf-"+id).equals(s.getRoomId()) && live(s)).findFirst();
     }
-    private Map<String,Object> view(AiVoiceSession s){
-        return Map.of("uid",s.getBotUid(),"name",cast(s).name(),"ends",s.getCreatedAt().plusSeconds(180).toEpochMilli());
+    private AssistantStatus view(AiVoiceSession s){
+        return new AssistantStatus(s.getBotUid(),cast(s).name(),s.getCreatedAt().plusSeconds(180).toEpochMilli());
     }
+    @Schema(description="Подключённый голосовой помощник. Пустой объект, если помощника нет.")
+    public record AssistantStatus(
+        @Schema(description="Идентификатор помощника в звонке") String uid,
+        @Schema(description="Имя персонажа") String name,
+        @Schema(description="Когда помощник завершит разговор, Unix-время в мс") Long ends){}
+    @Operation(summary="Показать активного помощника звонка")
     @GetMapping
     @PreAuthorize("hasRole('USER')")
-    public Map<String,Object> status(@PathVariable String id,@AuthenticationPrincipal HotHatUser user){
+    public AssistantStatus status(@Parameter(description="Идентификатор видеочата") @PathVariable String id,@AuthenticationPrincipal HotHatUser user){
         access.requireParticipant(id,user.uid());
-        return active(id).map(this::view).orElseGet(Map::of);
+        return active(id).map(this::view).orElseGet(()->new AssistantStatus(null,null,null));
     }
     @io.swagger.v3.oas.annotations.media.Schema(description="Персонаж для разговора в видеочате")
     public record Pick(@io.swagger.v3.oas.annotations.media.Schema(description="Код персонажа") String character){}
+    @Operation(summary="Пригласить одного помощника в текущий видеочат")
     @PostMapping
     @PreAuthorize("hasRole('USER')")
-    public synchronized Map<String,Object> start(@PathVariable String id,@AuthenticationPrincipal HotHatUser user,@RequestBody Pick pick){
+    public synchronized AssistantStatus start(@Parameter(description="Идентификатор видеочата") @PathVariable String id,@AuthenticationPrincipal HotHatUser user,@RequestBody Pick pick){
         access.requireHost(id,user.uid());
         if(!enabled||!dispatch||secret==null||secret.length()<32) throw ApiException.of("AI_DISABLED",503);
         var c=AiVoiceCharacters.byId(pick.character());
@@ -90,9 +100,11 @@ public class MeetingVoice {
             throw ApiException.of("AI_DISPATCH_FAILED",503);
         }
     }
+    @Operation(summary="Отключить голосового помощника")
+    @ResponseStatus(org.springframework.http.HttpStatus.NO_CONTENT)
     @DeleteMapping
     @PreAuthorize("hasRole('USER')")
-    public void stop(@PathVariable String id,@AuthenticationPrincipal HotHatUser user){
+    public void stop(@Parameter(description="Идентификатор видеочата") @PathVariable String id,@AuthenticationPrincipal HotHatUser user){
         access.requireHost(id,user.uid());
         active(id).ifPresent(this::end);
     }
@@ -112,8 +124,8 @@ public class MeetingVoice {
         if(text==null)return "";
         return text.substring(0,Math.min(length,text.length()));
     }
-    private String chat(String id,Map<String,String> names){
-        return store.messages(id,16).stream().map(m->names.getOrDefault(m.senderUid(),"Участник")+": "+
+    private String chat(List<ConferenceStore.MessageRow> messages,Map<String,String> names){
+        return messages.stream().map(m->names.getOrDefault(m.senderUid(),"Участник")+": "+
             trim(m.text(),350)+" "+trim(m.fileName(),96)).collect(Collectors.joining("\n"));
     }
     Map<String,Object> context(AiVoiceSession s){
@@ -126,28 +138,46 @@ public class MeetingVoice {
         out.put("characterId",c.id());out.put("characterName",c.name());out.put("personality",c.personality());out.put("voice",c.voice());
         out.put("mode","meeting");out.put("gameNumber",0);out.put("awardCast",List.of(view(s)));
         out.put("awardUntil",s.getCreatedAt().plusSeconds(180).toEpochMilli());
-        out.put("discussion","Участники: "+String.join(", ",names.values())+"\n"+chat(id,names));
-        var messages=store.messages(id,16);
-        if(!messages.isEmpty()){
-            var last=messages.get(messages.size()-1);
-            out.put("latestId",last.id());out.put("latest",trim(last.text(),600));
-            if(last.fileKey()!=null&&!last.fileKey().isBlank() && last.fileSize()>0 && last.fileSize()<=12582912){
-                out.put("attachment",Map.of("url",files.presignView(last.fileKey()),"type",Objects.toString(last.fileMime(),""),
-                    "name",trim(last.fileName(),120),"sender",last.senderUid()));
+        var messages=store.messages(id,24);
+        out.put("discussion","Участники: "+String.join(", ",names.values())+"\n"+chat(messages,names));
+        var updates=new ArrayList<Map<String,Object>>();
+        for(var message:messages) {
+            // Deliver all new events in order, even when a question follows a file immediately.
+            if(message.createdAtMs()<s.getCreatedAt().toEpochMilli())continue;
+            var event=new LinkedHashMap<String,Object>();
+            event.put("id",message.id());
+            event.put("text",trim(message.text(),600));
+            if(message.fileKey()!=null && !message.fileKey().isBlank() && message.fileSize()>0
+                    && message.fileSize()<=12582912 && trim(message.text(),48).startsWith("📎 Для помощника")){
+                event.put("attachment",Map.of("url",files.presignView(message.fileKey()),
+                    "type",Objects.toString(message.fileMime(),""),"name",trim(message.fileName(),120)));
             }
+            updates.add(event);
         }
+        out.put("updates",updates);
         return out;
     }
 
     // Only the same bot and the original group may recall a short text excerpt.
     private record Memory(String uid,Set<String> members,String excerpt,long until){}
     private final Map<String,Memory> recent=new ConcurrentHashMap<>();
+    // Only the bot's audible reply. No microphone transcripts or file contents in the database.
+    private final Map<String,Memory> publicReply=new ConcurrentHashMap<>();
+    void remember(AiVoiceSession session,String answer) {
+        if(!live(session)||answer==null||answer.isBlank())return;
+        try {
+            var group=names(access.requireHost(session.getRoomId().substring(5),session.getSpeakerUid()));
+            publicReply.put(session.getSessionId(),new Memory(session.getBotUid(),Set.copyOf(group.keySet()),
+                trim(answer,360),session.getCreatedAt().toEpochMilli()+180000));
+        }catch(ApiException ignored){ /* meeting already closed */ }
+    }
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
-    public void forget(){recent.values().removeIf(m->m.until()<System.currentTimeMillis());}
+    public void forget(){publicReply.values().removeIf(m->m.until()<System.currentTimeMillis());recent.values().removeIf(m->m.until()<System.currentTimeMillis());}
     String recall(String room,String bot){
         var m=recent.get(room);
         if(m==null||!m.uid().equals(bot)||m.until()<System.currentTimeMillis())return "";
-        if(rooms.getPlayers(room).stream().anyMatch(p->!m.members().contains(p.getUid())&&!p.getUid().equals(bot)))return "";
+        var current=rooms.getPlayers(room).stream().map(p->p.getUid()).filter(id->!id.equals(bot)).collect(Collectors.toSet());
+        if(!current.equals(m.members()))return "";
         return m.excerpt();
     }
     public void transfer(String id,HotHatUser host,String roomId,Set<String> group,AiVoiceSession s){
@@ -157,7 +187,11 @@ public class MeetingVoice {
         var order=new ArrayList<>(room.getTeamOrder());
         order.add(team.getTeamId());room.setTeamOrder(order);saver.save(room);
         var seated=seats.add(host,roomId,team.getTeamId(),cast(s).id());
-        String excerpt=chat(id,names(access.requireHost(id,host.uid())));
+        var actors=names(access.requireHost(id,host.uid()));
+        var messages=store.messages(id,24).stream().filter(m->group.contains(m.senderUid())).toList();
+        String excerpt=chat(messages,actors);
+        var reply=publicReply.remove(s.getSessionId());
+        if(reply!=null && reply.members().equals(group))excerpt+="\n"+cast(s).name()+" ранее ответил: "+reply.excerpt();
         recent.put(roomId,new Memory((String)seated.get("uid"),Set.copyOf(group),
             excerpt.substring(Math.max(0,excerpt.length()-900)),System.currentTimeMillis()+1800000L));
         org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(

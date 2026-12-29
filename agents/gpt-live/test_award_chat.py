@@ -1,5 +1,5 @@
 import unittest
-from award_chat import stage, Grant, table, target
+from award_chat import stage, Grant, table, target, fresh_messages
 
 
 class CeremonyTests(unittest.TestCase):
@@ -42,3 +42,9 @@ class CeremonyTests(unittest.TestCase):
             dict(name="Ян",ai=False),dict(name="Плут",ai=True)])]))
         self.assertIn("2. А",result)
         self.assertIn("Ян, Плут (бот), 9",result)
+
+    def test_meeting_file_followed_by_question(self):
+        state={"updates":[{"id":8,"attachment":{"name":"brief.pdf"}},{"id":9,"text":"Плут, что в файле?"}]}
+        self.assertEqual([e["id"] for e in fresh_messages(state,7)],[8,9])
+        self.assertEqual(fresh_messages(state,9),[])
+        self.assertEqual(fresh_messages({},9),[])

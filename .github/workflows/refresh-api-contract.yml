@@ -1,12 +1,15 @@
 name: Refresh API contract snapshot
 
-# Maintenance refresh after separating fast GenAPI GET from owner-approved asynchronous paid-MP4 repair.
+# Keep the generated snapshot in step with conference, clip and studio changes.
 # Generated files are committed only to new-dev; no main branch writes.
 on:
   push:
     branches: [new-dev]
     paths:
       - '.github/workflows/refresh-api-contract.yml'
+      - 'src/main/java/ru/hothat/ai/MeetingVoice.java'
+      - 'src/main/java/ru/hothat/highlight/HighlightController.java'
+      - 'src/main/java/ru/hothat/conference/api/dto/CreateConferenceGameRoomRequestDTO.java'
       - 'src/main/java/ru/hothat/testbot/usecase/NeuroScenePlan.java'
       - 'src/main/java/ru/hothat/testbot/api/NeuroPublicReferenceController.java'
       - 'src/main/java/ru/hothat/testbot/api/NeuroReplacementHistoryController.java'
@@ -59,7 +62,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add docs/api/openapi-snapshot.json
-          git commit -m "SCRUM-38 - Refresh current Neuro API schema and routes in OpenAPI snapshot"
+          git commit -m "SCRUM-127 - Синхронизировать снимок OpenAPI с маршрутами видеочата, истории игр и студии"
           # The source branch may advance while the ~1-minute spec generation runs.
           # Rebasing prevents failed non-fast-forward commits and stale API docs.
           git pull --rebase origin new-dev

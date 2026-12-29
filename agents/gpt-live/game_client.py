@@ -110,6 +110,7 @@ class GameClient:
                      output_tokens: int = 0, finished: bool = False,
                      error_code: str = "") -> dict:
         return await self.request("POST", "usage", {
+            **({"publicReply":self.public_reply[:360]} if getattr(self,"public_reply",None) else {}),
             "voiceSeconds": max(0, min(180, float(voice_seconds))),
             "backendInputTokens": max(0, int(input_tokens)),
             "backendOutputTokens": max(0, int(output_tokens)),

@@ -25,9 +25,34 @@ import java.util.*;
 @SecurityRequirement(name="Bearer")
 public class HighlightController {
     private final GameHighlights highlights;
+    @Schema(description="Итог одного участника завершённой игры")
+    public record MatchSeatView(
+        @Schema(description="Комната") String room_id,
+        @Schema(description="Номер партии") int game_number,
+        @Schema(description="Игрок") String uid,
+        @Schema(description="Момент сохранения результата") java.time.Instant finished_at,
+        @Schema(description="Название комнаты") String room_name,
+        @Schema(description="Команда в партии") String team_id,
+        @Schema(description="Название пары") String team_name,
+        @Schema(description="Постоянный состав") String fixed_team,
+        @Schema(description="Имя в игре") String nickname,
+        @Schema(description="Участник — бот") boolean bot,
+        @Schema(description="Командные очки") int score,
+        @Schema(description="Место") int place,
+        @Schema(description="Угадано игроком") int guessed,
+        @Schema(description="Угадано по его подсказкам") int explained,
+        @Schema(description="Ходы") int turns,
+        @Schema(description="Отклонено по апелляциям") int rejected,
+        @Schema(description="Режим игры") String mode,
+        @Schema(description="Рейтинговая игра") boolean ranked,
+        @Schema(description="Собственный результат") boolean me,
+        @Schema(description="Показанные сценарии") String scenes,
+        @Schema(description="Доступные участнику ролики") String my_scenes){}
     @Operation(summary="Завершённые партии игрока и результаты пар")
+    @ApiResponse(responseCode="200",description="Партии и результаты участников",
+      content=@Content(mediaType="application/json",array=@io.swagger.v3.oas.annotations.media.ArraySchema(schema=@Schema(implementation=MatchSeatView.class))))
     @GetMapping("/games")
-    public List<Map<String,Object>> games(@AuthenticationPrincipal HotHatUser user,@RequestParam(defaultValue="0") int offset){
+    public List<Map<String,Object>> games(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Число уже выведенных партий") @RequestParam(defaultValue="0") int offset){
         return highlights.games(user,offset);
     }
     @Schema(description="Участие в автоматической записи клипа")

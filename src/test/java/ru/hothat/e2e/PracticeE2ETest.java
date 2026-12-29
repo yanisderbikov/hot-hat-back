@@ -78,6 +78,10 @@ class PracticeE2ETest extends E2ETest {
         assertThat(game.status()).as(game.raw()).isEqualTo(201);
         assertThat(game.number("/wordCount")).isEqualTo(30);
         assertThat(api.get("/api/v2/game/"+id+"/neuro",token).status()).isEqualTo(403);
+        assertThat(api.get("/api/v2/highlights/games",token).status()).isEqualTo(403);
+        assertThat(api.post("/api/v2/highlights/room/"+id+"/1/session",token,
+                Map.of("capture",true,"viewerOnly",false,"consent",false)).status()).isEqualTo(403);
+        assertThat(api.get("/api/v2/highlights/games",register("Nastya").token()).status()).isEqualTo(200);
     }
 
     @Test void tenDistinctVisitorsOnly() {
