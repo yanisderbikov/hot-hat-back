@@ -74,7 +74,7 @@ public class MatchParticipationController {
     @PostMapping("/word-submissions/generate")
     public ResponseEntity<GenerateWordsUseCase.Suggestions> generate(
             @AuthenticationPrincipal HotHatUser user,
-            @PathVariable @RoomId String roomId,
+            @Parameter(description = "Комната партии") @PathVariable @RoomId String roomId,
             @Valid @RequestBody GenerateWordsUseCase.DrawRequest request) {
         return ResponseEntity.ok(generateWords.run(user, roomId, request));
     }

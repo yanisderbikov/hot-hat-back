@@ -1,5 +1,6 @@
 package ru.hothat.game.usecase;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
@@ -20,9 +21,17 @@ public class GenerateWordsUseCase {
     private final MatchRoomRepo rooms;
     private final RoomWordDraws draws;
 
-    public record DrawRequest(@NotNull @Size(max = 100) List<@NotNull @Size(max = 80) String> current,
-                              @Size(max = 300) List<@NotNull @Size(max = 80) String> recent) {}
-    public record Suggestions(List<String> words) {}
+    @Schema(description = "Подбор новых бумажек до начала игры")
+    public record DrawRequest(
+            @Schema(description = "Свои сохранённые слова и текущий черновик, суммарно до ста строк")
+            @NotNull @Size(max = 100) List<@NotNull @Size(max = 80) String> current,
+            @Schema(description = "Последние варианты с этого устройства, до трёхсот строк")
+            @Size(max = 300) List<@NotNull @Size(max = 80) String> recent) {}
+
+    @Schema(description = "Новые варианты для редактора игрока")
+    public record Suggestions(
+            @Schema(description = "До десяти бумажек по одному, два или три слова")
+            List<String> words) {}
 
     @PreAuthorize("@gameAuthz.isMember(#roomId)")
     @Transactional
