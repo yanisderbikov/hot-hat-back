@@ -19,6 +19,7 @@ import ru.hothat.game.port.RoomTeamPort;
 import ru.hothat.game.port.WordSubmissionPort;
 import ru.hothat.game.store.MatchSession;
 import ru.hothat.game.store.MatchStore;
+import ru.hothat.game.store.RoomWordDraws;
 
 import java.time.Clock;
 import java.util.ArrayList;
@@ -58,6 +59,7 @@ public class StartMatchUseCase {
     private final RoomTeamPort teamPort;
     private final RoomLifecyclePort rooms;
     private final WordSubmissionPort wordSubmissions;
+    private final RoomWordDraws wordDraws;
     private final Clock clock;
     private final RematchReadiness rematches;
 
@@ -100,12 +102,15 @@ public class StartMatchUseCase {
                     && !ru.hothat.ai.ZhirikPreparation.get(roomId,player.getUid()).ready())
                 throw ApiException.of("AI_ZHIRIK_NOT_PREPARED",409);
         }
+        if (request.intent() == MatchStartIntent.REMATCH) rematches.requireUnanimous(session, rosters);
+        // При первой игре берём ровно то, что подготовили при создании теста.
+        // Через реванш и через возврат к настройкам меняем только вклад ботов.
+        if (state.isTestRoom() && state.getGameNumber() > 0) wordDraws.refreshTest(roomId);
         List<String> words = wordSubmissions.collect(roomId, BAG_LIMIT);
         if (words.size() < MINIMUM_WORDS) {
             throw ApiException.of("NOT_ENOUGH_WORDS", 409);
         }
 
-        if(request.intent()==MatchStartIntent.REMATCH)rematches.requireUnanimous(session,rosters);
         engine.start(state, order, rosters, names, words);
         state.awaitPresentation();
         for (MatchPlayer player : playing) {

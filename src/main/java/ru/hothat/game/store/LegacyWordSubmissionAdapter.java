@@ -3,6 +3,7 @@ package ru.hothat.game.store;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import ru.hothat.game.port.WordSubmissionPort;
+import ru.hothat.game.words.SlipDeck;
 import ru.hothat.model.room.RoomWordSubmission;
 import ru.hothat.repository.GetterRoom;
 import ru.hothat.repository.SaverRoom;
@@ -11,7 +12,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -29,8 +29,6 @@ public class LegacyWordSubmissionAdapter implements WordSubmissionPort {
 
     /** Больше сотни слов от одного человека шляпа не принимает. */
     private static final int PER_PLAYER_LIMIT = 100;
-    /** Длиннее восьмидесяти знаков — уже не слово, а рассказ. */
-    private static final int WORD_LENGTH_LIMIT = 80;
 
     private final GetterRoom getterRoom;
     private final SaverRoom saverRoom;
@@ -58,16 +56,18 @@ public class LegacyWordSubmissionAdapter implements WordSubmissionPort {
 
         // Слова добавляются к уже сданным, а не заменяют их: экран набора шлёт
         // то, что человек напечатал сейчас, и потерять прежние было бы обидно.
-        List<String> merged = normalize(concat(mine.getWords(), words));
+        Set<String> occupied = new LinkedHashSet<>();
+        for (RoomWordSubmission other : all) {
+            if (!uid.equals(other.getSubmissionId())) occupied.addAll(RoomWordDraws.keys(other.getWords()));
+        }
+        int othersTotal = occupied.size();
+        List<String> merged = normalize(concat(mine.getWords(), words), occupied, PER_PLAYER_LIMIT);
+        mine.setGeneratedDraft(new ArrayList<>());
         mine.setWords(new ArrayList<>(merged));
         mine.setCount(merged.size());
         mine.setUpdatedAt(Instant.now());
         saverRoom.saveWordSubmission(mine);
 
-        int othersTotal = all.stream()
-                .filter(submission -> !submission.getSubmissionId().equals(uid))
-                .mapToInt(submission -> submission.getCount() == null ? 0 : submission.getCount())
-                .sum();
         int total = othersTotal + merged.size();
 
         // Счётчик в комнате ведётся здесь же, одной транзакцией с заявкой.
@@ -87,26 +87,20 @@ public class LegacyWordSubmissionAdapter implements WordSubmissionPort {
 
     @Override
     public List<String> collect(String roomId, int limit) {
-        List<String> words = new ArrayList<>();
+        if (limit <= 0) return List.of();
+        Set<String> seen = new LinkedHashSet<>();
+        List<String> result = new ArrayList<>();
         for (RoomWordSubmission submission : getterRoom.getWordSubmissions(roomId)) {
-            for (String word : submission.getWords() == null ? List.<String>of() : submission.getWords()) {
-                if (words.size() >= limit) {
-                    return words;
-                }
-                String clean = clean(word);
-                if (!clean.isEmpty()) {
-                    words.add(clean);
-                }
-            }
+            if (submission.getWords() == null) continue;
+            result.addAll(normalize(submission.getWords(), seen, limit - result.size()));
+            if (result.size() == limit) break;
         }
-        return words;
+        return result;
     }
 
     @Override
     public int total(String roomId) {
-        return getterRoom.getWordSubmissions(roomId).stream()
-                .mapToInt(submission -> submission.getCount() == null ? 0 : submission.getCount())
-                .sum();
+        return collect(roomId, Integer.MAX_VALUE).size();
     }
 
     private static List<String> concat(List<String> previous, List<String> added) {
@@ -115,28 +109,15 @@ public class LegacyWordSubmissionAdapter implements WordSubmissionPort {
         return all;
     }
 
-    /** Без пустот, без повторов без учёта регистра, не длиннее сотни. */
-    private static List<String> normalize(List<String> words) {
-        Set<String> seen = new LinkedHashSet<>();
+    private static List<String> normalize(List<String> words, Set<String> seen, int limit) {
         List<String> result = new ArrayList<>();
         for (String word : words) {
-            String clean = clean(word);
-            if (clean.isEmpty() || !seen.add(clean.toLowerCase(Locale.ROOT))) {
-                continue;
-            }
+            String clean = SlipDeck.clean(word);
+            String key = SlipDeck.key(clean);
+            if (key.isEmpty() || !seen.add(key)) continue;
             result.add(clean);
-            if (result.size() >= PER_PLAYER_LIMIT) {
-                break;
-            }
+            if (result.size() >= limit) break;
         }
         return result;
-    }
-
-    private static String clean(String word) {
-        if (word == null) {
-            return "";
-        }
-        String clean = word.replaceAll("\\s+", " ").trim();
-        return clean.length() <= WORD_LENGTH_LIMIT ? clean : clean.substring(0, WORD_LENGTH_LIMIT);
     }
 }

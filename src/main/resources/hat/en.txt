@@ -1,0 +1,10 @@
+apple|airplane|anchor|aquarium|backpack|balloon|bicycle|bridge
+butterfly|camera|castle|cat|chocolate|cloud|compass|computer
+crocodile|diamond|dinosaur|dolphin|dragon|firework|forest|giraffe
+guitar|helicopter|island|kangaroo|lighthouse|microphone|mirror|moon
+mountain|ocean|parachute|penguin|pirate|planet|rainbow|robot
+rocket|ship|snowman|telescope|tiger|tomato|train|turtle
+volcano|waterfall|wizard
+pirate|astronaut|king|magician|clown|detective|robot|teacher|baker|knight|captain|artist|singer|doctor|chef|farmer|dancer|thief|tourist|superhero|ghost|wizard|sailor|pilot|giant|princess|monkey|panda|duck|tiger|dragon|penguin|cat|dog|rabbit|bear|fox|elephant|hamster|squirrel
+pirate|astronaut|king|magician|clown|detective|robot|teacher|baker|knight|captain|artist|singer|doctor|chef|farmer|dancer|thief|tourist|superhero|ghost|wizard|sailor|pilot|giant|princess|monkey|panda|duck|tiger|dragon|penguin|cat|dog|rabbit|bear|fox|elephant|hamster|squirrel;smiles|jumps|sleeps|sings|whistles|dances|runs|snores|waits|laughs|swims|hiccups|sneezes|disappears|cooks|reads|paints|writes|hides|cries|flies|falls|listens|dreams|cheers|escapes|skates|yawns|whispers|waves
+pirate|astronaut|king|magician|clown|detective|robot|teacher|baker|knight|captain|artist|singer|doctor|chef|farmer|dancer|thief|tourist|superhero|ghost|wizard|sailor|pilot|giant|princess|monkey|panda|duck|tiger|dragon|penguin|cat|dog|rabbit|bear|fox|elephant|hamster|squirrel;at home|in space|at school|on holiday|in bed|in jail|at sea|on ice|in pyjamas|on stage|in disguise|at work|at midnight|with glasses|on wheels|in love|under water|in town|on TV|at lunch

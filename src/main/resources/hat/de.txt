@@ -1,0 +1,10 @@
+Apfel|Flugzeug|Anker|Aquarium|Rucksack|Luftballon|Fahrrad|Brücke
+Schmetterling|Kamera|Schloss|Katze|Schokolade|Wolke|Kompass|Computer
+Krokodil|Diamant|Dinosaurier|Delfin|Drache|Feuerwerk|Wald|Giraffe
+Gitarre|Hubschrauber|Insel|Känguru|Leuchtturm|Mikrofon|Spiegel|Mond
+Berg|Ozean|Fallschirm|Pinguin|Pirat|Planet|Regenbogen|Roboter
+Rakete|Schiff|Schneemann|Teleskop|Tiger|Tomate|Zug|Schildkröte
+Vulkan|Wasserfall|Zauberer
+Pirat|Astronaut|König|Zauberer|Clown|Detektiv|Roboter|Lehrer|Bäcker|Ritter|Kapitän|Maler|Sänger|Arzt|Koch|Bauer|Tänzer|Dieb|Tourist|Superheld|Gespenst|Hexe|Matrose|Pilot|Riese|Prinzessin|Affe|Panda|Ente|Tiger|Drache|Pinguin|Katze|Hund|Hase|Bär|Fuchs|Elefant|Hamster|Eichhörnchen
+Pirat|Astronaut|König|Zauberer|Clown|Detektiv|Roboter|Lehrer|Bäcker|Ritter|Kapitän|Maler|Sänger|Arzt|Koch|Bauer|Tänzer|Dieb|Tourist|Superheld|Gespenst|Hexe|Matrose|Pilot|Riese|Prinzessin|Affe|Panda|Ente|Tiger|Drache|Pinguin|Katze|Hund|Hase|Bär|Fuchs|Elefant|Hamster|Eichhörnchen;lächelt|springt|schläft|singt|pfeift|tanzt|rennt|schnarcht|wartet|lacht|schwimmt|niest|verschwindet|kocht|liest|malt|schreibt|weint|fliegt|fällt|träumt|jubelt|flieht|gähnt|flüstert|winkt|spielt|telefoniert
+Pirat|Astronaut|König|Zauberer|Clown|Detektiv|Roboter|Lehrer|Bäcker|Ritter|Kapitän|Maler|Sänger|Arzt|Koch|Bauer|Tänzer|Dieb|Tourist|Superheld|Gespenst|Hexe|Matrose|Pilot|Riese|Prinzessin|Affe|Panda|Ente|Tiger|Drache|Pinguin|Katze|Hund|Hase|Bär|Fuchs|Elefant|Hamster|Eichhörnchen;zu Hause|im Weltall|im Urlaub|im Bett|im Gefängnis|auf See|im Schlafanzug|auf Eis|im Kino|im Schnee|mit Brille|im Regen|im Wald|ohne Schuhe|unter Wasser|am Strand|im Zug|im Keller|im Aufzug|im Park

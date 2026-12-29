@@ -33,6 +33,12 @@ public class RoomWordSubmission {
     @Column(nullable = false, columnDefinition = "jsonb")
     private List<String> words = new ArrayList<>();
 
+    /** Выданные варианты, не попадающие в шляпу и счётчики до явного сохранения. */
+    @Builder.Default
+    @Type(JsonType.class)
+    @Column(name = "generated_draft", nullable = false, columnDefinition = "jsonb")
+    private List<String> generatedDraft = new ArrayList<>();
+
     @Builder.Default
     @Column(name = "word_count", nullable = false)
     private Integer count = 0;

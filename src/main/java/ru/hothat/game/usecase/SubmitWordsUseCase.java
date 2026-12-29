@@ -31,7 +31,7 @@ public class SubmitWordsUseCase {
     @PreAuthorize("@gameAuthz.isMember(#roomId)")
     @Transactional
     public SubmittedWordsResponseDTO run(HotHatUser user, String roomId, SubmitWordsRequestDTO request) {
-        if (matchStore.read(roomId).getPhase() != MatchPhase.SETUP) {
+        if (matchStore.open(roomId).state().getPhase() != MatchPhase.SETUP) {
             throw ApiException.of("WORDS_LOCKED", 409);
         }
         WordSubmissionPort.SubmissionView saved =

@@ -10,10 +10,10 @@ import ru.hothat.config.HotHatUser;
 import ru.hothat.media.spi.MemeLibraryPort;
 import ru.hothat.model.room.Room;
 import ru.hothat.game.store.MatchRoomRepo;
+import ru.hothat.game.store.RoomWordDraws;
 import ru.hothat.model.room.RoomChatMessage;
 import ru.hothat.model.room.RoomPlayer;
 import ru.hothat.model.room.RoomTeam;
-import ru.hothat.model.room.RoomWordSubmission;
 import ru.hothat.repository.GetterMedia;
 import ru.hothat.repository.GetterRoom;
 import ru.hothat.repository.SaverRoom;
@@ -43,12 +43,7 @@ public class TestBotsServiceImpl implements TestBotsService {
 
     private static final List<String> BOT_CHAT_LINES = List.of("ахаха 😄", "погнали", "ещё!", "норм 😄",
             "кто следующий?", "вот это игра", "🍅 приготовил", "почти одновременно 😄");
-    private static final List<String> WORDS = List.of("трамвай", "почтовый ящик", "первая любовь",
-            "случайная встреча", "ковёр", "футбол", "солёный огурец", "путешествие", "сосед", "кофемолка",
-            "пингвин", "чемодан", "гроза", "музей", "велосипед", "космонавт", "будильник", "снежный человек",
-            "морской пират", "волшебная палочка", "детектив", "торт", "пылесос", "остров", "дирижёр",
-            "фонарик", "горячая шляпа", "смешной кот", "секретный агент", "водопад");
-
+    private final RoomWordDraws wordDraws;
     private final GetterRoom getterRoom;
     private final SaverRoom saverRoom;
     /** Библиотека мемов переехала в v2: её отдаёт область media. */
@@ -137,7 +132,7 @@ public class TestBotsServiceImpl implements TestBotsService {
     @Override
     @Transactional
     public Map<String, Object> setup(HotHatUser user, String roomId) {
-        Room room = getterRoom.getById(roomId).orElseThrow(() -> ApiException.of("ROOM_NOT_FOUND", 404));
+        Room room = matchRooms.lock(roomId).orElseThrow(() -> ApiException.of("ROOM_NOT_FOUND", 404));
         if (!user.uid().equals(room.getCreatedBy())) {
             throw ApiException.of("HOST_ONLY", 403);
         }
@@ -246,16 +241,9 @@ public class TestBotsServiceImpl implements TestBotsService {
                     .score(0)
                     .build());
         }
-        saverRoom.saveWordSubmission(RoomWordSubmission.builder()
-                .roomId(roomId)
-                .submissionId("test-bots")
-                .words(new ArrayList<>(WORDS))
-                .count(WORDS.size())
-                .isTestBotSubmission(true)
-                .build());
-
         room.setIsTestRoom(true);
         room.setTestOwnerUid(user.uid());
+        wordDraws.prepareTest(room);
         room.setTestBotIds(botIds);
         room.setTestBotRuntime(runtime);
         room.setTestBotNextActionAt(now + delay(3000, 5500));
@@ -273,7 +261,7 @@ public class TestBotsServiceImpl implements TestBotsService {
         room.setMaxParticipants(maxPlayers);
         // Счётчик — сумма всех заявок, как его считает переходник заявок и
         // кадр канала (wordSubmissions.total): хозяин мог сдать свои слова до
-        // вызова ботов, и одни только WORDS.size() стёрли бы их из счёта.
+        // вызова ботов, и одни только 30 тестовых бумажек стёрли бы их из счёта.
         room.setWordCount(getterRoom.getWordSubmissions(roomId).stream()
                 .mapToInt(submission -> submission.getCount() == null ? 0 : submission.getCount())
                 .sum());

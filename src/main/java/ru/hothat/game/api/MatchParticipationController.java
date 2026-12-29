@@ -28,11 +28,12 @@ import ru.hothat.game.api.dto.SubmittedWordsResponseDTO;
 import ru.hothat.game.usecase.AutostartRankedMatchUseCase;
 import ru.hothat.game.usecase.ReconcileMatchPresenceUseCase;
 import ru.hothat.game.usecase.SubmitWordsUseCase;
+import ru.hothat.game.usecase.GenerateWordsUseCase;
 
 /**
  * Участие игрока в партии: слова, автозапуск, присутствие.
  *
- * <p>Три операции с общим уровнем прав — участник комнаты. Хозяйских прав им
+ * <p>Операции с общим уровнем прав — участник комнаты. Хозяйских прав им
  * не нужно: слова сдаёт каждый за себя, рейтинговую партию запускает первый
  * готовый, а сверку присутствия заказывает тот клиент, который взял на себя
  * опрос.
@@ -51,6 +52,7 @@ public class MatchParticipationController {
 
     private final AutostartRankedMatchUseCase autostart;
     private final SubmitWordsUseCase submitWords;
+    private final GenerateWordsUseCase generateWords;
     private final ReconcileMatchPresenceUseCase reconcilePresence;
 
     @Operation(summary = "Запустить рейтинговую партию",
@@ -66,6 +68,15 @@ public class MatchParticipationController {
             @AuthenticationPrincipal HotHatUser user,
             @Parameter(description = "Комната партии") @PathVariable @RoomId String roomId) {
         return ResponseEntity.ok(autostart.run(user, roomId));
+    }
+
+    @Operation(summary = "Получить до десяти разных бумажек для редактирования")
+    @PostMapping("/word-submissions/generate")
+    public ResponseEntity<GenerateWordsUseCase.Suggestions> generate(
+            @AuthenticationPrincipal HotHatUser user,
+            @PathVariable @RoomId String roomId,
+            @Valid @RequestBody GenerateWordsUseCase.DrawRequest request) {
+        return ResponseEntity.ok(generateWords.run(user, roomId, request));
     }
 
     @Operation(summary = "Сдать слова в шляпу",

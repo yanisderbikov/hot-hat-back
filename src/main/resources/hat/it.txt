@@ -1,0 +1,10 @@
+mela|aereo|ancora|acquario|zaino|palloncino|bicicletta|ponte
+farfalla|fotocamera|castello|gatto|cioccolato|nuvola|bussola|computer
+coccodrillo|diamante|dinosauro|delfino|drago|fuoco d'artificio|foresta|giraffa
+chitarra|elicottero|isola|canguro|faro|microfono|specchio|luna
+montagna|oceano|paracadute|pinguino|pirata|pianeta|arcobaleno|robot
+razzo|nave|pupazzo di neve|telescopio|tigre|pomodoro|treno|tartaruga
+vulcano|cascata|mago
+pirata|astronauta|re|mago|pagliaccio|detective|robot|maestro|fornaio|cavaliere|capitano|artista|cantante|medico|cuoco|contadino|ballerino|ladro|turista|supereroe|fantasma|strega|marinaio|pilota|gigante|principessa|scimmia|panda|anatra|tigre|drago|pinguino|gatto|cane|coniglio|orso|volpe|elefante|criceto|scoiattolo
+pirata|astronauta|re|mago|pagliaccio|detective|robot|maestro|fornaio|cavaliere|capitano|artista|cantante|medico|cuoco|contadino|ballerino|ladro|turista|supereroe|fantasma|strega|marinaio|pilota|gigante|principessa|scimmia|panda|anatra|tigre|drago|pinguino|gatto|cane|coniglio|orso|volpe|elefante|criceto|scoiattolo;sorride|salta|dorme|canta|fischia|balla|corre|russa|aspetta|ride|nuota|starnutisce|scompare|cucina|legge|dipinge|scrive|piange|vola|cade|sogna|applaude|scappa|pattina|sbadiglia|sussurra|saluta|gioca
+pirata|astronauta|re|mago|pagliaccio|detective|robot|maestro|fornaio|cavaliere|capitano|artista|cantante|medico|cuoco|contadino|ballerino|ladro|turista|supereroe|fantasma|strega|marinaio|pilota|gigante|principessa|scimmia|panda|anatra|tigre|drago|pinguino|gatto|cane|coniglio|orso|volpe|elefante|criceto|scoiattolo;a casa|in vacanza|a scuola|a letto|in prigione|in mare|in pigiama|in treno|senza scarpe|al cinema|in piscina|in bicicletta|a Roma|in ritardo|senza soldi|in aereo|in montagna|al parco|in viaggio|sulla luna

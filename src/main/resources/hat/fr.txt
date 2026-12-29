@@ -1,0 +1,10 @@
+pomme|avion|ancre|aquarium|sac à dos|ballon|vélo|pont
+papillon|caméra|château|chat|chocolat|nuage|boussole|ordinateur
+crocodile|diamant|dinosaure|dauphin|dragon|feu d'artifice|forêt|girafe
+guitare|hélicoptère|île|kangourou|phare|microphone|miroir|lune
+montagne|océan|parachute|pingouin|pirate|planète|arc-en-ciel|robot
+fusée|navire|bonhomme de neige|télescope|tigre|tomate|train|tortue
+volcan|cascade|magicien
+pirate|astronaute|roi|magicien|clown|détective|robot|professeur|boulanger|chevalier|capitaine|artiste|chanteur|médecin|cuisinier|fermier|danseur|voleur|touriste|fantôme|sorcière|marin|pilote|géant|princesse|singe|panda|canard|tigre|dragon|pingouin|chat|chien|lapin|ours|renard|éléphant|hamster|écureuil|souris
+pirate|astronaute|roi|magicien|clown|détective|robot|professeur|boulanger|chevalier|capitaine|artiste|chanteur|médecin|cuisinier|fermier|danseur|voleur|touriste|fantôme|sorcière|marin|pilote|géant|princesse|singe|panda|canard|tigre|dragon|pingouin|chat|chien|lapin|ours|renard|éléphant|hamster|écureuil|souris;sourit|saute|dort|chante|siffle|danse|court|ronfle|attend|rit|nage|éternue|disparaît|cuisine|lit|peint|écrit|pleure|vole|tombe|rêve|applaudit|patine|bâille|chuchote|joue|téléphone|mange
+pirate|astronaute|roi|magicien|clown|détective|robot|professeur|boulanger|chevalier|capitaine|artiste|chanteur|médecin|cuisinier|fermier|danseur|voleur|touriste|fantôme|sorcière|marin|pilote|géant|princesse|singe|panda|canard|tigre|dragon|pingouin|chat|chien|lapin|ours|renard|éléphant|hamster|écureuil|souris;en vacances|en prison|en mer|en pyjama|en colère|en avion|au cinéma|sous terre|en forêt|au soleil|sur glace|en voiture|à Paris|à vélo|en train|en bateau|en retard|en famille|sans chaussures|au travail
