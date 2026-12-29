@@ -83,9 +83,9 @@ public class AiVoiceSeatService {
         }
 
         List<String> loadout = new ArrayList<>();
-        // The game requires five DISTINCT real meme slots per player.
-        // Read from the authoritative catalog; never invent fake IDs.
-        try {
+        // The modern arsenal chooses clips on demand. Classic players never
+        // need the catalog, and an empty selection is valid in a casual game.
+        if ("sabotage".equals(room.getGameMode())) {
             for (MemeLibraryPort.PlayableMeme meme : memeLibrary.catalog(120)) {
                 if (meme.memeId()!=null && !meme.memeId().isBlank()
                         && meme.videoUrl()!=null && !meme.videoUrl().isBlank()
@@ -94,10 +94,8 @@ public class AiVoiceSeatService {
                     if (loadout.size()==5) break;
                 }
             }
-        } catch (RuntimeException ignored) {
-            // Fall through to a recoverable 503. No incomplete player is saved.
         }
-        if (loadout.size()<5) throw ApiException.of("AI_MEME_CATALOG_NOT_READY",503);
+        int ready=Math.min(4,loadout.size());
 
         String aiUid = AiVoiceSeatPolicy.PREFIX + UUID.randomUUID().toString().replace("-","").substring(0,18);
         long now = System.currentTimeMillis();
@@ -108,8 +106,8 @@ public class AiVoiceSeatService {
                 .mediaReadyAt(now).mediaRevision(now)
                 .cameraEnabled(true).microphoneEnabled(false)
                 .memeLoadout(new ArrayList<>(loadout))
-                .memeAvailableIds(new ArrayList<>(loadout.subList(0,4)))
-                .memeReserveIds(new ArrayList<>(loadout.subList(4,5)))
+                .memeAvailableIds(new ArrayList<>(loadout.subList(0,ready)))
+                .memeReserveIds(new ArrayList<>(loadout.subList(ready,loadout.size())))
                 .memeRecycleQueue(new ArrayList<>())
                 .usedMemeIds(new ArrayList<>())
                 .arsenal(new LinkedHashMap<>())
