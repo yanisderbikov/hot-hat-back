@@ -62,8 +62,6 @@ public class ReleaseTestBotSeatUseCase {
             throw ApiException.of("TEST_BOT_SLOT_UNAVAILABLE", 409);
         }
 
-        team.setSecondSeatUid(team.getMemberUids().size() == 2 ? team.getMemberUids().get(1) : null);
-        saverRoom.saveTeam(team);
         // Keep the team slot marker only in the existing JSONB roster.
         // The player row disappears immediately, so readiness remains false.
         Map<String,Object> runtime = new LinkedHashMap<>(
