@@ -45,6 +45,14 @@ class AiVoiceDuetBudgetTest {
     }
 
     @Test
+    void anIndependentCallDoesNotSeizeThisRoomsMicrophone(){
+        budget("0.40");
+        var meeting=AiVoiceSession.builder().roomId("conf-another").mode("smalltalk").status("running").build();
+        when(repository.findByStatusIn(anyList())).thenReturn(List.of(meeting));
+        assertEquals(2,service.reserveDuo(ROOM,1,TEAM,BOTS,KEYS).size());
+    }
+
+    @Test
     void enoughForBothSeatsCreatesTwoReservationsBeforeDispatch() {
         budget("0.40");
         List<AiVoiceSession> pair=service.reserveDuo(ROOM,1,TEAM,BOTS,KEYS);

@@ -27,6 +27,37 @@ class AiVoiceDuoRoleTest {
     private static final String EXPLAINER="ai-gpt-live-aaaaaaaaaaaaaaaaaa";
     private static final String GUESSER="ai-gpt-live-bbbbbbbbbbbbbbbbbb";
 
+    @Test void onlyCurrentHumanPartnerCanRequestAnotherPaper(){
+        MatchStore matches=mock(MatchStore.class);
+        MatchEngine engine=mock(MatchEngine.class);
+        GetterRoom rooms=mock(GetterRoom.class);
+        AiVoiceGameService service=new AiVoiceGameService(matches,mock(AiVoiceUsageService.class),engine,
+                rooms,mock(AiVoiceWordMemoryService.class));
+        MatchState game=new MatchState(ROOM,false,true,false,Set.of(),60);
+        game.setGameNumber(1);
+        game.setPhase(MatchPhase.ACTIVE);
+        game.setCurrentTeamId(TEAM);
+        game.setRosters(Map.of(TEAM,List.of(EXPLAINER,"human")));
+        game.setExplainerUid(EXPLAINER);
+        game.setGuesserUid("human");
+        game.setTurnId("turn");
+        game.setLastActionAtMs(42L);
+        MatchSession txn=mock(MatchSession.class);
+        when(txn.state()).thenReturn(game);
+        when(matches.open(ROOM)).thenReturn(txn);
+        for(String id:List.of("human",EXPLAINER))
+            when(rooms.getPlayer(ROOM,id)).thenReturn(Optional.of(
+                RoomPlayer.builder().roomId(ROOM).teamId(TEAM).uid(id).build()));
+        assertThrows(ApiException.class,()->service.nextPaper(ROOM,"other",EXPLAINER,"turn",42));
+        assertThrows(ApiException.class,()->service.nextPaper(ROOM,"human",EXPLAINER,"turn",41));
+        verifyNoInteractions(engine);
+        var result=mock(ru.hothat.game.domain.WordResolved.class);
+        when(result.outcome()).thenReturn(ru.hothat.game.domain.WordResolved.Outcome.SKIPPED);
+        when(engine.skip(eq(game),eq("turn"),anyString())).thenReturn(result);
+        org.junit.jupiter.api.Assertions.assertEquals(true,service.nextPaper(ROOM,"human",EXPLAINER,"turn",42).get("skipped"));
+        verify(txn).commit();
+    }
+
     @Test void guesserCannotClaimExplainerRoleOrStartTwoCompetingTurns(){
         MatchStore matches=mock(MatchStore.class);
         AiVoiceUsageService usage=mock(AiVoiceUsageService.class);

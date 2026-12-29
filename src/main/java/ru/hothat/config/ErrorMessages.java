@@ -12,6 +12,8 @@ public final class ErrorMessages {
     }
 
     public static final Map<String, String> BY_CODE = Map.ofEntries(
+            Map.entry("AI_PARTNER_ONLY","Это действие доступно только напарнику бота."),
+            Map.entry("WORD_ADVANCED","Бумажка уже сменилась."),
             Map.entry("AI_DISABLED","Голосовой помощник сейчас недоступен."),
             Map.entry("AI_DISPATCH_FAILED","Не удалось подключить помощника. Повторите попытку."),
             Map.entry("AI_SESSION_ENDED","Время разговора с помощником истекло."),
@@ -60,7 +62,7 @@ public final class ErrorMessages {
             Map.entry("AI_SESSION_NOT_FOUND", "Сеанс ИИ-игрока уже завершён или не найден."),
             Map.entry("AI_SETUP_ONLY", "Дождитесь открытия настроек комнаты."),
             Map.entry("AI_SKIP_REQUEST_NOT_CONFIRMED", "Пропуск пока не подтверждён. Проверьте текущее слово."),
-            Map.entry("AI_SMALLTALK_BLOCKED_DURING_MATCH", "Свободный разговор недоступен во время партии."),
+            Map.entry("AI_SMALLTALK_BLOCKED_DURING_MATCH", "Поболтать можно на ходу другой команды."),
             Map.entry("AI_SMALLTALK_DISPATCH_FAILED", "Не удалось начать разговор. Попробуйте ещё раз."),
             Map.entry("AI_SMALLTALK_GAME_ACTION_FORBIDDEN", "Во время свободного разговора нельзя менять ход игры."),
             Map.entry("AI_SMALLTALK_NOT_IN_ROOM", "Для разговора войдите в комнату персонажа."),

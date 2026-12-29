@@ -8,7 +8,7 @@ import ru.hothat.ai.AiVoiceSeatPolicy;
 import ru.hothat.config.ApiException;
 import ru.hothat.game.domain.WeaponType;
 import ru.hothat.model.room.Room;
-import ru.hothat.service.game.GameRules;
+
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,16 +35,18 @@ public class AiSabotageScheduler {
     private void attack(Room r,long now){
         if(r.isClosed()||Boolean.TRUE.equals(r.getRanked())||Boolean.TRUE.equals(r.getGamePaused())
                 ||!"sabotage".equals(r.getGameMode())||r.getTurnStartedAt()==null||r.getTurnId()==null
-                ||r.getTeamRosters()==null||GameRules.currentTurnDeadline(r)<now+3500)return;
+                ||r.getTeamRosters()==null)return;
         long age=now-r.getTurnStartedAt().toEpochMilli();
         int seed=Math.floorMod(r.getTurnId().hashCode(),10000);
-        if(age<7000+seed)return;
+        double seconds=r.getTurnDurationSeconds()!=null?r.getTurnDurationSeconds():
+                (r.getTurnDuration()==null?60:r.getTurnDuration());
+        if(age+3500>=Math.round(seconds*1000) || age<Math.min(7000+seed,Math.max(1200,seconds*300)))return;
         String key=r.getId()+":"+r.getTurnId();
         int slot=fired.containsKey(key)?1:0;
         if(slot==1 && (age<31100+seed || fired.containsKey(key+":2")))return;
         var bots=new ArrayList<String>();
         for(String team:r.getTeamRosters().keySet())if(!team.equals(r.getCurrentTeamId()))
-            GameRules.rosterForTeam(r,team).stream().filter(AiVoiceSeatPolicy::isAi).forEach(bots::add);
+            ru.hothat.util.Json.list(r.getTeamRosters().get(team)).stream().map(Object::toString).filter(AiVoiceSeatPolicy::isAi).forEach(bots::add);
         if(bots.isEmpty())return;
         if(slot==1 && seed%5!=0){
             int active=0,highest=0;

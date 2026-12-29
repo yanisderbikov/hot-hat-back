@@ -107,7 +107,7 @@ public class AiVoiceSmallTalkService {
             throw ApiException.of("AI_SMALLTALK_BLOCKED_DURING_MATCH",409);
         if(!featureEnabled || !dispatchEnabled || workerSecret==null || workerSecret.length()<32)
             throw ApiException.of("AI_VOICE_NOT_READY",503);
-        List<AiVoiceSession> pending=usage.activeSessions().stream().filter(s->!AwardVoices.award(s))
+        List<AiVoiceSession> pending=usage.activeSessions().stream().filter(s->AiVoiceUsageService.sameTable(s,roomId)&&!AwardVoices.award(s))
                 .filter(s->!table||!roomId.equals(s.getRoomId())||botUid.equals(s.getBotUid())).toList();
         if(!pending.isEmpty()) {
             AiVoiceSession active=pending.get(0);

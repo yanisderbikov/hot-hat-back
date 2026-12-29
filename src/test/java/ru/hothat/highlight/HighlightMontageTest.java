@@ -71,7 +71,11 @@ class HighlightMontageTest {
         clips.add(1,new HighlightEdit.Source(scene,"0:960:540",0,0,0,0,10000,true));
         var edit=HighlightMontage.createEdited(dir,clips,still);
         assertTrue(HighlightMontage.screening(dir,edit.video()).length>0);
-        for(String time:List.of("4.95","14.63")){
+        // The full scene starts right after the speed-adjusted opening. Sample both ends.
+        var planned=HighlightMontage.plan(clips,still);
+        assertEquals(10000,planned.get(1).ms());
+        double start=planned.get(0).ms()/1000.0;
+        for(String time:List.of(Double.toString(start+.15),Double.toString(start+9.85))){
             Path key=dir.resolve("scene-check.png");
             HighlightMontage.run(dir,"-ss",time,"-i",edit.video().toString(),"-frames:v","1","-vf","crop=16:16","-threads","1",key.toString());
             var color=new java.awt.Color(javax.imageio.ImageIO.read(key.toFile()).getRGB(8,8));

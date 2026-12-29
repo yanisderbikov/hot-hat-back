@@ -22,6 +22,11 @@ import java.util.stream.Collectors;
  */
 @Service @RequiredArgsConstructor
 public class AiVoiceUsageService {
+    // Fail closed for legacy sessions with no room. A meeting or a different
+    // table cannot reserve this table's microphone. Accounting stays global.
+    static boolean sameTable(AiVoiceSession s,String room){
+        return s.getRoomId()==null || s.getRoomId().isBlank() || s.getRoomId().equals(room);
+    }
     static boolean social(AiVoiceSession s){
         return "smalltalk".equals(s.getMode()) && tableKey(s.getTurnKey());
     }
@@ -102,8 +107,8 @@ public class AiVoiceUsageService {
     }
 
     /**
-     * One paid agent globally in normal games. ONLY a previously approved
-     * AI-only owner test team may launch a second simultaneous agent.
+     * One active gameplay seat per room. A validated
+     * AI-only team may launch a second simultaneous agent.
      * Retain the same monthly budget reservation for EACH agent.
      */
     @Transactional
@@ -112,7 +117,7 @@ public class AiVoiceUsageService {
         Optional<AiVoiceSession> existing=sessions.findByRoomIdAndGameNumberAndTurnKey(roomId,gameNumber,turnKey);
         if(existing.isPresent())return existing.get();
         List<AiVoiceSession> rows=monthRows();
-        List<AiVoiceSession> running=activeSessions().stream().filter(s->!AwardVoices.award(s))
+        List<AiVoiceSession> running=activeSessions().stream().filter(s->sameTable(s,roomId)&&!AwardVoices.award(s))
                 .filter(s->roomId.equals(s.getRoomId()) && (tableKey(turnKey) || social(s))
                         ? botUid.equals(s.getBotUid()) : true).toList();
         boolean secondForDuo=ownerAiDuo && ownerSpeakerUid==null && running.size()==1
@@ -162,7 +167,7 @@ public class AiVoiceUsageService {
             return List.of(prior.get(0).get(),prior.get(1).get());
         if(prior.get(0).isPresent() || prior.get(1).isPresent())
             throw ApiException.of("AI_DUET_PAIR_INCOMPLETE",409);
-        if(activeSessions().stream().anyMatch(s->!AwardVoices.award(s) && !(social(s) && roomId.equals(s.getRoomId()) && !botUids.contains(s.getBotUid()))))
+        if(activeSessions().stream().anyMatch(s->sameTable(s,roomId)&&!AwardVoices.award(s) && !(social(s) && roomId.equals(s.getRoomId()) && !botUids.contains(s.getBotUid()))))
             throw ApiException.of("AI_VOICE_SESSION_ALREADY_RUNNING",409);
         BigDecimal pairHold=SESSION_RESERVATION_USD.multiply(BigDecimal.valueOf(2));
         if(reservedPlusSpent(monthRows()).add(pairHold).compareTo(monthlyBudget)>0)

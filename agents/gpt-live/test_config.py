@@ -653,7 +653,7 @@ class PartnerTurnTests(unittest.TestCase):
 
     def test_skip_commands_are_retained_only_for_explainer(self):
         from turn_flow import skip_requested
-        for text in ("Пропусти", "Не знаю, давай следующее", "Пропускай", "Давай другое"):
+        for text in ("Пропусти", "Следующую давай бумажку", "Не знаю, давай следующее", "Пропускай", "Давай другое"):
             self.assertTrue(skip_requested(text),text)
             self.assertEqual(text,self.p.receive(None,text,True,1.,"explainer")[0])
             self.assertFalse(self.p.receive(None,text,True,2.,"guesser")[0])

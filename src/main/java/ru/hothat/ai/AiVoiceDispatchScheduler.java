@@ -162,7 +162,7 @@ public class AiVoiceDispatchScheduler {
             // Reserve BOTH seats and BOTH budget holds atomically BEFORE
             // dispatching either. Never start a lone paid worker when the
             // second worker would exceed the monthly cap.
-            List<AiVoiceSession> current=usage.activeSessions().stream().filter(s->!AwardVoices.award(s)&&!AiVoiceUsageService.social(s)).toList();
+            List<AiVoiceSession> current=usage.activeSessions().stream().filter(s->AiVoiceUsageService.sameTable(s,room.getId())&&!AwardVoices.award(s)&&!AiVoiceUsageService.social(s)).toList();
             if(!current.isEmpty()){
                 // Both seats were already launched on a prior reconcile.
                 if(current.size()==2 && current.stream().allMatch(s->
@@ -170,6 +170,22 @@ public class AiVoiceDispatchScheduler {
                         && Objects.equals(room.getGameNumber(),s.getGameNumber())
                         && room.getCurrentTeamId().equals(s.getTeamId())
                         && bots.contains(s.getBotUid())))return;
+                // A surviving seat can hold the channel forever after the other
+                // worker has stopped. Remove only an original seat of THIS turn.
+                if(oneRecovery && current.size()==1){
+                    var survivor=current.get(0);
+                    if("running".equals(survivor.getStatus()) && "game".equals(survivor.getMode())
+                            && room.getId().equals(survivor.getRoomId())
+                            && Objects.equals(room.getGameNumber(),survivor.getGameNumber())
+                            && bots.contains(survivor.getBotUid())
+                            && (roundKey+":"+survivor.getBotUid()).equals(survivor.getTurnKey())
+                            && survivor.getLivekitDispatchId()!=null){
+                        usage.beginStopping(survivor.getSessionId());
+                        livekit.deleteAiDispatch(room.getId(),survivor.getLivekitDispatchId());
+                        usage.dispatchRemoved(survivor.getSessionId());
+                        return;
+                    }
+                }
                 warnBlocked("GPT-Live duet dispatch deferred: other or incomplete voice session");
                 return;
             }
@@ -235,7 +251,7 @@ public class AiVoiceDispatchScheduler {
 
         // Non-duet human+AI and scripted-pair sessions remain single-agent.
         for(String botUid:bots){
-            List<AiVoiceSession> active=usage.activeSessions().stream().filter(s->!AwardVoices.award(s)&&!AiVoiceUsageService.social(s)).toList();
+            List<AiVoiceSession> active=usage.activeSessions().stream().filter(s->AiVoiceUsageService.sameTable(s,room.getId())&&!AwardVoices.award(s)&&!AiVoiceUsageService.social(s)).toList();
             boolean alreadyRunning=active.stream().anyMatch(s->
                     room.getId().equals(s.getRoomId())
                     && Objects.equals(room.getGameNumber(),s.getGameNumber())
