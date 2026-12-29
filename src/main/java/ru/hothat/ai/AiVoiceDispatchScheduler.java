@@ -210,7 +210,7 @@ public class AiVoiceDispatchScheduler {
                         if(!other.getSessionId().equals(allocated.getSessionId())
                                 && dispatched.stream().noneMatch(s->
                                     s.getSessionId().equals(other.getSessionId())))
-                            usage.failDispatch(other.getSessionId(),"DUET_PARTNER_UNAVAILABLE","WORKER_REPORT_TIMEOUT");
+                            usage.failDispatch(other.getSessionId(),"DUET_PARTNER_UNAVAILABLE");
                     }
                     // If the first dispatch succeeded but the second failed,
                     // stop the first immediately rather than paying for silence.
