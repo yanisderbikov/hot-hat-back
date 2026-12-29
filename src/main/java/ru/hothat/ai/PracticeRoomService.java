@@ -58,28 +58,36 @@ public class PracticeRoomService {
 
     @Transactional
     public String quick(List<String> guests) {
-        if (guests.size()!=4 || guests.stream().distinct().count()!=4 || guests.stream()
+        if (guests.size()<4 || guests.size()>10 || guests.size()%2!=0 || guests.stream().distinct().count()!=guests.size() || guests.stream()
                 .anyMatch(uid -> accounts.account(uid).filter(AccountPort.Account::guest).isEmpty()))
             throw ApiException.of("GUEST_MATCH_EXPIRED",409);
         return assemble(guests, new HotHatUser(guests.get(0),"","",false,false,true), guests.get(1),"Кометы");
     }
 
     private String assemble(List<String> guests, HotHatUser host, String partner, String name) {
-        boolean quick = guests.size()==4;
+        boolean quick = guests.size()>=4;
         var created = founding.found(new RoomFounding.Order(host.uid(),
-                quick ? "Быстрая игра" : "Тренировка с ИИ",4,true,"sabotage",null,false));
+                quick ? "Быстрая игра" : "Тренировка с ИИ",quick ? guests.size() : 4,true,"sabotage",null,false));
         Room room = created.room();
         String id = room.getId();
         room.setPracticeKind(quick ? "guest-quick" : host.guest() ? "guest-solo" : "training");
         RoomTeam first = team(room,0,name);
         RoomTeam second = team(room,1,"Искры".equalsIgnoreCase(name) ? "Молнии" : "Искры");
         room.setTeamOrder(new ArrayList<>(List.of(first.getTeamId(),second.getTeamId())));
+        var sides=new ArrayList<>(List.of(first,second));
+        if (quick) {
+            for(String label:List.of("Молнии","Ракеты","Звёзды")){
+                if(sides.size()*2>=guests.size()) break;
+                RoomTeam extra=team(room,sides.size(),label);
+                sides.add(extra);
+                room.getTeamOrder().add(extra.getTeamId());
+            }
+        }
         store.save(room);
         assign(first,created.seat().player(),host.guest()?1:0);
         if (partner!=null) assign(first,seat(room,partner),quick?2:0);
         if (quick) {
-            assign(second,seat(room,guests.get(2)),3);
-            assign(second,seat(room,guests.get(3)),4);
+            for (int i=2;i<guests.size();i++) assign(sides.get(i/2),seat(room,guests.get(i)),i+1);
         } else {
             if (partner==null) voice.add(host,id,first.getTeamId(),"rublisha");
             voice.add(host,id,second.getTeamId(),"plut");

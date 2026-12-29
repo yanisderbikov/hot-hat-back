@@ -80,7 +80,7 @@ class PracticeE2ETest extends E2ETest {
         assertThat(api.get("/api/v2/game/"+id+"/neuro",token).status()).isEqualTo(403);
     }
 
-    @Test void fourDistinctVisitorsOnly() {
+    @Test void tenDistinctVisitorsOnly() {
         String route="/api/v2/practice/quick";
         String first=guest();
         assertThat(api.post(route,register("Anna").token(),Map.of()).status()).isEqualTo(403);
@@ -88,12 +88,15 @@ class PracticeE2ETest extends E2ETest {
         assertThat(api.post(route,first,Map.of()).number("/players")).isEqualTo(1);
         api.post(route,guest(),Map.of());
         assertThat(api.post(route,guest(),Map.of()).number("/players")).isEqualTo(3);
+        for(int i=4;i<=9;i++) assertThat(api.post(route,guest(),Map.of()).number("/players")).isEqualTo(i);
         var room=api.post(route,guest(),Map.of());
+        assertThat(room.number("/players")).isEqualTo(10);
         assertThat(room.status()).as(room.raw()).isEqualTo(200);
         String id=room.text("/roomId");
         assertThat(api.post(route,first,Map.of()).text("/roomId")).isEqualTo(id);
         var game=api.post("/api/v2/game/"+id,first,Map.of("intent","FIRST_GAME"));
         assertThat(game.status()).as(game.raw()).isEqualTo(201);
+        assertThat(game.at("/match/rosters").size()).isEqualTo(5);
         assertThat(game.at("/match/rosters").toString()).doesNotContain("ai-gpt-live-");
     }
 }

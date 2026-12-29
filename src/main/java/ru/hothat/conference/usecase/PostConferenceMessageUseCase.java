@@ -26,7 +26,7 @@ public class PostConferenceMessageUseCase {
     private final RealtimeChangeBus changes;
     private final Clock clock;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional
     public SentConferenceMessageResponseDTO run(HotHatUser user, String conferenceId,
                                                 PostConferenceMessageRequestDTO request) {

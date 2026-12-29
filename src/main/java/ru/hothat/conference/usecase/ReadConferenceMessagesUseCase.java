@@ -23,7 +23,7 @@ public class ReadConferenceMessagesUseCase {
     private final ConferenceStore store;
     private final ConferenceProjections projections;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(readOnly = true)
     public ConferenceMessagesResponseDTO run(HotHatUser user, String conferenceId) {
         access.requireParticipant(conferenceId, user.uid());

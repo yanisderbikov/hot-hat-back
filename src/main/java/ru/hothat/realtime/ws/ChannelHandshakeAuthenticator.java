@@ -107,6 +107,7 @@ public class ChannelHandshakeAuthenticator implements HandshakeInterceptor {
     private boolean player(URI uri, String path, Map<String, Object> attributes) {
         return principalResolver.resolve(queryParam(uri, "token"))
                 .filter(user -> !user.guest() || GUEST_CHANNEL.equals(path)
+                        || (path!=null && path.matches("/ws/v2/conference/vc-[a-f0-9]{16}"))
                         || (path!=null && path.matches("/ws/v2/room/hat-[a-f0-9]{16}")))
                 .map(user -> {
                     attributes.put(USER_ATTRIBUTE, user);

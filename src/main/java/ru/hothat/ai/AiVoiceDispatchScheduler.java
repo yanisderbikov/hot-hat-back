@@ -75,8 +75,14 @@ public class AiVoiceDispatchScheduler {
     }
 
     private boolean eligible(Room room) {
-        return room!=null && !Boolean.TRUE.equals(room.getRanked())
-                && !Boolean.TRUE.equals(room.getGamePaused())
+        return validTable(room) && !Boolean.TRUE.equals(room.getGamePaused());
+    }
+
+    // LiveKit may briefly miss a participant during screen acknowledgement.
+    // The agent suspends both streams on isPaused and resumes on the next
+    // context. Never spawn during a pause or stop an existing session for it.
+    private boolean validTable(Room room) {
+        return room!=null && !room.isClosed() && !Boolean.TRUE.equals(room.getRanked())
                 && room.getGameNumber()!=null && room.getGameNumber()>0
                 && room.getCurrentTeamId()!=null;
     }
@@ -142,10 +148,11 @@ public class AiVoiceDispatchScheduler {
                         && s.getTurnKey().startsWith(roundKey+":")).toList()
                 : List.of();
         boolean stalledDuet=duet && turnSessions.stream().anyMatch(s->
+                "finished".equals(s.getStatus()) ||
                 "failed".equals(s.getStatus()) && List.of(
                         "DUET_DEADLOCK","DUET_OPENING_FAILED","DUET_OPENING_SILENT",
                         "DUET_DISPATCH_FAILED","DUET_PARTNER_UNAVAILABLE"
-                ).contains(s.getErrorCode()));
+                ).contains(Objects.toString(s.getErrorCode(),"")));
         long deadline=GameRules.currentTurnDeadline(room);
         boolean enoughTime="turnIntro".equals(room.getPhase())
                 || ("active".equals(room.getPhase())
@@ -245,7 +252,7 @@ public class AiVoiceDispatchScheduler {
             // A human+AI session that died before the end of this round
             // formerly kept its terminal unique key forever. One separately
             // budgeted retry is allowed, and never during the last 16 seconds.
-            if("failed".equals(allocated.getStatus()) && enoughTime){
+            if(("failed".equals(allocated.getStatus()) || "finished".equals(allocated.getStatus())) && enoughTime){
                 allocated=usage.reserve(room.getId(),room.getGameNumber(),
                     room.getCurrentTeamId(),botUid,roundKey+":recovery1");
                 if("pending".equals(allocated.getStatus()))
@@ -309,7 +316,7 @@ public class AiVoiceDispatchScheduler {
                         // A turn suppresses off-turn chat for ALL AI seats in
                         // the room, regardless of whose team is playing.
                         && !List.of("turnIntro","active","appeal","finished").contains(room.getPhase())
-                    : eligible(room) && List.of("turnIntro","active").contains(room.getPhase())
+                    : validTable(room) && List.of("turnIntro","active").contains(room.getPhase())
                         && aiUidsForActiveTeam(room).contains(session.getBotUid())
                         && Objects.equals(session.getTeamId(),room.getCurrentTeamId())
                         && Objects.equals(session.getGameNumber(),room.getGameNumber());

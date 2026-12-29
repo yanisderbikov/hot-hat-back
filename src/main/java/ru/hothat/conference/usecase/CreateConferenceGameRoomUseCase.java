@@ -47,6 +47,7 @@ public class CreateConferenceGameRoomUseCase {
     private final RoomDirectoryPort roomDirectory;
     private final RealtimeChangeBus changes;
     private final Clock clock;
+    private final ru.hothat.auth.spi.AccountPort accounts;
 
     @PreAuthorize("hasRole('USER')")
     @Transactional
@@ -61,6 +62,8 @@ public class CreateConferenceGameRoomUseCase {
 
         Set<String> participants = new LinkedHashSet<>();
         opened.participants().forEach(row -> participants.add(row.uid()));
+        var members=accounts.accounts(participants);
+        participants.removeIf(uid-> !members.containsKey(uid) || members.get(uid).guest());
         Set<String> seated = new LinkedHashSet<>();
         seated.add(user.uid());
         for (String uid : request.participantUidsOrEmpty()) {

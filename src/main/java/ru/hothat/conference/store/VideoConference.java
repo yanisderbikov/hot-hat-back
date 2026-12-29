@@ -52,4 +52,7 @@ class VideoConference {
 
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
+
+    @Column(name = "share_code")
+    private UUID shareCode;
 }

@@ -67,6 +67,13 @@ public class ConferenceStore {
     }
 
     /** Паспорт; пусто — такого видео-чата нет. */
+    public UUID lockShareCode(String id, boolean issue) {
+        VideoConference call=conferences.findLockedById(id)
+                .orElseThrow(()->ru.hothat.config.ApiException.of("CONFERENCE_NOT_FOUND",404));
+        if (issue && call.getShareCode()==null) call.setShareCode(UUID.randomUUID());
+        return call.getShareCode();
+    }
+
     public Optional<ConferenceRow> conference(String conferenceId) {
         return conferences.findById(conferenceId).map(row -> new ConferenceRow(
                 row.getId(),

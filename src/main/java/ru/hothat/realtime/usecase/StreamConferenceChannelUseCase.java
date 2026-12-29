@@ -38,7 +38,7 @@ public class StreamConferenceChannelUseCase {
      * зафиксирована, но ещё привязана к потоку, и присоединяться к ней нельзя.
      * Отказ права (выгнанный) откатывает только это чтение.
      */
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
     public ConferenceChannelView run(HotHatUser user, String conferenceId) {
         ConferenceMessagesResponseDTO messages = readMessages.run(user, conferenceId);

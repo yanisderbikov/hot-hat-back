@@ -66,6 +66,7 @@ public class ConferenceChatController {
                     content = @Content),
             @ApiResponse(responseCode = "410", description = "CONFERENCE_CLOSED: срок вышел",
                     content = @Content)})
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @GetMapping("/messages")
     public ResponseEntity<ConferenceMessagesResponseDTO> messages(
             @AuthenticationPrincipal HotHatUser user,
@@ -86,6 +87,7 @@ public class ConferenceChatController {
                     content = @Content),
             @ApiResponse(responseCode = "410", description = "CONFERENCE_CLOSED: срок вышел",
                     content = @Content)})
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @PostMapping("/messages")
     public ResponseEntity<SentConferenceMessageResponseDTO> post(
             @AuthenticationPrincipal HotHatUser user,

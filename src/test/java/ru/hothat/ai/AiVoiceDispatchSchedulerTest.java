@@ -380,4 +380,26 @@ class AiVoiceDispatchSchedulerTest {
         scheduler.reconcile();
         verify(livekit,never()).createAiDispatch(anyString(),anyString());
     }
+
+    @Test void shortReconnectKeepsExistingAgentButNeverDispatchesWhilePaused(){
+        enable();
+        Room room=activeRoom();
+        room.setGamePaused(true);
+        when(rooms.getById(ROOM_ID)).thenReturn(Optional.of(room));
+        when(rooms.getByPhase("turnIntro",100)).thenReturn(List.of(room));
+        for(String uid:List.of(BOT,HUMAN))when(rooms.getPlayer(ROOM_ID,uid))
+            .thenReturn(Optional.of(RoomPlayer.builder().uid(uid).teamId(TEAM).isTestBot(uid.equals(BOT)).build()));
+        var worker=AiVoiceSession.builder().sessionId("active").roomId(ROOM_ID).gameNumber(1)
+            .teamId(TEAM).mode("game").turnKey(TEAM+":first").botUid(BOT).status("running").build();
+        when(usage.activeSessions()).thenReturn(List.of(worker));
+        scheduler.reconcile();
+        room.setGamePaused(false);
+        scheduler.reconcile();
+        verify(usage,never()).beginStopping(anyString());
+        verifyNoInteractions(livekit);
+        room.setPhase("appeal");
+        when(rooms.getByPhase("turnIntro",100)).thenReturn(List.of());
+        scheduler.reconcile();
+        verify(usage).beginStopping("active");
+    }
 }

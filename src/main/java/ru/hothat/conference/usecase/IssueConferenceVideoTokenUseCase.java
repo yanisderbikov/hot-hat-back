@@ -29,7 +29,7 @@ public class IssueConferenceVideoTokenUseCase {
     private final PlayerCardPort cards;
     private final ConferenceVideoPort video;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(readOnly = true)
     public ConferenceVideoTokenResponseDTO run(HotHatUser user, String conferenceId) {
         access.requireParticipant(conferenceId, user.uid());

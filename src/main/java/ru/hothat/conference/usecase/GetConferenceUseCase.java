@@ -20,7 +20,7 @@ public class GetConferenceUseCase {
     private final ConferenceAccess access;
     private final ConferenceProjections projections;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(readOnly = true)
     public ConferenceResponseDTO run(HotHatUser user, String conferenceId) {
         return new ConferenceResponseDTO(projections.view(access.requireParticipant(conferenceId, user.uid())));

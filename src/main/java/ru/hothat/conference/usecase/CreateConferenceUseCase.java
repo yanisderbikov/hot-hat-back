@@ -26,7 +26,7 @@ public class CreateConferenceUseCase {
     private final ConferenceProjections projections;
     private final Clock clock;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional
     public ConferenceResponseDTO run(HotHatUser user) {
         String id = store.create(user.uid(), Instant.now(clock));

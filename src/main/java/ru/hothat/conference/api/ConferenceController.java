@@ -44,7 +44,7 @@ import ru.hothat.config.HotHatUser;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/v2/conference")
-@PreAuthorize("hasRole('USER')")
+@PreAuthorize("hasAnyRole('USER','GUEST')")
 @Tag(name = "Conference · видео-чат", description = "Созвон с друзьями без игры")
 @SecurityRequirement(name = "Bearer")
 public class ConferenceController {
@@ -56,6 +56,26 @@ public class ConferenceController {
     private final GetConferenceUseCase getConference;
     private final IssueConferenceVideoTokenUseCase issueVideoToken;
     private final LeaveConferenceUseCase leaveConference;
+    private final ru.hothat.conference.usecase.ConferenceLinks links;
+
+    public record Invitation(java.util.UUID code) {}
+
+    @io.swagger.v3.oas.annotations.Hidden
+    @PostMapping("/{conferenceId}/link")
+    public ResponseEntity<Invitation> share(@AuthenticationPrincipal HotHatUser user,
+            @PathVariable @Pattern(regexp=ID_PATTERN) String conferenceId) {
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(new Invitation(links.share(user,conferenceId)));
+    }
+
+    @io.swagger.v3.oas.annotations.Hidden
+    @PostMapping("/{conferenceId}/join")
+    public ResponseEntity<Void> join(@AuthenticationPrincipal HotHatUser user,
+            @PathVariable @Pattern(regexp=ID_PATTERN) String conferenceId,
+            @org.springframework.web.bind.annotation.RequestBody Invitation invitation) {
+        links.join(user,conferenceId,invitation.code());
+        return ResponseEntity.noContent().build();
+    }
 
     @Operation(summary = "Завести видео-чат",
             description = "Создающий становится хозяином и первым участником. Видео-чат живёт двенадцать "

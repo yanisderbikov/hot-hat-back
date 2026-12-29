@@ -60,6 +60,7 @@ public class ConferenceHostController {
                     content = @Content),
             @ApiResponse(responseCode = "410", description = "CONFERENCE_CLOSED: срок вышел",
                     content = @Content)})
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @DeleteMapping("/members/{uid}")
     public ResponseEntity<ConferenceResponseDTO> remove(
             @AuthenticationPrincipal HotHatUser user,

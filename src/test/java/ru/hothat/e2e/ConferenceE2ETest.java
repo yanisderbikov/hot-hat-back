@@ -188,4 +188,27 @@ class ConferenceE2ETest extends E2ETest {
         }
         return result;
     }
+
+    @Test void aGuestCanShareACallButNotLaunchAGameOrAdmitARemovedMember() {
+        String base="/api/v2/conference";
+        String guest=api.anonymousPost("/api/v2/auth/sessions/guest",Map.of()).text("/tokens/accessToken");
+        String other=api.anonymousPost("/api/v2/auth/sessions/guest",Map.of()).text("/tokens/accessToken");
+        var friend=register("Alisa");
+        var created=api.post(base,guest,Map.of());
+        assertThat(created.status()).as(created.raw()).isEqualTo(201);
+        String path=base+"/"+created.text("/conference/conferenceId");
+        assertThat(api.get(path,other).status()).isEqualTo(403);
+        assertThat(api.post(path+"/join",other,Map.of("code",java.util.UUID.randomUUID())).status()).isEqualTo(403);
+        var link=api.post(path+"/link",guest,Map.of());
+        assertThat(link.status()).as(link.raw()).isEqualTo(200);
+        var code=Map.of("code",link.text("/code"));
+        for (String token: List.of(other,friend.token(),other))
+            assertThat(api.post(path+"/join",token,code).status()).isEqualTo(204);
+        assertThat(api.get(path,other).at("/conference/participants").size()).isEqualTo(3);
+        assertThat(api.post(path+"/link",other,Map.of()).status()).isEqualTo(403);
+        assertThat(api.post(path+"/messages",other,Map.of("text","Привет")).status()).isBetween(200,201);
+        assertThat(api.post(path+"/game-room",guest,Map.of("participantUids",List.of())).status()).isEqualTo(403);
+        assertThat(api.send("DELETE",path+"/members/"+friend.uid(),guest,null,Map.of()).status()).isBetween(200,204);
+        assertThat(api.post(path+"/join",friend.token(),code).status()).isEqualTo(403);
+    }
 }

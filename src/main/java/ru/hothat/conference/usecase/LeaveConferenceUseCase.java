@@ -31,7 +31,7 @@ public class LeaveConferenceUseCase {
     private final RealtimeChangeBus changes;
     private final Clock clock;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional
     public void run(HotHatUser user, String conferenceId) {
         ConferenceAccess.Opened opened = access.requireOpen(conferenceId);

@@ -36,7 +36,7 @@ public class RemoveConferenceMemberUseCase {
     private final RealtimeChangeBus changes;
     private final Clock clock;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional
     public ConferenceResponseDTO run(HotHatUser user, String conferenceId, String targetUid) {
         ConferenceAccess.Opened opened = access.requireHost(conferenceId, user.uid());
