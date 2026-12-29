@@ -79,7 +79,7 @@ public class BogdanVoiceController {
 
     private String gameStream(HotHatUser user,String roomId,String eventId) {
         requireConfigured();
-        if(user==null || user.guest() || !roomId.matches("hat-[a-f0-9]{16}") ||
+        if(user==null || !roomId.matches("hat-[a-f0-9]{16}") ||
                 !eventId.matches("(?:sab_|test-sab-)[a-f0-9]{8,40}") ||
                 !rooms.isMember(roomId,user.uid()) ||
                 !eligible(matches.read(roomId),user.uid(),eventId,System.currentTimeMillis()))
@@ -108,7 +108,7 @@ public class BogdanVoiceController {
     // participants share a single bounded background attempt.
     @PostMapping("/game/bogdan/{roomId}/prepare")
     public ResponseEntity<Void> prepare(@AuthenticationPrincipal HotHatUser user,@PathVariable String roomId) {
-        if(user==null||user.guest()||!roomId.matches("hat-[a-f0-9]{16}")||!rooms.isMember(roomId,user.uid()))
+        if(user==null||!roomId.matches("hat-[a-f0-9]{16}")||!rooms.isMember(roomId,user.uid()))
             throw ApiException.of("RVC_GAME_EFFECT_REQUIRED",403);
         prepareInBackground();
         return isPrepared()?ResponseEntity.noContent().build():ResponseEntity.accepted().build();
@@ -169,7 +169,7 @@ public class BogdanVoiceController {
     public ResponseEntity<byte[]> gameClose(@AuthenticationPrincipal HotHatUser user,
             @PathVariable String roomId,@PathVariable String eventId,HttpServletRequest request) {
         // Closing is restricted to the caller's derived stream, even after the event expires.
-        if(user==null||user.guest()||!roomId.matches("hat-[a-f0-9]{16}")||
+        if(user==null||!roomId.matches("hat-[a-f0-9]{16}")||
                 !eventId.matches("(?:sab_|test-sab-)[a-f0-9]{8,40}"))
             throw ApiException.of("RVC_GAME_EFFECT_REQUIRED",403);
         return proxy("/stream/close",new byte[0],2048,false,microphoneStream(boundStream(user.uid(),roomId,eventId),request.getParameter("streamId")),0,0);
