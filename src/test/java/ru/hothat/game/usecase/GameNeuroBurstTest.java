@@ -97,7 +97,7 @@ class GameNeuroBurstTest {
             return failures.contains(c.getArgument(1,String.class))?Map.of("status","failed","error","NEURO_TEST_ERROR"):Map.of("status","ready");
         });
         var events=mock(ApplicationEventPublisher.class);
-        var service=new GameNeuroService(db,matches,new SabotageEngine(clock,random),pilot,storage,events,clock);
+        var service=new GameNeuroService(uid -> true,db,matches,new SabotageEngine(clock,random),pilot,storage,events,clock);
         ReflectionTestUtils.setField(service,"enabled",true);
         ReflectionTestUtils.setField(service,"mixedTestEnabled",true);
         ReflectionTestUtils.setField(service,"transactions",tx);

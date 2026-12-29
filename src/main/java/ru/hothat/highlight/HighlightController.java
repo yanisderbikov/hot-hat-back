@@ -40,7 +40,7 @@ public class HighlightController {
     @Operation(summary="Создать или обновить участие в клипе")
     @PostMapping("/room/{roomId}/{game}/session")
     public Map<String,Object> session(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор игровой комнаты") @PathVariable String roomId,@Parameter(description="Номер игры в комнате") @PathVariable int game,@RequestBody Session body, HttpServletRequest request){
-        return highlights.session(user,roomId,game,body.consent(),body.capture(),body.viewerOnly()||mobile(request));
+        return highlights.session(user,roomId,game,body.consent(),body.capture(),body.viewerOnly() || (mobile(request) && !Boolean.TRUE.equals(body.consent())));
     }
     @Operation(summary="Отметить интересный момент")
     @PostMapping("/{id}/mark")
@@ -49,7 +49,7 @@ public class HighlightController {
     @PostMapping("/{id}/finish")
     public ResponseEntity<Void> finish(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id,@RequestBody Finish body, HttpServletRequest request){
         // An older installed app may still send finish on page exit.
-        if(!mobile(request)){
+        if(!mobile(request) || !body.leaving()){
             if(body.awards()==null || body.leaving())highlights.finish(user,id,body.leaving());
             else highlights.finish(user,id,false,body.awards(),body.awardUids());
         }
@@ -58,7 +58,6 @@ public class HighlightController {
     @Operation(summary="Принять короткий фрагмент")
     @PostMapping(value="/{id}/segments",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Void> segment(@AuthenticationPrincipal HotHatUser user,@Parameter(description="Идентификатор клипа") @PathVariable String id,@Parameter(description="UUID фрагмента") @RequestParam String sid,@Parameter(description="Начало фрагмента, Unix timestamp мс") @RequestParam long start,@Parameter(description="Длительность фрагмента, мс") @RequestParam int duration,@Parameter(description="Оценка событий и реакции") @RequestParam double score,@Parameter(description="Самостоятельно воспроизводимый WebM или MP4") @RequestParam MultipartFile file,@RequestParam(defaultValue="false") boolean branded,@RequestParam(defaultValue="0") double hookScore,@RequestParam(defaultValue="") String focusTrack,@RequestParam(defaultValue="0") int peakMs,@RequestParam(defaultValue="") String story, HttpServletRequest request) throws Exception {
-        if(mobile(request))throw ApiException.of("HIGHLIGHT_DESKTOP_ONLY",403);
         if(file.getSize()>8_000_000)throw ApiException.of("HIGHLIGHT_INVALID_SEGMENT",400);
         highlights.segment(user,id,sid,start,duration,score,file.getBytes(),branded,hookScore,focusTrack,peakMs,story);return ResponseEntity.noContent().build();
     }
