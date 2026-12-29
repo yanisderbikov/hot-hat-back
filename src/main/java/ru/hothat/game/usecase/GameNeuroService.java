@@ -140,9 +140,13 @@ public class GameNeuroService {
 
     @Transactional
     public Map<String,Object> prepare(HotHatUser user,String room,int game,boolean allow,String claimId,boolean manualStart){
-        MatchState s=matches.open(room).state();
+        MatchSession session=matches.open(room);
+        MatchState s=session.state();
         checkPreparation(user,s,game);
         String uid=user.uid();
+        // The controller check can precede a concurrent leave. Recheck under the room lock.
+        if (s.getPhase()==MatchPhase.SETUP && session.findPlayer(uid).isEmpty())
+            throw ApiException.of("ROOM_MEMBER_ONLY",403);
         if(s.isTestRoom() && user.owner() && !primaryOwnerEmail.isBlank()
                 && primaryOwnerEmail.trim().equalsIgnoreCase(user.emailLower()) && !manualStart){
             return Map.of("manual",true,"ready",sample(room,game,uid)!=null,"consent",false,"claimed",false);

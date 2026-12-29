@@ -353,6 +353,7 @@ public final class ErrorMessages {
             // «такое название уже занято» про команду в комнате и про команду
             // лиги — разные сообщения разным людям.
             Map.entry("ROOM_TEAM_NOT_FOUND", "Команда не найдена."),
+            Map.entry("INVALID_TEAM_NAME", "Введите название команды длиной от 1 до 50 символов."),
             Map.entry("ROOM_TEAM_NAME_TAKEN", "Команда с таким названием уже есть в этой комнате."),
             Map.entry("TEAM_LIMIT_REACHED", "Можно создать максимум 5 команд по 2 игрока."),
             Map.entry("TEAM_IS_FULL", "В этой команде уже два игрока."),

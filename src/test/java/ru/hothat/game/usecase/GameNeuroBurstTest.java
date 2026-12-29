@@ -124,6 +124,9 @@ class GameNeuroBurstTest {
             var delegate=new HotHatUser(target.uid(),"second@example.org","",true,true,false);
             assertEquals(true,service.prepare(delegate,room,1,true,old).get("claimed"));
             service.playerLeft(new ru.hothat.room.spi.RoomPlayerLeft(room,target.uid()));
+            MatchPlayer leaving=players.remove(target.uid());
+            assertThrows(ApiException.class,()->service.prepare(target,room,1,true,old));
+            players.put(target.uid(),leaving);
             var primary=new HotHatUser(target.uid(),"owner@example.org","",true,true,false);
             assertEquals(true,service.prepare(primary,room,1,true,lease,mixed).get("claimed"));
             service.releasePreparation(target,room,1,old);
