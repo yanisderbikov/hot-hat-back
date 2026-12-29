@@ -28,7 +28,7 @@ public class IssuePlayerVideoTokenUseCase {
     private final RoomAccessGuard roomAuthz;
     private final RoomVideoTokens videoTokens;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(readOnly = true)
     public PlayerVideoTokenResponseDTO run(HotHatUser user, String roomId,
                                            IssuePlayerVideoTokenRequestDTO request) {

@@ -39,7 +39,7 @@ public class LeaveRoomUseCase {
     private final org.springframework.context.ApplicationEventPublisher events;
     private final RoomJanitorPort janitor;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional
     public LeftRoomResponseDTO run(HotHatUser user, String roomId) {
         Room room = roomAuthz.requireRoomForWrite(roomId);

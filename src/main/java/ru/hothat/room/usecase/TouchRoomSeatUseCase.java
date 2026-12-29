@@ -31,7 +31,7 @@ public class TouchRoomSeatUseCase {
     private final RoomAccessGuard roomAuthz;
     private final SaverRoom saverRoom;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional
     public RoomSeatHeartbeatResponseDTO run(HotHatUser user, String roomId) {
         RoomPlayer player = roomAuthz.requireMember(user, roomId);

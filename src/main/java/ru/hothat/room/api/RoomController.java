@@ -42,7 +42,7 @@ import ru.hothat.room.usecase.GetRoomSnapshotUseCase;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/v2/room/{roomId}")
-@PreAuthorize("hasRole('USER')")
+@PreAuthorize("hasAnyRole('USER','GUEST')")
 @Tag(name = "Room · комната", description = "Снимок комнаты для её участников")
 @SecurityRequirement(name = "Bearer")
 public class RoomController {

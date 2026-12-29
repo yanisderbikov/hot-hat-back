@@ -47,6 +47,7 @@ final class MatchMapper {
                 testBots(room),
                 room.getTurnDuration() == null ? 60 : room.getTurnDuration());
 
+        state.setPractice(room.getPracticeKind() != null);
         state.setPhase(MatchPhase.of(room.getPhase()));
         state.setGameNumber(room.getGameNumber() == null ? 0 : room.getGameNumber());
         state.setTestOwnerExplainerGameNumber(Math.max(0, room.getTestOwnerExplainerGameNumber() == null

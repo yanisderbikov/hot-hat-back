@@ -28,6 +28,7 @@ public class PracticeController {
         return now;
     }
 
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @PostMapping("/solo")
     public Status solo(@AuthenticationPrincipal HotHatUser user) {
         long now = clean();

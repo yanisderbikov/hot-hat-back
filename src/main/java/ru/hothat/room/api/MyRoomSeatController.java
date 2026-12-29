@@ -53,7 +53,7 @@ import ru.hothat.room.usecase.TouchRoomSeatUseCase;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/v2/room/{roomId}/players/me")
-@PreAuthorize("hasRole('USER')")
+@PreAuthorize("hasAnyRole('USER','GUEST')")
 @Tag(name = "Room · моё место", description = "Место игрока: выход, устройства, присутствие, видео")
 @SecurityRequirement(name = "Bearer")
 public class MyRoomSeatController {

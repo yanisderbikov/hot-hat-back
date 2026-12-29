@@ -70,6 +70,10 @@ public class GameAuthz {
     }
 
     /** Участник комнаты — тот, у кого есть место игрока. */
+    public boolean outsidePractice(String roomId) {
+        return !match(roomId).isPractice();
+    }
+
     public boolean isMember(String roomId) {
         return require("member:" + roomId, "ROOM_MEMBER_ONLY", uid -> rooms.isMember(roomId, uid));
     }

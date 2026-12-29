@@ -33,7 +33,7 @@ public class GetRoomSnapshotUseCase {
     private final GetterRoom getterRoom;
     private final RoomProjections projections;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(readOnly = true)
     public RoomSnapshotResponseDTO run(HotHatUser user, String roomId) {
         // Сначала комната, потом место: у удалённой комнаты мест нет ни у кого,

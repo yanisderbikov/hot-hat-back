@@ -37,7 +37,7 @@ public class ReportHostActivityUseCase {
     private final RoomAccessGuard roomAuthz;
     private final SaverRoom saverRoom;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional
     public HostActivityResponseDTO run(HotHatUser user, String roomId,
                                        ReportHostActivityRequestDTO request) {

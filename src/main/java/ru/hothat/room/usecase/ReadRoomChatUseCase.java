@@ -41,7 +41,7 @@ public class ReadRoomChatUseCase {
     private final RoomChatMessages chatMessages;
     private final RoomProjections projections;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(readOnly = true)
     public RoomChatPageResponseDTO run(HotHatUser user, String roomId, RoomChatQueryDTO query) {
         roomAuthz.requireSeat(user, roomId);

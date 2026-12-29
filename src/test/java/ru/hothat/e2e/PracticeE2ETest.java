@@ -60,4 +60,40 @@ class PracticeE2ETest extends E2ETest {
         assertThat(resumed.text("/sections/0")).isEqualTo("home");
         assertThat(resumed.at("/sections").size()).isEqualTo(1);
     }
+
+    private String guest() {
+        return api.anonymousPost("/api/v2/auth/sessions/guest",Map.of()).text("/tokens/accessToken");
+    }
+
+    @Test void visitorPlaysRealMatchButCannotOrderReplacement() {
+        String token=guest();
+        var room=api.post("/api/v2/practice/solo",token,Map.of());
+        assertThat(room.status()).as(room.raw()).isEqualTo(200);
+        String id=room.text("/roomId");
+        var snapshot=api.get("/api/v2/room/"+id,token);
+        assertThat(snapshot.status()).as(snapshot.raw()).isEqualTo(200);
+        assertThat(snapshot.raw()).contains("sabotage");
+        assertThat(api.get("/api/v2/room/"+id,guest()).status()).isIn(403,404);
+        var game=api.post("/api/v2/game/"+id,token,Map.of("intent","FIRST_GAME"));
+        assertThat(game.status()).as(game.raw()).isEqualTo(201);
+        assertThat(game.number("/wordCount")).isEqualTo(30);
+        assertThat(api.get("/api/v2/game/"+id+"/neuro",token).status()).isEqualTo(403);
+    }
+
+    @Test void fourDistinctVisitorsOnly() {
+        String route="/api/v2/practice/quick";
+        String first=guest();
+        assertThat(api.post(route,register("Anna").token(),Map.of()).status()).isEqualTo(403);
+        api.post(route,first,Map.of());
+        assertThat(api.post(route,first,Map.of()).number("/players")).isEqualTo(1);
+        api.post(route,guest(),Map.of());
+        assertThat(api.post(route,guest(),Map.of()).number("/players")).isEqualTo(3);
+        var room=api.post(route,guest(),Map.of());
+        assertThat(room.status()).as(room.raw()).isEqualTo(200);
+        String id=room.text("/roomId");
+        assertThat(api.post(route,first,Map.of()).text("/roomId")).isEqualTo(id);
+        var game=api.post("/api/v2/game/"+id,first,Map.of("intent","FIRST_GAME"));
+        assertThat(game.status()).as(game.raw()).isEqualTo(201);
+        assertThat(game.at("/match/rosters").toString()).doesNotContain("ai-gpt-live-");
+    }
 }

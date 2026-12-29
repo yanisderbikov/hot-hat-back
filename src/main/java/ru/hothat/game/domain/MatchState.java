@@ -36,6 +36,7 @@ public final class MatchState {
     private final String roomId;
     /** Правила расширенного арсенала: он живёт только в режиме диверсий. */
     private final boolean sabotageMode;
+    private boolean practice;
     /** Тестовая комната: редкие награды и расширенное оружие в ней выключены. */
     private final boolean testRoom;
     private final boolean ranked;
@@ -270,7 +271,7 @@ public final class MatchState {
     }
 
     public boolean neuroAllowed() {
-        return sabotageAllowed() || neuroTestRoom();
+        return !practice && (sabotageAllowed() || neuroTestRoom());
     }
 
     public int teamCount() {

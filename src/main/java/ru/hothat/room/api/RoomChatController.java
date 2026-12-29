@@ -82,6 +82,7 @@ public class RoomChatController {
             @ApiResponse(responseCode = "403", description = "ROOM_MEMBER_ONLY: вы не в этой комнате",
                     content = @Content)})
     @GetMapping("/chat-messages")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     public ResponseEntity<RoomChatPageResponseDTO> history(
             @AuthenticationPrincipal HotHatUser user,
             @Parameter(description = "Игровая комната", example = "hat-0f3a9c1d7b2e5480")
@@ -98,6 +99,7 @@ public class RoomChatController {
             @ApiResponse(responseCode = "403", description = "ROOM_MEMBER_ONLY: вы не в этой комнате",
                     content = @Content)})
     @PostMapping("/chat-messages")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     public ResponseEntity<RoomChatMessageResponseDTO> send(
             @AuthenticationPrincipal HotHatUser user,
             @Parameter(description = "Игровая комната", example = "hat-0f3a9c1d7b2e5480")

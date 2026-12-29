@@ -24,6 +24,9 @@ import java.util.Map;
 @AllArgsConstructor
 @Builder
 public class Room {
+    @Column(name = "practice_kind", length = 16)
+    private String practiceKind;
+
 
     @Id
     @Column(nullable = false, updatable = false, length = 80)

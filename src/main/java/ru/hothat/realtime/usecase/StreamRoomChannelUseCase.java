@@ -71,7 +71,7 @@ public class StreamRoomChannelUseCase {
     private final MatchViewAssembler matchViews;
     private final WordSubmissionPort wordSubmissions;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(readOnly = true)
     public RoomChannelView run(HotHatUser user, String roomId) {
         // Первым делом снимок: он же и есть проверка права на комнату.

@@ -7,11 +7,15 @@ import ru.hothat.config.ApiException;
 import ru.hothat.config.HotHatUser;
 import ru.hothat.game.port.WordSubmissionPort;
 import ru.hothat.game.store.RoomWordDraws;
-import ru.hothat.room.api.dto.CreateRoomTeamRequestDTO;
-import ru.hothat.room.api.dto.EnterRoomRequestDTO;
-import ru.hothat.room.usecase.CreateRoomTeamUseCase;
-import ru.hothat.room.usecase.EnterRoomUseCase;
-import ru.hothat.room.usecase.JoinRoomTeamUseCase;
+import ru.hothat.model.room.Room;
+import ru.hothat.model.room.RoomPlayer;
+import ru.hothat.model.room.RoomTeam;
+import ru.hothat.repository.SaverRoom;
+import ru.hothat.room.usecase.RoomSeats;
+import ru.hothat.profile.spi.PlayerCardPort;
+import ru.hothat.auth.spi.AccountPort;
+import ru.hothat.util.Ids;
+import java.time.Instant;
 import ru.hothat.room.usecase.RoomFounding;
 import ru.hothat.team.spi.RankedTeamPort;
 
@@ -22,9 +26,10 @@ import java.util.List;
 @RequiredArgsConstructor
 public class PracticeRoomService {
     private final RoomFounding founding;
-    private final CreateRoomTeamUseCase create;
-    private final JoinRoomTeamUseCase join;
-    private final EnterRoomUseCase enter;
+    private final RoomSeats seats;
+    private final PlayerCardPort cards;
+    private final SaverRoom store;
+    private final AccountPort accounts;
     private final AiVoiceSeatService voice;
     private final RoomWordDraws draws;
     private final WordSubmissionPort slips;
@@ -48,27 +53,61 @@ public class PracticeRoomService {
                 throw ApiException.of("AI_PRACTICE_PAIR",409);
             name = pair.name();
         }
-        var room = founding.found(new RoomFounding.Order(host.uid(), "Тренировка с ИИ",
-                4, true, "classic", null, false)).room();
+        return assemble(List.of(host.uid()), host, partner, name);
+    }
+
+    @Transactional
+    public String quick(List<String> guests) {
+        if (guests.size()!=4 || guests.stream().distinct().count()!=4 || guests.stream()
+                .anyMatch(uid -> accounts.account(uid).filter(AccountPort.Account::guest).isEmpty()))
+            throw ApiException.of("GUEST_MATCH_EXPIRED",409);
+        return assemble(guests, new HotHatUser(guests.get(0),"","",false,false,true), guests.get(1),"Кометы");
+    }
+
+    private String assemble(List<String> guests, HotHatUser host, String partner, String name) {
+        boolean quick = guests.size()==4;
+        var created = founding.found(new RoomFounding.Order(host.uid(),
+                quick ? "Быстрая игра" : "Тренировка с ИИ",4,true,"sabotage",null,false));
+        Room room = created.room();
         String id = room.getId();
-        String first = create.run(host,id,new CreateRoomTeamRequestDTO(name)).team().teamId();
-        String other = "Искры".equalsIgnoreCase(name) ? "Молнии" : "Искры";
-        String second = create.run(host,id,new CreateRoomTeamRequestDTO(other)).team().teamId();
-        join.run(host,id,first);
-        if (partner == null) {
-            voice.add(host,id,first,"rublisha");
+        room.setPracticeKind(quick ? "guest-quick" : host.guest() ? "guest-solo" : "training");
+        RoomTeam first = team(room,0,name);
+        RoomTeam second = team(room,1,"Искры".equalsIgnoreCase(name) ? "Молнии" : "Искры");
+        room.setTeamOrder(new ArrayList<>(List.of(first.getTeamId(),second.getTeamId())));
+        store.save(room);
+        assign(first,created.seat().player(),host.guest()?1:0);
+        if (partner!=null) assign(first,seat(room,partner),quick?2:0);
+        if (quick) {
+            assign(second,seat(room,guests.get(2)),3);
+            assign(second,seat(room,guests.get(3)),4);
         } else {
-            // The other member opted in themselves. Never forward elevated roles.
-            var teammate = new HotHatUser(partner,"","",false,false,false);
-            enter.run(teammate,id,new EnterRoomRequestDTO(false,null));
-            join.run(teammate,id,first);
+            if (partner==null) voice.add(host,id,first.getTeamId(),"rublisha");
+            voice.add(host,id,second.getTeamId(),"plut");
+            voice.add(host,id,second.getTeamId(),"shustrik");
         }
-        voice.add(host,id,second,"plut");
-        voice.add(host,id,second,"shustrik");
         List<String> words = new ArrayList<>();
         for (int i=0;i<3;i++) words.addAll(draws.suggest(room,host.uid(),List.copyOf(words),List.of()));
         if (slips.write(id,host.uid(),words,false).total()<5)
             throw ApiException.of("NOT_ENOUGH_WORDS",409);
         return id;
+    }
+
+    private RoomPlayer seat(Room room,String uid) {
+        return seats.seatPlayer(room,uid,cards.card(uid).orElse(null),List.of(),RoomSeats.Origin.self()).player();
+    }
+
+    private RoomTeam team(Room room,int index,String name) {
+        return store.saveTeam(RoomTeam.builder().roomId(room.getId()).teamId("team-"+Ids.hex(8))
+                .order(index).score(0).memberUids(new ArrayList<>()).name(name).createdAt(Instant.now()).build());
+    }
+
+    private void assign(RoomTeam team,RoomPlayer player,int guestNo) {
+        player.setTeamId(team.getTeamId());
+        if (guestNo>0) player.setName("Гость "+guestNo);
+        store.savePlayer(player);
+        var members = new ArrayList<>(team.getMemberUids());
+        members.add(player.getUid());
+        team.setMemberUids(members);
+        store.saveTeam(team);
     }
 }

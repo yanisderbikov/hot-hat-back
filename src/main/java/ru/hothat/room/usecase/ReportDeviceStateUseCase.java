@@ -35,7 +35,7 @@ public class ReportDeviceStateUseCase {
     private final RoomAccessGuard roomAuthz;
     private final SaverRoom saverRoom;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional
     public DeviceStateResponseDTO run(HotHatUser user, String roomId,
                                       ReportDeviceStateRequestDTO request) {

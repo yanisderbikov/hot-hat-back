@@ -179,6 +179,7 @@ public class RoomHostController {
             @ApiResponse(responseCode = "403", description = "HOST_ONLY: вы не хозяин комнаты",
                     content = @Content)})
     @PutMapping("/host/heartbeat")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     public ResponseEntity<HostActivityResponseDTO> hostHeartbeat(
             @AuthenticationPrincipal HotHatUser user,
             @Parameter(description = "Игровая комната", example = "hat-0f3a9c1d7b2e5480")
@@ -196,6 +197,7 @@ public class RoomHostController {
             @ApiResponse(responseCode = "403", description = "HOST_ONLY: вы не хозяин комнаты",
                     content = @Content)})
     @PutMapping("/public-presence")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     public ResponseEntity<PublicPresenceResponseDTO> publicPresence(
             @AuthenticationPrincipal HotHatUser user,
             @Parameter(description = "Игровая комната", example = "hat-0f3a9c1d7b2e5480")

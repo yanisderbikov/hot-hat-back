@@ -37,7 +37,7 @@ public class ReportRoomPublicPresenceUseCase {
     private final RoomSeats roomSeats;
     private final SaverRoom saverRoom;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional
     public PublicPresenceResponseDTO run(HotHatUser user, String roomId) {
         Room room = roomAuthz.requireHostRoomForWrite(user, roomId);

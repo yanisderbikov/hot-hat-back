@@ -33,7 +33,7 @@ public class PostRoomChatMessageUseCase {
     private final SaverRoom saverRoom;
     private final RoomProjections projections;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional
     public RoomChatMessageResponseDTO run(HotHatUser user, String roomId,
                                           PostRoomChatMessageRequestDTO request) {

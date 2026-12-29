@@ -79,6 +79,7 @@ public class EnterRoomUseCase {
         // claimable slots are server-side reservations created by the admin
         // action; knowing a bot UID or an invite URL never evicts a live bot.
         // Both release and claim hold the same room-row write lock.
+        if (!seatExists && room.getPracticeKind()!=null) throw ApiException.of("ROOM_MEMBER_ONLY",403);
         boolean testRoom = Boolean.TRUE.equals(room.getIsTestRoom());
         boolean canClaimSeat = testRoom && phase.isSetup() && !seatExists;
         String targetBot = request == null || request.replaceTestBotUid() == null
