@@ -32,7 +32,7 @@ public class ListMemesUseCase {
     private final MemeStore memes;
     private final MemeCardMapper cards;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(readOnly = true)
     public MemeCatalogPageResponseDTO run(HotHatUser user, MemeCatalogQueryDTO query) {
         // Единственное место умолчания: параметров может не быть вовсе,

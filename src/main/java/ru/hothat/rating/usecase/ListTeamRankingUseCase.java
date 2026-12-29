@@ -46,7 +46,7 @@ public class ListTeamRankingUseCase {
     private final RatingProfileDirectory profileDirectory;
     private final FriendshipPort friendships;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(readOnly = true)
     public TeamRankingPageResponseDTO run(HotHatUser user, TeamRankingQueryDTO query) {
         Seasons.Season current = Seasons.now();

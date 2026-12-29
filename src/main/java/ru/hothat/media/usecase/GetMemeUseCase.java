@@ -27,7 +27,7 @@ public class GetMemeUseCase {
     private final MemeStore memes;
     private final MemeCardMapper cards;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(readOnly = true)
     public MemeCardResponseDTO run(HotHatUser user, String memeId) {
         MemeStore.Card meme = memes.find(memeId)

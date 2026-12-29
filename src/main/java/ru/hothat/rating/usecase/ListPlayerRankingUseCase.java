@@ -40,7 +40,7 @@ public class ListPlayerRankingUseCase {
     private final RankedTeamPort teams;
     private final RatingProfileDirectory profileDirectory;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(readOnly = true)
     public PlayerRankingPageResponseDTO run(HotHatUser user, PlayerRankingQueryDTO query) {
         Seasons.Season current = Seasons.now();

@@ -35,7 +35,7 @@ public class GetSeasonChampionUseCase {
     private final RatingStore ratings;
     private final RankedTeamPort teams;
 
-    @PreAuthorize("hasRole('USER')")
+    @PreAuthorize("hasAnyRole('USER','GUEST')")
     @Transactional(readOnly = true)
     public SeasonChampionResponseDTO run(HotHatUser user, SeasonChampionQueryDTO query) {
         Seasons.Season current = Seasons.now();

@@ -12,6 +12,7 @@ import java.util.Map;
 
 /** Only live guest sessions can reserve their own seat. Never accept ids from a client. */
 @Hidden
+@io.swagger.v3.oas.annotations.security.SecurityRequirement(name="Bearer")
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/v2/practice/quick")
