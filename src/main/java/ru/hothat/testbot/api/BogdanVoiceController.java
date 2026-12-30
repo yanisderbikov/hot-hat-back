@@ -117,6 +117,8 @@ public class BogdanVoiceController {
     // Caller has already checked room/conference membership. Shared with calls.
     boolean isPrepared(){return preparedUntil.get()>System.currentTimeMillis();}
 
+    private volatile int warmupStage;
+    int progress(){return preparing.get()?warmupStage:0;}
     void prepareInBackground() {
         requireConfigured();
         if(preparedUntil.get()>System.currentTimeMillis()+12000||!preparing.compareAndSet(false,true))
@@ -126,8 +128,15 @@ public class BogdanVoiceController {
             try {
                 while(System.nanoTime()<deadline){
                     try{
-                        var response=proxy("/warmup",new byte[0],2048,false,null,0,0);
+                        var response=proxy("/warmup",new byte[0],2048,false,null,0,0,true);
                         var status=new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.getBody());
+                        if(status.path("loading").asBoolean()){
+                            warmupStage=switch(status.path("stage").asText()){
+                                case "model" -> 50;
+                                case "inference" -> 75;
+                                default -> 0;
+                            };
+                        }
                         if(!status.path("ready").asBoolean()||!"bogdan".equals(status.path("profile").asText())
                            ||!"7881c7488554a31784759b30316a352c049dccf8e4f5fe57a4b93c2c0016086d".equals(status.path("sha256").asText()))
                             throw new IOException("No verified Bogdan model");
@@ -137,7 +146,7 @@ public class BogdanVoiceController {
                         try{Thread.sleep(3000);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();return;}
                     }
                 }
-            }finally{preparing.set(false);}
+            }finally{warmupStage=0;preparing.set(false);}
         },"bogdan-rvc-prewarm");
         worker.setDaemon(true);
         worker.start();
@@ -286,6 +295,10 @@ public class BogdanVoiceController {
 
     ResponseEntity<byte[]> proxy(String path, byte[] body, int limit,
             boolean audio, String streamId, int sequence, int sampleRate) {
+        return proxy(path,body,limit,audio,streamId,sequence,sampleRate,false);
+    }
+    private ResponseEntity<byte[]> proxy(String path, byte[] body, int limit,
+                                 boolean audio, String streamId, int sequence, int sampleRate, boolean poll) {
         requireConfigured();
         if (!admission.tryAcquire()) throw ApiException.of("RVC_BUSY", 503);
         try {
@@ -293,6 +306,7 @@ public class BogdanVoiceController {
                     .timeout(Duration.ofSeconds(audio ? 9 : 55))
                     .header("Authorization", "Bearer " + token)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body));
+            if (poll) builder.header("X-RVC-Wait","0");
             if ("/warmup".equals(path)) builder.header("X-RVC-Short-Blocks","3");
             if ("/stream/close".equals(path)) builder.header("X-Stream-Id",streamId);
             if (audio) builder.header("Content-Type", "application/octet-stream")

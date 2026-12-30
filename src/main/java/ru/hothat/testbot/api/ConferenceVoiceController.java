@@ -62,7 +62,10 @@ public class ConferenceVoiceController {
         var allowed=allowedProfiles(user);
         ready.retainAll(allowed);
         if(bogdan.isPrepared())ready.add("bogdan");
-        return ResponseEntity.accepted().body(java.util.Map.of("ready",ready,"profiles",new java.util.TreeSet<>(allowed)));
+        var progress=new java.util.TreeMap<String,Integer>();
+        for(String p:allowed)progress.put(p,ready.contains(p)?100:
+                "bogdan".equals(p)?bogdan.progress():gateway.progress(p));
+        return ResponseEntity.accepted().body(java.util.Map.of("ready",ready,"profiles",new java.util.TreeSet<>(allowed),"progress",progress));
     }
 
     @PostMapping("/warmup")

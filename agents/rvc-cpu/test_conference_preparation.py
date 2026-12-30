@@ -15,6 +15,22 @@ import voices_server as worker
 
 
 class ConferencePreparationTest(unittest.TestCase):
+    def test_progress_tracks_actual_pipeline_and_eviction(self):
+        with patch.object(worker,"prepared_files",{}),patch.object(worker,"engines",{}),patch.object(worker,"shared_features",None),patch.object(worker,"calibrating",set()):
+            poll=lambda:worker.profile_progress("dasha")
+            self.assertEqual(poll(),0)
+            worker.prepared_files["dasha"]=("model","index")
+            self.assertEqual(poll(),25)
+            worker.shared_features=object()
+            self.assertEqual(poll(),50)
+            worker.calibrating.add("dasha")
+            self.assertEqual(poll(),75)
+            worker.calibrating.clear()
+            worker.engines["dasha"]=object()
+            self.assertEqual(poll(),100)
+            del worker.engines["dasha"]
+            self.assertEqual(poll(),50)
+
     def test_four_allowed_profiles_precache_without_loading_engine(self):
         with patch.object(worker, "active_streams", return_value=False), patch.object(worker,"prepare_files") as prepare:
             asyncio.run(worker.prepare_conference_files())

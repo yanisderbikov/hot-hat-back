@@ -54,6 +54,7 @@ prepared_files={}
 verified_profiles=set()
 conference_preparation=None
 preparation_errors={}
+calibrating=set()
 preparation_attempted={}
 feature_lock=threading.Lock()
 shared_features=None
@@ -194,7 +195,11 @@ def load(profile):
     priority.before_probe()
     candidate=Engine(model,index,feature_model=prepare_features())
     candidate.before_probe=priority.before_probe
-    candidate.warmup()
+    calibrating.add(profile)
+    try:
+        candidate.warmup()
+    finally:
+        calibrating.discard(profile)
     candidate.before_probe=None
     if candidate.rvc.model is not shared_features:
         # A failed quantized conversion falls back to the original feature
@@ -256,6 +261,14 @@ async def check_catalog_on_start():
     global conference_preparation
     if conference_preparation is None:conference_preparation=asyncio.create_task(prepare_conference_assets())
 
+def profile_progress(profile):
+    # Each milestone contributes one quarter. Engines must pass a live-block
+    # inference probe before publication. An evicted engine loses that credit.
+    if profile in engines:return 100
+    if profile in calibrating:return 75
+    if profile not in prepared_files:return 0
+    return 50 if shared_features is not None else 25
+
 @app.post("/prepare-conference")
 async def prepare_conference(request:Request):
     global conference_preparation
@@ -263,6 +276,7 @@ async def prepare_conference(request:Request):
     if conference_preparation is None or conference_preparation.done():
         conference_preparation=asyncio.create_task(prepare_conference_assets())
     return {"accepted":True,"ready":sorted(engines),
+            "progress":{p:profile_progress(p) for p in store.PROFILES},
             "errors":dict(preparation_errors),"preparing":not conference_preparation.done()}
 
 @app.get("/available")

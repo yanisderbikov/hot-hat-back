@@ -35,6 +35,10 @@ public class VoiceModelGateway {
     private volatile long conferencePreparedUntil;
     private volatile long residentCheckedAt;
     private volatile Set<String> residentProfiles=Set.of();
+    private volatile Map<String,Integer> milestones=Map.of();
+    int progress(String profile){
+        return System.currentTimeMillis()-residentCheckedAt<30000?milestones.getOrDefault(profile,0):0;
+    }
     public Set<String> residentProfiles(){
         return System.currentTimeMillis()-residentCheckedAt<30000?residentProfiles:Set.of();
     }
@@ -50,6 +54,12 @@ public class VoiceModelGateway {
                         var result=json.readTree(exchange("/prepare-conference","POST",new byte[0],2048,10,null,0,0).getBody());
                         Set<String> ready=new HashSet<>();
                         for(var item:result.path("ready"))if(PROFILES.contains(item.asText()))ready.add(item.asText());
+                        var currently=new HashMap<String,Integer>();
+                        for(String p:PROFILES){
+                            int value=result.path("progress").path(p).asInt(0);
+                            if(value==25 || value==50 || value==75)currently.put(p,value);
+                        }
+                        milestones=Map.copyOf(currently);
                         residentProfiles=Set.copyOf(ready);
                         residentCheckedAt=System.currentTimeMillis();
                         if(ready.containsAll(PROFILES)){
@@ -60,6 +70,7 @@ public class VoiceModelGateway {
                         // Follow the actual worker until its engines are resident.
                         Thread.sleep(2000);
                     }catch(Exception e){
+                        milestones=Map.of();
                         residentProfiles=Set.of();
                         if(Thread.currentThread().isInterrupted())return;
                         try{Thread.sleep(2000);}catch(InterruptedException stop){Thread.currentThread().interrupt();return;}

@@ -251,6 +251,10 @@ async def check_bogdan_archive():
 @app.post("/warmup")
 async def warmup(request:Request):
     authenticate(request)
+    # Conference status polls share the startup job. Normal warmups still
+    # block until inference succeeds. If startup failed we retry under lock.
+    if PROFILE=="bogdan" and request.headers.get("x-rvc-wait")=="0" and engine is None and lock.locked():
+        return {**warmup_result(False),"loading":True,"stage":loading_stage}
     if PROFILE=="parody" and request.headers.get("x-rvc-wait")=="0" and engine is None:
         start_parody()
         return {**warmup_result(False),"loading":True,"stage":loading_stage}

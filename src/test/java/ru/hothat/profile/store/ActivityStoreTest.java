@@ -24,12 +24,17 @@ class ActivityStoreTest {
         assertTrue(diff(Map.of(rank,"3"),live,false).isEmpty());
     }
 
-    @Test void previewUsesRealSeenItemsOnlyOncePerKind() {
-        var one=new Subject("clip","one");
-        var live=Map.of(one,"1",new Subject("clip","two"),"1",new Subject("rank","x"),"5",
-                        new Subject("pair","a"),"r/3",new Subject("invite","abc"),"1");
-        assertEquals(2,replayable(live,Map.of(),true).size());
-        assertEquals(java.util.List.of(one),replayable(live,Map.of(one,"1"),false));
-        assertTrue(replayable(live,Map.of(),false).isEmpty());
+    @Test void previewDoesNotNeedGamesOrChangeRealReadMarkers(){
+        var seen=Map.of(new Subject("demo131","friends"),"1",new Subject("clip","real"),"1");
+        assertTrue(previewEvents(false,Map.of()).isEmpty());
+        var notes=previewEvents(true,seen);
+        assertEquals(2,notes.size());
+        assertTrue(notes.stream().allMatch(n->"demo131".equals(n.kind())));
+        assertEquals(java.util.Set.of("team","video-chat"),
+            notes.stream().map(Update::key).collect(java.util.stream.Collectors.toSet()));
+        var all=new java.util.HashMap<>(seen);
+        for(var n:notes)all.put(new Subject(n.kind(),n.key()),n.revision());
+        assertTrue(previewEvents(true,all).isEmpty());
+        assertTrue(diff(Map.of(new Subject("clip","real"),"1"),all,false).isEmpty());
     }
 }

@@ -81,12 +81,13 @@ public class ActivityStore {
         return result;
     }
 
-    static List<Subject> replayable(Map<Subject,String> live,Map<Subject,String> seen,boolean first) {
-        var kinds=new HashSet<String>();
-        return live.keySet().stream()
-                .filter(k->Set.of("clip","scene","pair").contains(k.kind()))
-                .filter(k->first || live.get(k).equals(seen.get(k)))
-                .filter(k->kinds.add(k.kind())).toList();
+    // One preview per destination, independent of real events and shared across devices.
+    // No fictitious friend requests, changes of rank, or games enter the feed.
+    private static final Set<String> PREVIEW = Set.of("team", "friends", "video-chat");
+    static List<Update> previewEvents(boolean owner, Map<Subject,String> seen) {
+        if (!owner) return List.of();
+        return PREVIEW.stream().filter(key->!"1".equals(seen.get(new Subject("demo131",key))))
+                .map(key->new Update("demo131",key,"1",null)).toList();
     }
 
     @Transactional
@@ -109,15 +110,7 @@ public class ActivityStore {
                 baseline.add(new Object[]{id,item.kind(),item.key(),revision});
         });
         if (!baseline.isEmpty()) db.batchUpdate("insert into hh_page_activity values (?,?,?,?) on conflict do nothing",baseline);
-        // One atomic replay across all devices of the original owner. Never seed fake events.
-        if(preview && !seen.containsKey(new Subject("preview130",""))
-                && db.update("insert into hh_page_activity values (?,'preview130','','1') on conflict do nothing",id)>0){
-            for(var item:replayable(live,seen,first)){
-                if(db.update("delete from hh_page_activity where player_id=? and kind=? and subject=? and seen=?",
-                        id,item.kind(),item.key(),live.get(item))>0)
-                    events.add(new Update(item.kind(),item.key(),live.get(item),null));
-            }
-        }
+        events.addAll(previewEvents(preview,seen));
         return events;
     }
 
@@ -126,7 +119,9 @@ public class ActivityStore {
         UUID id=ids.playerId(uid);
         // Never acknowledge a different game that arrived while a card was open.
         db.queryForList("select seen from hh_page_activity where player_id=? and kind='init' for update",id);
-        if(!revision.equals(current(uid,id).get(new Subject(kind,key))))return;
+        if ("demo131".equals(kind)) {
+            if(!PREVIEW.contains(key) || !"1".equals(revision))return;
+        } else if(!revision.equals(current(uid,id).get(new Subject(kind,key))))return;
         db.update("""
             insert into hh_page_activity values (?,?,?,?) on conflict (player_id,kind,subject)
             do update set seen=excluded.seen
