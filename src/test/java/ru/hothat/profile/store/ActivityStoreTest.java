@@ -25,12 +25,13 @@ class ActivityStoreTest {
     }
 
     @Test void previewDoesNotNeedGamesOrChangeRealReadMarkers(){
-        var seen=Map.of(new Subject("demo131","friends"),"1",new Subject("clip","real"),"1");
+        var seen=Map.of(new Subject("demo134","friends"),"1",new Subject("clip","real"),"1");
         assertTrue(previewEvents(false,Map.of()).isEmpty());
+        assertEquals(6,previewEvents(true,Map.of(new Subject("demo131","friends"),"1")).size());
         var notes=previewEvents(true,seen);
-        assertEquals(2,notes.size());
-        assertTrue(notes.stream().allMatch(n->"demo131".equals(n.kind())));
-        assertEquals(java.util.Set.of("team","video-chat"),
+        assertEquals(5,notes.size());
+        assertTrue(notes.stream().allMatch(n->"demo134".equals(n.kind())));
+        assertEquals(java.util.Set.of("favorite","partners","appeal","tactics","team"),
             notes.stream().map(Update::key).collect(java.util.stream.Collectors.toSet()));
         var all=new java.util.HashMap<>(seen);
         for(var n:notes)all.put(new Subject(n.kind(),n.key()),n.revision());

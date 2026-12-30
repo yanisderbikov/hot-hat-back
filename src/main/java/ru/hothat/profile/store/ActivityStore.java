@@ -125,13 +125,13 @@ public class ActivityStore {
         return result;
     }
 
-    // One preview per destination, independent of real events and shared across devices.
-    // No fictitious friend requests, changes of rank, or games enter the feed.
-    private static final Set<String> PREVIEW = Set.of("team", "friends", "video-chat");
+    // Preview cursors belong only to the primary owner. Real activity is unaffected.
+    private static final List<String> PREVIEW = List.of(
+        "favorite", "partners", "appeal", "tactics", "friends", "team");
     static List<Update> previewEvents(boolean owner, Map<Subject,String> seen) {
         if (!owner) return List.of();
-        return PREVIEW.stream().filter(key->!"1".equals(seen.get(new Subject("demo131",key))))
-                .map(key->new Update("demo131",key,"1",null)).toList();
+        return PREVIEW.stream().filter(key->!"1".equals(seen.get(new Subject("demo134",key))))
+                .map(key->new Update("demo134",key,"1",null)).toList();
     }
 
     @Transactional
@@ -160,15 +160,28 @@ public class ActivityStore {
 
     @Transactional
     public void seen(String uid,String kind,String key,String revision) {
+        seenBatch(uid,List.of(new Update(kind,key,revision,null)),false);
+    }
+
+    // One snapshot and one lock for a scroll through many items. Never mark a
+    // newer revision (or another player's item) with a stale browser request.
+    @Transactional
+    public void seenBatch(String uid,List<Update> viewed,boolean preview) {
         UUID id=ids.playerId(uid);
-        // Never acknowledge a different game that arrived while a card was open.
         db.queryForList("select seen from hh_page_activity where player_id=? and kind='init' for update",id);
-        if ("demo131".equals(kind)) {
-            if(!PREVIEW.contains(key) || !"1".equals(revision))return;
-        } else if(!revision.equals(current(uid,id).get(new Subject(kind,key))))return;
-        db.update("""
+        var live=current(uid,id);
+        if(preview)for(String key:PREVIEW)live.put(new Subject("demo134",key),"1");
+        var rows=new ArrayList<Object[]>();
+        for(var item:viewed){
+            var subject=new Subject(item.kind(),item.key());
+            if(item.revision().equals(live.get(subject))) {
+                rows.add(new Object[]{id,item.kind(),item.key(),item.revision()});
+                live.remove(subject);
+            }
+        }
+        if(!rows.isEmpty())db.batchUpdate("""
             insert into hh_page_activity values (?,?,?,?) on conflict (player_id,kind,subject)
             do update set seen=excluded.seen
-            """,id,kind,key,revision);
+            """,rows);
     }
 }

@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -29,10 +30,16 @@ public class ActivityController {
                          @NotBlank @Size(max=256) String key,
                          @NotBlank @Size(max=256) String revision) {}
 
+    public record ViewedBatch(@NotNull @Size(min=1,max=64) List<@NotNull @Valid Viewed> items) {}
+
+    private boolean preview(HotHatUser user) {
+        return user.owner() && accounts.ownerUid().filter(user.uid()::equals).isPresent();
+    }
+
     @GetMapping
     public List<ActivityStore.Update> list(@AuthenticationPrincipal HotHatUser user) {
         if(user.guest()) throw ApiException.of("AUTH_REQUIRED",403);
-        return store.read(user.uid(),user.owner() && accounts.ownerUid().filter(user.uid()::equals).isPresent());
+        return store.read(user.uid(),preview(user));
     }
 
     @GetMapping("/partners")
@@ -44,6 +51,16 @@ public class ActivityController {
     @PutMapping
     public void viewed(@AuthenticationPrincipal HotHatUser user,@Valid @RequestBody Viewed item) {
         if(user.guest()) throw ApiException.of("AUTH_REQUIRED",403);
-        store.seen(user.uid(),item.kind(),item.key(),item.revision());
+        store.seenBatch(user.uid(),List.of(update(item)),preview(user));
+    }
+
+    @PutMapping("/viewed")
+    public void viewedBatch(@AuthenticationPrincipal HotHatUser user,@Valid @RequestBody ViewedBatch batch) {
+        if(user.guest()) throw ApiException.of("AUTH_REQUIRED",403);
+        store.seenBatch(user.uid(),batch.items().stream().map(ActivityController::update).toList(),preview(user));
+    }
+
+    private static ActivityStore.Update update(Viewed item) {
+        return new ActivityStore.Update(item.kind(),item.key(),item.revision(),null);
     }
 }
