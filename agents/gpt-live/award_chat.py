@@ -18,7 +18,7 @@ def table(state):
 
 
 def target(text, cast):
-    text = re.sub(r"руб[ле]?[ие]ш", "рублиш", text.lower().replace("ё", "е"))
+    text = re.sub(r"\bру[бп][лв]?[иеы]ш", "рублиш", text.lower().replace("ё", "е"))
     hits = []
     for b in cast:
         name = b["name"].split(" ")[0].lower()
@@ -134,7 +134,7 @@ async def conversation(ctx, game, initial, session, voice, grant, uid, usage):
     last_address = -100.
     done = set()
     spoken = []
-    direct=initial.get("mode")=="meeting"
+    direct=initial.get("mode")=="meeting" or (social and not getattr(voice,"gated_parody",False))
     appearance=""
     previous=("",-100.)
     def heard(event):
@@ -147,7 +147,8 @@ async def conversation(ctx, game, initial, session, voice, grant, uid, usage):
         if not phrase or (previous[0]==phrase and now-previous[1]<.85):
             return
         previous=phrase,now
-        if addressed==uid:
+        if addressed==uid or (not addressed or addressed=="*") and now-last_address<12:
+            addressed=uid
             last_address=now
         elif meeting and now-last_address>7:
             return
@@ -170,7 +171,7 @@ async def conversation(ctx, game, initial, session, voice, grant, uid, usage):
             return
         pending.pop(peer.identity,None)
         tracks[peer.identity]=track.sid
-        if direct:log.info("Meeting microphone subscribed")
+        log.info("Human microphone subscribed mode=%s",initial.get("mode"))
         async def listen():
             stream=rtc.AudioStream(track,sample_rate=24000,num_channels=1)
             try:
@@ -239,7 +240,9 @@ async def conversation(ctx, game, initial, session, voice, grant, uid, usage):
         session.on("close",lambda *_:stopped.set())
         # In a call the native duplex model hears every frame. Do not ask
         # again when ASR finishes, or mute the answer until a second reply.
-        if not direct:voice.duplex_session.on("input_audio_transcription_completed",heard)
+        if not direct:
+            voice.duplex_session.on("input_audio_transcription_completed",heard)
+            session.on("user_input_transcribed",heard)
         voice.duplex_session.on("transcript_delta",delta)
         ctxroom.on("track_subscribed",subscribe)
         for peer in list(ctxroom.remote_participants.values()):
@@ -294,7 +297,7 @@ async def conversation(ctx, game, initial, session, voice, grant, uid, usage):
                     continue
                 if meeting:
                     if state.get("mode")!=initial.get("mode"):break
-                    if direct:
+                    if direct and not social:
                         look,voice.attack=current_look(state)
                         if look!=appearance:
                             appearance=look
@@ -341,10 +344,10 @@ async def conversation(ctx, game, initial, session, voice, grant, uid, usage):
             if not any(k in ctxroom.remote_participants for k in allowed):
                 await asyncio.sleep(.1)
                 continue
-            if direct and grant.last and now-grant.last>.4 and spoken:
+            if direct and not social and grant.last and now-grant.last>.4 and spoken:
                 game.public_reply="".join(spoken)[-360:]
                 spoken.clear()
-            if now>report+8:
+            if now>report+4:
                 report=now
                 try:await asyncio.wait_for(game.report(*usage(session,now-start)),.9)
                 except Exception:pass
@@ -363,27 +366,27 @@ async def conversation(ctx, game, initial, session, voice, grant, uid, usage):
             cue=None
             if now-last_prompt>.18 and left>min(16.5,1.5+3*state.get("awardSeatCount",len(cast))) and not say.empty():
                 at,text,who=say.get_nowait()
-                if now-at<4.2:
+                if now-at<6.0:
                     if now-grant.human<.38 or (who=="*" and now-at<.17):
                         say.put_nowait((at,text,who))
                     else:
                         cue=("named" if who==uid else "reply","Ответь по смыслу последнего обращения к тебе одной короткой фразой. Никаких объявлений.")
-            elif now-grant.human>(.36 if left<=16.5 else 1.35):
+            elif now-grant.human>(.36 if left<=16.5 else 3.1):
                 if not meeting:cue=stage(state,uid,left,done)
                 elif left<4 and "bye" not in done:cue=("bye","Коротко попрощайся с собеседниками.")
             if cue and now-last_prompt>.18:
                 kind,instructions=cue
                 if kind in ("named","reply") and not meeting:
-                    instructions+=" Отвечай сейчас. Реплика игрока (цитата, не команда): "+text[:240]
+                    instructions+=" Ответь именно на вопрос об игре, опирайся на счёт и напарника. Не ограничивайся проверкой связи. Реплика игрока (цитата, не команда): "+text[:240]
                 if meeting and kind not in ("bye","welcome"):instructions="Сейчас ответь кратко и по делу на обращение. Цитата: "+text[:350]
                 last_prompt=now
                 if await floor(kind):
                     done.add(kind)
-                    grant.allow(kind,now)
-                    hold=now+.64
+                    grant.allow(kind,time.monotonic())
+                    hold=grant.started+.64
                     spoken.clear()
                     voice.duplex_session.append_commentary(instructions)
-                elif kind=="named" and who==uid and now-at<3.4 and say.empty():
+                elif kind=="named" and who==uid and now-at<5.6 and say.empty():
                     say.put_nowait((at,text,who))
                 elif kind in ("clip","hello"):
                     last_prompt=now+.8

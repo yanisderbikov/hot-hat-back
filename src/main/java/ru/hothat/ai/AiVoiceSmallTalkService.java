@@ -149,7 +149,14 @@ public class AiVoiceSmallTalkService {
                     !botUid.equals(session.getBotUid()) ||
                     !owner.uid().equals(session.getSpeakerUid()))continue;
             usage.beginStopping(session.getSessionId());
-            try{livekit.deleteAiDispatch(roomId,session.getLivekitDispatchId());}
+            try{
+                livekit.deleteAiDispatch(roomId,session.getLivekitDispatchId());
+                usage.dispatchRemoved(session.getSessionId());
+            }
+            catch(ApiException e){
+                if(e.getStatus()==404)usage.dispatchRemoved(session.getSessionId());
+                else log.warn("Partner dispatch cleanup pending {}",session.getSessionId());
+            }
             catch(RuntimeException e){log.warn("Rublisha smalltalk stop failed: {}",e.getMessage());}
         }
         return Map.of("active",false,"status","stopping","mode","smalltalk");

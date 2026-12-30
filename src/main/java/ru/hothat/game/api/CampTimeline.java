@@ -19,8 +19,31 @@ public final class CampTimeline {
                       String text,int marker,int seed,long at,long expires,long tick,Rect rect,List<Rect> webcams){}
     private final Map<String,LinkedHashMap<String,Cue>> games=new LinkedHashMap<>(16,.75f,true);
     public synchronized Cue reserve(MatchState m,HotHatUser u,Request r,long now){
+        return reserve(m,u,r,now,false);
+    }
+
+    private static final List<String> LINES=List.of("МЫСЛЬ В ПУТИ","ПИНГ У МУЗЫ","ГУГЛ МОЛЧИТ",
+            "НЕСУ ЧУШЬ","УМ НА ПАУЗЕ","ГДЕ МОЙ ОСКАР","ЛОВЛЮ НАМЕК","ВИЖУ БУКВЫ","ТУТ БЫЛ УМ",
+            "МУЗА НА ОБЕДЕ","СВЯЗЬ С КОСМОСОМ","ОТВЕТ В ОТПУСКЕ");
+    public synchronized boolean botMove(MatchState m,String turn,String uid,int seed,long now){
+        if(!ru.hothat.ai.AiVoiceSeatPolicy.isAi(uid)||!m.isPlayer(uid)||m.isRanked()
+                ||!Objects.equals(turn,m.getTurnId())||m.getLocks().replacementRunning(now))return false;
+        var left=new Rect(.29,.43,.58,.77);
+        var right=new Rect(.57,.71,.58,.77);
+        boolean explain=(seed&1)==0;
+        String type=switch(seed/2%5){case 0->"dance";case 1->"wash";default->"write";};
+        String target=explain?m.getExplainerUid():m.getGuesserUid();
+        if(target==null)return false;
+        var request=new Request(m.getGameNumber(),turn,UUID.nameUUIDFromBytes(("ai:"+m.getRoomId()+":"+turn)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString(),type,target,
+                "write".equals(type)?LINES.get(seed/10%LINES.size()):null,seed%7,explain?left:right,List.of(left,right));
+        reserve(m,new HotHatUser(uid,"","",false,false,false),request,now,true);
+        return true;
+    }
+
+    private Cue reserve(MatchState m,HotHatUser u,Request r,long now,boolean bot){
         String uid=u.uid(),room=m.getRoomId();
-        if(!m.isSabotageMode()||!m.isNeuroHuman(uid)||!m.getPhase().live()||m.isPaused()
+        if(!m.isSabotageMode()||(!bot&&!m.isNeuroHuman(uid))||!m.getPhase().live()||m.isPaused()
                 ||m.getGameNumber()!=r.game()||!Objects.equals(m.getTurnId(),r.turn())||m.getSceneEpochMs()<=0)
             throw ApiException.of("WEAPON_NOT_ELIGIBLE",409);
         if(r.id()==null||!r.id().matches("[a-f0-9-]{36}")||r.type()==null||!Set.of("dance","banner","wash","clean","write").contains(r.type())

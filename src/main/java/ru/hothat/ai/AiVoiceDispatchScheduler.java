@@ -343,6 +343,28 @@ public class AiVoiceDispatchScheduler {
                 continue;
             }
             boolean smalltalk="smalltalk".equals(session.getMode());
+            if(AiVoiceUsageService.social(session)){
+                // A dropped process may never deliver a final bill. Keep its
+                // reservation until settlement, but free the LiveKit seat.
+                boolean stale=session.getLastUsageAt()==null
+                        ? session.getCreatedAt().isBefore(nowCheck.minusSeconds(14))
+                        : session.getLastUsageAt().isBefore(nowCheck.minusSeconds(16));
+                if(stale || "stopping".equals(session.getStatus()) || room==null ||
+                        Objects.equals(session.getTeamId(),room.getCurrentTeamId()) || "finished".equals(room.getPhase())){
+                    usage.beginStopping(session.getSessionId());
+                    try{
+                        if(session.getLivekitDispatchId()!=null&&!session.getLivekitDispatchId().isBlank())
+                            livekit.deleteAiDispatch(session.getRoomId(),session.getLivekitDispatchId());
+                    }catch(RuntimeException e){
+                        if(!(e instanceof ru.hothat.config.ApiException api && api.getStatus()==404)){
+                            log.warn("Will retry partner dispatch cleanup {}",session.getSessionId());
+                            continue;
+                        }
+                    }
+                    usage.dispatchRemoved(session.getSessionId());
+                    continue;
+                }
+            }
             boolean keep=smalltalk
                     ? room!=null && !room.isClosed()
                         && Objects.equals(session.getGameNumber(),room.getGameNumber())

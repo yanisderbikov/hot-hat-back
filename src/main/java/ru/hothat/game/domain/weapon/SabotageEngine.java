@@ -233,6 +233,11 @@ public final class SabotageEngine {
 
     /** Дорожка эффекта занята: две видеодиверсии одновременно не показать. */
     private void requireFreeLock(MatchState state, Weapon weapon, long now) {
+        boolean voice=weapon.lock()==EffectLock.VOICE || weapon.type()==WeaponType.MASK_KIT_ZHIRIK;
+        if ((voice && state.getLocks().busy(EffectLock.CROCODILE,now))
+                || (weapon.lock()==EffectLock.CROCODILE && (state.getLocks().busy(EffectLock.VOICE,now)
+                    || state.getLocks().busy(EffectLock.CROCODILE,now))))
+            throw ApiException.of("VOICE_EFFECT_BUSY",409);
         switch (weapon.lock()) {
             case VIDEO -> {
                 if (state.getLocks().busy(EffectLock.VIDEO, now)) {
@@ -261,7 +266,7 @@ public final class SabotageEngine {
                 }
             }
             case CROCODILE, NONE -> {
-                // Крокодилов может быть несколько подряд, а помидоры и мемы сцену не занимают.
+                // Совместимость звука проверена выше.
             }
         }
     }

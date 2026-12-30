@@ -35,6 +35,12 @@ public class ActivityController {
         return store.read(user.uid(),user.owner() && accounts.ownerUid().filter(user.uid()::equals).isPresent());
     }
 
+    @GetMapping("/partners")
+    public java.util.Map<String,Object> partners(@AuthenticationPrincipal HotHatUser user){
+        if(user.guest())throw ApiException.of("AUTH_REQUIRED",403);
+        return store.partners(user.uid());
+    }
+
     @PutMapping
     public void viewed(@AuthenticationPrincipal HotHatUser user,@Valid @RequestBody Viewed item) {
         if(user.guest()) throw ApiException.of("AUTH_REQUIRED",403);

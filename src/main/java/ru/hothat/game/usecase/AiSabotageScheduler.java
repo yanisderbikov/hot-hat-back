@@ -19,9 +19,25 @@ public class AiSabotageScheduler {
     private final GetterRoom rooms;
     private final UseWeaponUseCase shots;
     private final Map<String,Long> fired=new ConcurrentHashMap<>();
-    private static final List<WeaponType> POOL=List.of(TOMATO,EGG,BANANA,FART,OBJECT,POOP,
-            CROCODILE,NEGATIVE,MEME,VOICE_BOGDAN,VOICE_POTSYK,VOICE_SHIRIK,VOICE_VINI,
-            VOICE_VITYA,VOICE_TORETTO,VOICE_DASHA,VOICE_GHOST,VOICE_APOZH,MASK_KIT_ZHIRIK);
+    @org.springframework.beans.factory.annotation.Autowired
+    private ru.hothat.game.api.CampTimeline camp;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ru.hothat.game.store.MatchStore matches;
+    private static final List<WeaponType> POOL=ru.hothat.game.domain.WeaponRegistry.all().stream()
+            .filter(w->GetWeaponCatalogUseCase.visible(w.type()) && !w.ownerOnly())
+            .map(ru.hothat.game.domain.Weapon::type).toList();
+    static boolean playable(WeaponType type){return type!=null && POOL.contains(type);}
+    private final Map<String,Deque<WeaponType>> bags=new LinkedHashMap<>(16,.75f,true);
+    private Deque<WeaponType> bag(String id){
+        var bag=bags.computeIfAbsent(id,k->new ArrayDeque<>());
+        if(bags.size()>256)bags.remove(bags.keySet().iterator().next());
+        if(bag.isEmpty()){
+            var items=new ArrayList<>(POOL);
+            Collections.shuffle(items);
+            bag.addAll(items);
+        }
+        return bag;
+    }
 
     @Scheduled(fixedDelay=2100)
     public void tick(){
@@ -32,7 +48,7 @@ public class AiSabotageScheduler {
             catch(RuntimeException e){log.warn("Bot shot skipped room={} cause={}",room.getId(),e.toString());}
         }
     }
-    private void attack(Room r,long now){
+    private synchronized void attack(Room r,long now){
         if(r.isClosed()||Boolean.TRUE.equals(r.getRanked())||Boolean.TRUE.equals(r.getGamePaused())
                 ||!"sabotage".equals(r.getGameMode())||r.getTurnStartedAt()==null||r.getTurnId()==null
                 ||r.getTeamRosters()==null)return;
@@ -58,16 +74,26 @@ public class AiSabotageScheduler {
             if(active<highest+3)return;
         }
         Collections.shuffle(bots);
-        var weapons=new ArrayList<>(POOL);
-        Collections.shuffle(weapons);
-        weapons.addAll(2,List.of(TOMATO,EGG,BANANA,FART));
-        for(var weapon:weapons.subList(0,6)){
+        if(slot==0 && camp!=null && seed%4==0){
             try{
-                if(shots.tryBotShot(r.getId(),r.getTurnId(),bots.get(0),weapon,slot)){
+                if(camp.botMove(matches.read(r.getId()),r.getTurnId(),bots.get(0),seed/4,now)){
+                    fired.put(key,now+180000);
+                    return;
+                }
+            }catch(ApiException unavailable){ /* occupied camera → try the ordinary inventory */ }
+        }
+        var weapons=bag(r.getId()+":"+r.getGameNumber());
+        for(int attempt=0;attempt<Math.min(weapons.size(),6);attempt++){
+            var weapon=weapons.removeFirst();
+            try{
+                if(shots.tryBotShot(r.getId(),r.getTurnId(),bots.get(attempt%bots.size()),weapon,slot)){
                     fired.put(slot==0?key:key+":2",now+180000);
                     return;
                 }
-            }catch(ApiException unavailable){ /* Respect ammo, cooldowns, phase and effect locks. */ }
+            }catch(ApiException unavailable){ /* keep this item for another turn */ }
+            weapons.addLast(weapon);
         }
+        // If only locked or spent items remain, do not starve the next cycle.
+        if(weapons.size()<=6)weapons.clear();
     }
 }

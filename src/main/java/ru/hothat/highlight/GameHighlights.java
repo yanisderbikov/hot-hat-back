@@ -439,13 +439,22 @@ public class GameHighlights {
     }
     public Map<String,Object> info(HotHatUser u,String id){return dto(authorized(u,id),u,true);}
     public List<Map<String,Object>> games(HotHatUser u,int offset) {
+        return games(u,offset,null);
+    }
+    public List<Map<String,Object>> games(HotHatUser u,int offset,String partner) {
         registered(u);
         return db.queryForList("""
             WITH mine AS (
-                SELECT room_id,game_number FROM hh_match_seat WHERE uid=?
+                SELECT room_id,game_number FROM hh_match_seat a WHERE uid=?
+                  AND (CAST(? AS text) IS NULL OR EXISTS (
+                      SELECT 1 FROM hh_match_seat b WHERE b.room_id=a.room_id AND b.game_number=a.game_number
+                        AND b.team_id=a.team_id AND b.bot AND b.uid LIKE 'ai-gpt-live-%' AND b.nickname=?))
                 ORDER BY finished_at DESC,room_id,game_number DESC LIMIT 40 OFFSET ?
             )
             SELECT s.*,s.uid=? AS me,
+                (SELECT g.id FROM hh_highlight_game g WHERE g.room_id=s.room_id AND g.game_number=s.game_number
+                   AND g.status='ready' AND EXISTS (SELECT 1 FROM hh_highlight_player p
+                       WHERE p.game_id=g.id AND p.uid=? AND NOT p.bot) LIMIT 1) AS clip_id,
                 (SELECT string_agg(o.preset, ', ' ORDER BY o.applied_at) FROM neuro_game_order o
                  WHERE o.room_id=s.room_id AND o.game_number=s.game_number AND o.target_uid=s.uid
                    AND o.applied_at IS NOT NULL) AS scenes,
@@ -454,7 +463,7 @@ public class GameHighlights {
                    AND o.applied_at IS NOT NULL AND ? IN (o.target_uid,o.requester_uid)) AS my_scenes
             FROM mine JOIN hh_match_seat s USING(room_id,game_number)
             ORDER BY finished_at DESC,room_id,game_number DESC,place,team_id,uid
-            """,u.uid(),Math.max(0,offset),u.uid(),u.uid());
+            """,u.uid(),partner,partner,Math.max(0,offset),u.uid(),u.uid(),u.uid());
     }
     public List<Map<String,Object>> library(HotHatUser u,boolean archive,int offset) {
         registered(u); if(archive&&!u.owner())throw bad("OWNER_ONLY",403);

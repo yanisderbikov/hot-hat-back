@@ -24,13 +24,16 @@ import java.util.List;
 @Service
 public class GetWeaponCatalogUseCase {
 
+    static boolean visible(WeaponType type) {
+        return type!=WeaponType.NEGATIVE && type!=WeaponType.REPLACEMENT;
+    }
+
     @PreAuthorize("hasRole('USER')")
     public WeaponCatalogResponseDTO run() {
         // Retired effects remain in the legacy enum and historical match
         // data, but no longer appear as choices in the public game catalog.
         List<WeaponView> weapons = WeaponRegistry.all().stream()
-                .filter(w -> w.type()!=WeaponType.NEGATIVE
-                          && w.type()!=WeaponType.REPLACEMENT)
+                .filter(w -> visible(w.type()))
                 .map(GetWeaponCatalogUseCase::view).toList();
         return new WeaponCatalogResponseDTO(weapons, WeaponRegistry.baseArsenal(), WeaponRegistry.ammoKeys(),
                 WeaponRegistry.COOLDOWN_MS, LoadoutRules.SIZE);

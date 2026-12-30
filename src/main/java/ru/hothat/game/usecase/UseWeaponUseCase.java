@@ -46,7 +46,7 @@ public class UseWeaponUseCase {
     /** Trusted timer only. Recheck the turn under the same lock as a human shot. */
     @Transactional
     public boolean tryBotShot(String roomId,String turn,String uid,WeaponType type,int slot){
-        if(!ru.hothat.ai.AiVoiceSeatPolicy.isAi(uid)||type==WeaponType.REPLACEMENT)return false;
+        if(!ru.hothat.ai.AiVoiceSeatPolicy.isAi(uid)||!AiSabotageScheduler.playable(type))return false;
         MatchSession tx=matchStore.open(roomId);
         var g=tx.state();
         if(!g.isSabotageMode() || g.isRanked() || !turn.equals(g.getTurnId()) ||

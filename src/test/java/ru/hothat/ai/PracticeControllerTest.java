@@ -34,4 +34,13 @@ class PracticeControllerTest {
         assertEquals("practice",controller.solo(first).roomId());
         verify(service,times(1)).prepare(first,null);
     }
+
+    @Test void changingModeDoesNotReuseTheOtherRoom() {
+        when(service.prepare(first,null,true)).thenReturn("quiet");
+        when(service.prepare(first,null)).thenReturn("loud");
+        assertEquals("quiet",controller.soloClassic(first).roomId());
+        assertEquals("loud",controller.solo(first).roomId());
+        assertEquals("quiet",controller.soloClassic(first).roomId());
+        verify(service,times(1)).prepare(first,null,true);
+    }
 }

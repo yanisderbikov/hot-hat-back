@@ -168,7 +168,7 @@ async def convert_audio(frames,request,make_frame,logger,*,close_stream=None,fal
         # Strict learned-voice playback uses an independent conversion task.
         # SDK playout no longer stalls the next HTTP request.
         if strict or fast_playout:
-            output=_prefetch_playout(output, **({"target_seconds":min(0.35,(block_ms or BLOCK_MS)/1600),"startup_wait":min(0.25,(block_ms or BLOCK_MS)/1600)} if fast_playout else {}))
+            output=_prefetch_playout(output, **({"target_seconds":(.60 if block_ms==640 else min(0.35,(block_ms or BLOCK_MS)/1600)),"startup_wait":(.5 if block_ms==640 else min(0.25,(block_ms or BLOCK_MS)/1600))} if fast_playout else {}))
         try:
             async for frame in output:
                 yield frame

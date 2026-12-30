@@ -67,7 +67,50 @@ public class ActivityStore {
             """, rs -> {
                 out.put(new Subject(rs.getString(1),rs.getString(2)),rs.getString(3));
             },uid,uid,uid,id,now.year(),now.season(),id,id,uid,id);
+        // Independent cursors for the two pages. A later game replaces an
+        // earlier unread summary for the same partner.
+        db.query("""
+            SELECT DISTINCT ON (b.nickname) b.nickname,a.room_id||'/'||a.game_number
+            FROM hh_match_seat a JOIN hh_match_seat b USING(room_id,game_number,team_id)
+            WHERE a.uid=? AND b.bot AND b.uid LIKE 'ai-gpt-live-%' AND b.nickname IS NOT NULL
+            ORDER BY b.nickname,a.finished_at DESC,a.room_id,a.game_number DESC
+            """,rs->{
+                for(String kind:List.of("botgames","botrank"))
+                    out.put(new Subject(kind,rs.getString(1)),rs.getString(2));
+            },uid);
+        db.query("""
+            WITH recent AS (
+                SELECT * FROM v2.segment_shot WHERE uid=? ORDER BY seq DESC LIMIT 24
+            )
+            SELECT h.video_id||'/'||h.start_ms||'/'||h.duration_ms, max(h.seq)
+            FROM recent h LEFT JOIN v2.video_segment v USING(video_id,start_ms,duration_ms)
+            LEFT JOIN v2.segment_pick p ON p.segment_id=v.id AND p.uid=h.uid
+            WHERE p.uid IS NULL AND h.fired_at_ms > extract(epoch from now()-interval '14 days')*1000
+            GROUP BY h.video_id,h.start_ms,h.duration_ms ORDER BY max(h.seq) DESC LIMIT 6
+            """,rs->{out.put(new Subject("shot",rs.getString(1)),rs.getString(2));},uid);
+        db.query("""
+            SELECT id FROM (
+              SELECT id,state FROM neuro_game_order WHERE requester_uid=? OR (target_uid=? AND state='ready')
+              ORDER BY created_at DESC,id DESC LIMIT 25
+            ) mine WHERE state='ready'
+            """,rs->{out.put(new Subject("arscene",rs.getString(1)),"1");},uid,uid);
         return out;
+    }
+
+    @Transactional(readOnly=true)
+    public Map<String,Object> partners(String uid){
+        var rows=db.queryForList("""
+            SELECT b.nickname,grouping(a.uid) AS worldwide,
+                count(*) AS games, count(*) FILTER(WHERE a.place=1) AS wins,
+                count(DISTINCT a.uid) AS players,round(avg(a.score),1) AS average,
+                sum(a.guessed) AS guessed,sum(a.explained) AS explained
+            FROM hh_match_seat b JOIN hh_match_seat a USING(room_id,game_number,team_id)
+            WHERE b.bot AND b.uid LIKE 'ai-gpt-live-%' AND b.nickname IS NOT NULL AND NOT a.bot
+            GROUP BY GROUPING SETS ((b.nickname,a.uid),(b.nickname))
+            HAVING grouping(a.uid)=1 OR a.uid=?
+            ORDER BY count(*) DESC,b.nickname
+            """,uid);
+        return Map.of("partners",rows);
     }
 
     static List<Update> diff(Map<Subject,String> live, Map<Subject,String> seen, boolean first) {
@@ -75,6 +118,7 @@ public class ActivityStore {
         live.forEach((item,rev) -> {
             String before=seen.get(item);
             boolean pending=Set.of("invite","friend").contains(item.kind());
+            if ("shot".equals(item.kind()) && before!=null) return;
             if (before==null && !pending && (first || "rank".equals(item.kind()))) return;
             if (!rev.equals(before)) result.add(new Update(item.kind(),item.key(),rev,before));
         });

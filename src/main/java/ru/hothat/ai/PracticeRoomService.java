@@ -46,6 +46,11 @@ public class PracticeRoomService {
     // and game-start pipeline. No inference or recording for an unclaimed room.
     @Transactional
     public String prepare(HotHatUser host, String partner) {
+        return prepare(host,partner,false);
+    }
+
+    @Transactional
+    public String prepare(HotHatUser host,String partner,boolean classic) {
         String name = "Свои";
         if (partner != null) {
             var pair = activePair(host.uid());
@@ -53,7 +58,7 @@ public class PracticeRoomService {
                 throw ApiException.of("AI_PRACTICE_PAIR",409);
             name = pair.name();
         }
-        return assemble(List.of(host.uid()), host, partner, name);
+        return assemble(List.of(host.uid()), host, partner, name,classic);
     }
 
     @Transactional
@@ -61,13 +66,13 @@ public class PracticeRoomService {
         if (guests.size()<4 || guests.size()>10 || guests.size()%2!=0 || guests.stream().distinct().count()!=guests.size() || guests.stream()
                 .anyMatch(uid -> accounts.account(uid).filter(AccountPort.Account::guest).isEmpty()))
             throw ApiException.of("GUEST_MATCH_EXPIRED",409);
-        return assemble(guests, new HotHatUser(guests.get(0),"","",false,false,true), guests.get(1),"Кометы");
+        return assemble(guests, new HotHatUser(guests.get(0),"","",false,false,true), guests.get(1),"Кометы",false);
     }
 
-    private String assemble(List<String> guests, HotHatUser host, String partner, String name) {
+    private String assemble(List<String> guests, HotHatUser host, String partner, String name,boolean classic) {
         boolean quick = guests.size()>=4;
         var created = founding.found(new RoomFounding.Order(host.uid(),
-                quick ? "Быстрая игра" : "Тренировка с ИИ",quick ? guests.size() : 4,true,"sabotage",null,false));
+                quick ? "Быстрая игра" : "Тренировка с ИИ",quick ? guests.size() : 4,true,classic?"classic":"sabotage",null,false));
         Room room = created.room();
         String id = room.getId();
         room.setPracticeKind(quick ? "guest-quick" : host.guest() ? "guest-solo" : "training");

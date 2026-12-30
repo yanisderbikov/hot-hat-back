@@ -31,4 +31,11 @@ class AiSabotageSchedulerTest {
         scheduler.tick();
         verifyNoMoreInteractions(shots);
     }
+
+    @Test void onlySharedLiveMenu(){
+        for(var w:ru.hothat.game.domain.WeaponRegistry.all()){
+            org.junit.jupiter.api.Assertions.assertEquals(!w.ownerOnly() &&
+                !List.of("negative","replacement").contains(w.type().code()),AiSabotageScheduler.playable(w.type()));
+        }
+    }
 }

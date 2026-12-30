@@ -175,6 +175,14 @@ public class AiVoiceGameService {
                 view.put("voiceUntilMs",shot.createdAtMs()+Math.min(30000,shot.durationMs()));
             }
         }
+        if(aiExplaining&&!g.isPaused()){
+            long reverse=g.getRecentEvents().stream()
+                    .filter(e->"voice_apozh".equals(e.type()) && Objects.equals(e.targetUid(),u.getBotUid())
+                        && e.gameNumber()==g.getGameNumber() && e.createdAtMs()<=now
+                        && (g.getTurnStartedAtMs()==null||e.createdAtMs()>=g.getTurnStartedAtMs()))
+                    .mapToLong(e->e.createdAtMs()+e.durationMs()).max().orElse(0);
+            if(reverse>now)view.put("reverseUntilMs",reverse);
+        }
         long crocodileUntil=aiExplaining && !g.isPaused()
                 ? g.getRecentEvents().stream()
                     .filter(e->"crocodile".equals(e.type()) && Objects.equals(e.targetUid(),u.getBotUid())

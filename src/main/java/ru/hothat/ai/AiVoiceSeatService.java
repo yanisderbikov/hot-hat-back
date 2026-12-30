@@ -86,7 +86,9 @@ public class AiVoiceSeatService {
         // The modern arsenal chooses clips on demand. Classic players never
         // need the catalog, and an empty selection is valid in a casual game.
         if ("sabotage".equals(room.getGameMode())) {
-            for (MemeLibraryPort.PlayableMeme meme : memeLibrary.catalog(120)) {
+            var pool=new ArrayList<>(memeLibrary.catalog(120));
+            java.util.Collections.shuffle(pool);
+            for (MemeLibraryPort.PlayableMeme meme : pool) {
                 if (meme.memeId()!=null && !meme.memeId().isBlank()
                         && meme.videoUrl()!=null && !meme.videoUrl().isBlank()
                         && !loadout.contains(meme.memeId())) {
