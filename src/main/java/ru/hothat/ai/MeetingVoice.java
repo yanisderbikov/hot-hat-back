@@ -60,20 +60,71 @@ public class MeetingVoice {
     public Optional<AiVoiceSession> active(String id){
         return usage.activeSessions().stream().filter(s->("conf-"+id).equals(s.getRoomId()) && live(s)).findFirst();
     }
+    @Schema(description="Только для текущего подключения помощника")
+    public record Style(String background, String kit, String voice, String event, long ends) {}
+    public record Change(String uid, String field, String value) {}
+    private final Map<String,Style> styles=new ConcurrentHashMap<>();
+    @org.springframework.beans.factory.annotation.Autowired private ru.hothat.testbot.api.VoiceModelGateway gateway;
+
+    private Style style(AiVoiceSession s){
+        return styles.getOrDefault(s.getSessionId(),new Style("plain","","","",s.getCreatedAt().plusSeconds(180).toEpochMilli()));
+    }
+
+    @io.swagger.v3.oas.annotations.Hidden
+    @PutMapping("/style")
+    @PreAuthorize("hasRole('USER')")
+    public synchronized AssistantStatus updateStyle(@PathVariable String id,@AuthenticationPrincipal HotHatUser user,@RequestBody Change change){
+        access.requireHost(id,user.uid());
+        var s=active(id).filter(a->a.getBotUid().equals(change.uid()))
+                .orElseThrow(()->ApiException.of("AI_SESSION_ENDED",409));
+        var old=style(s);
+        String value=Objects.toString(change.value(),"");
+        Style next=switch(Objects.toString(change.field(),"")){
+            case "background" -> {
+                if(!Set.of("plain","beach","office","window","alps","lake","facets").contains(value))
+                    throw ApiException.of("INVALID_BACKGROUND",400);
+                yield new Style(value,old.kit(),old.voice(),old.event(),old.ends());
+            }
+            case "kit" -> {
+                if(!Set.of("","bear","dog","cat","raccoon").contains(value))
+                    throw ApiException.of("INVALID_KIT",400);
+                yield new Style(old.background(),value,old.voice(),old.event(),old.ends());
+            }
+            case "voice" -> {
+                if(!value.isEmpty()){
+                    ru.hothat.testbot.api.ConferenceVoiceController.requireProfile(user,value);
+                    gateway.requireAvailable(value);
+                }
+                yield new Style(old.background(),old.kit(),value,value.isEmpty()?"":"callfx-"+Ids.hex(10),old.ends());
+            }
+            default -> throw ApiException.of("INVALID_STYLE",400);
+        };
+        styles.put(s.getSessionId(),next);
+        return view(s);
+    }
+
+    String voiceFor(String sessionId,String event){
+        var fx=styles.get(sessionId);
+        if(fx==null||fx.ends()<=System.currentTimeMillis()||fx.voice().isEmpty()||!fx.event().equals(event)
+                ||usage.byId(sessionId).filter(MeetingVoice::live).isEmpty())
+            throw ApiException.of("RVC_GAME_EFFECT_REQUIRED",403);
+        return fx.voice();
+    }
+
     private AssistantStatus view(AiVoiceSession s){
-        return new AssistantStatus(s.getBotUid(),cast(s).name(),s.getCreatedAt().plusSeconds(180).toEpochMilli());
+        return new AssistantStatus(s.getBotUid(),cast(s).name(),s.getCreatedAt().plusSeconds(180).toEpochMilli(),style(s));
     }
     @Schema(description="Подключённый голосовой помощник. Пустой объект, если помощника нет.")
     public record AssistantStatus(
         @Schema(description="Идентификатор помощника в звонке") String uid,
         @Schema(description="Имя персонажа") String name,
-        @Schema(description="Когда помощник завершит разговор, Unix-время в мс") Long ends){}
+        @Schema(description="Когда помощник завершит разговор, Unix-время в мс") Long ends, @Schema(description="Оформление и голос помощника") Style style){}
     @Operation(summary="Показать активного помощника звонка")
     @GetMapping
     @PreAuthorize("hasRole('USER')")
     public AssistantStatus status(@Parameter(description="Идентификатор видеочата") @PathVariable String id,@AuthenticationPrincipal HotHatUser user){
         access.requireParticipant(id,user.uid());
-        return active(id).map(this::view).orElseGet(()->new AssistantStatus(null,null,null));
+        return active(id).map(this::view).orElseGet(()->new AssistantStatus(null,null,null,null));
     }
     @io.swagger.v3.oas.annotations.media.Schema(description="Персонаж для разговора в видеочате")
     public record Pick(@io.swagger.v3.oas.annotations.media.Schema(description="Код персонажа") String character){}
@@ -109,6 +160,7 @@ public class MeetingVoice {
         active(id).ifPresent(this::end);
     }
     private void end(AiVoiceSession s){
+        styles.remove(s.getSessionId());
         usage.beginStopping(s.getSessionId());
         try{livekit.deleteAiDispatch(s.getRoomId(),s.getLivekitDispatchId());usage.dispatchRemoved(s.getSessionId());}
         catch(RuntimeException ignored){ /* reconciled by scheduler */ }
@@ -136,6 +188,7 @@ public class MeetingVoice {
         Map<String,Object> out=new LinkedHashMap<>();
         out.put("botUid",s.getBotUid());out.put("humanUid",s.getSpeakerUid());out.put("humanSeats",names.keySet());
         out.put("characterId",c.id());out.put("characterName",c.name());out.put("personality",c.personality());out.put("voice",c.voice());
+        out.put("style",style(s));
         out.put("mode","meeting");out.put("gameNumber",0);out.put("awardCast",List.of(view(s)));
         out.put("awardUntil",s.getCreatedAt().plusSeconds(180).toEpochMilli());
         var messages=store.messages(id,24);
@@ -172,7 +225,7 @@ public class MeetingVoice {
         }catch(ApiException ignored){ /* meeting already closed */ }
     }
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
-    public void forget(){publicReply.values().removeIf(m->m.until()<System.currentTimeMillis());recent.values().removeIf(m->m.until()<System.currentTimeMillis());}
+    public void forget(){styles.values().removeIf(f->f.ends()<System.currentTimeMillis());publicReply.values().removeIf(m->m.until()<System.currentTimeMillis());recent.values().removeIf(m->m.until()<System.currentTimeMillis());}
     String recall(String room,String bot){
         var m=recent.get(room);
         if(m==null||!m.uid().equals(bot)||m.until()<System.currentTimeMillis())return "";

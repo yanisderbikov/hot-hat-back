@@ -81,8 +81,19 @@ public class ActivityStore {
         return result;
     }
 
+    static List<Subject> replayable(Map<Subject,String> live,Map<Subject,String> seen,boolean first) {
+        var kinds=new HashSet<String>();
+        return live.keySet().stream()
+                .filter(k->Set.of("clip","scene","pair").contains(k.kind()))
+                .filter(k->first || live.get(k).equals(seen.get(k)))
+                .filter(k->kinds.add(k.kind())).toList();
+    }
+
     @Transactional
-    public List<Update> read(String uid) {
+    public List<Update> read(String uid) {return read(uid,false);}
+
+    @Transactional
+    public List<Update> read(String uid,boolean preview) {
         UUID id=ids.playerId(uid);
         boolean first=db.update("insert into hh_page_activity values (?,'init','','1') on conflict do nothing",id)>0;
         var live=current(uid,id);
@@ -98,6 +109,15 @@ public class ActivityStore {
                 baseline.add(new Object[]{id,item.kind(),item.key(),revision});
         });
         if (!baseline.isEmpty()) db.batchUpdate("insert into hh_page_activity values (?,?,?,?) on conflict do nothing",baseline);
+        // One atomic replay across all devices of the original owner. Never seed fake events.
+        if(preview && !seen.containsKey(new Subject("preview130",""))
+                && db.update("insert into hh_page_activity values (?,'preview130','','1') on conflict do nothing",id)>0){
+            for(var item:replayable(live,seen,first)){
+                if(db.update("delete from hh_page_activity where player_id=? and kind=? and subject=? and seen=?",
+                        id,item.kind(),item.key(),live.get(item))>0)
+                    events.add(new Update(item.kind(),item.key(),live.get(item),null));
+            }
+        }
         return events;
     }
 

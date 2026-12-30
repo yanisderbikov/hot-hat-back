@@ -36,7 +36,7 @@ public class AiVoiceWorkerController {
         authenticate(secret);
         long length=request.getContentLengthLong();
         if(length<0||length>76800)throw ApiException.of("RVC_INVALID_BLOCK",400);
-        String profile=game.voiceForSession(sessionId,eventId);
+        String profile=eventId.startsWith("callfx-") ? meetings.voiceFor(sessionId,eventId) : game.voiceForSession(sessionId,eventId);
         byte[] data=request.getInputStream().readNBytes((int)length+1);
         if(data.length!=length)throw ApiException.of("RVC_INVALID_BLOCK",400);
         return voices.botVoice(sessionId,eventId,profile,stream,rate,seq,data,op);

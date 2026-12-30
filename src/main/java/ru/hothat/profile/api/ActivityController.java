@@ -23,6 +23,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class ActivityController {
     private final ActivityStore store;
+    private final ru.hothat.auth.spi.AccountPort accounts;
 
     public record Viewed(@NotBlank @Size(max=12) String kind,
                          @NotBlank @Size(max=256) String key,
@@ -31,7 +32,7 @@ public class ActivityController {
     @GetMapping
     public List<ActivityStore.Update> list(@AuthenticationPrincipal HotHatUser user) {
         if(user.guest()) throw ApiException.of("AUTH_REQUIRED",403);
-        return store.read(user.uid());
+        return store.read(user.uid(),user.owner() && accounts.ownerUid().filter(user.uid()::equals).isPresent());
     }
 
     @PutMapping

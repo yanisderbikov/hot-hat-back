@@ -73,6 +73,15 @@ public class SegmentController {
     public record Pick(@NotBlank @Pattern(regexp="[A-Za-z0-9_-]{1,180}") String id,
                        @NotNull @Size(max=120) String title, @NotNull Boolean enabled) {}
 
+    @io.swagger.v3.oas.annotations.Hidden
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('USER')")
+    @GetMapping("/play/{id}")
+    public Map<String,Object> play(@AuthenticationPrincipal HotHatUser user,
+            @PathVariable @Pattern(regexp="[A-Za-z0-9_-]{1,180}") String id) {
+        var item=library.playable(id).orElseThrow(()->ru.hothat.config.ApiException.of("MEME_NOT_FOUND",404));
+        return Map.of("id",id,"url",item.videoUrl(),"durationMs",item.durationMs());
+    }
+
     @GetMapping
     public List<SegmentLibrary.Card> list(@AuthenticationPrincipal HotHatUser user,
             @RequestParam(defaultValue="false") boolean mine, @RequestParam(defaultValue="") @Size(max=100) String q,

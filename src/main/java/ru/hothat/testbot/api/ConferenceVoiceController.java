@@ -33,7 +33,7 @@ public class ConferenceVoiceController {
         this.access=access;this.bogdan=bogdan;this.gateway=gateway;
     }
 
-    static void requireProfile(HotHatUser user,String profile){
+    public static void requireProfile(HotHatUser user,String profile){
         if(!allowedProfiles(user).contains(profile))throw ApiException.of("RVC_INVALID_PROFILE",400);
     }
 

@@ -13,6 +13,14 @@ class CeremonyTests(unittest.TestCase):
         self.assertEqual(target("Кто победил?",self.cast),"*")
         self.assertEqual(target("У меня чай",self.cast),"")
 
+    def test_look_and_audio_follow_same_call(self):
+        from award_chat import current_look
+        look,attack=current_look({"style":dict(background="window",kit="bear",voice="bogdan",event="callfx-1",ends=9)})
+        self.assertIn("Париж",look)
+        self.assertIn("медведь",look)
+        self.assertEqual(attack,("callfx-1","bogdan",9))
+        self.assertIsNone(current_look({})[1])
+
     def test_brief_cues(self):
         self.assertIsNone(stage(self.ctx,"a",59,set()))
         self.assertEqual(stage(self.ctx,"a",51,set())[0],"hello")
