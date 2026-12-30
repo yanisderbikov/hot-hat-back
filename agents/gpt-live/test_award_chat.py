@@ -48,3 +48,18 @@ class CeremonyTests(unittest.TestCase):
         self.assertEqual([e["id"] for e in fresh_messages(state,7)],[8,9])
         self.assertEqual(fresh_messages(state,9),[])
         self.assertEqual(fresh_messages({},9),[])
+
+    def test_meeting_direct_address(self):
+        from award_chat import meeting_target
+        for phrase in ("Алло","Слышишь меня, нет?","Слышно?", "Собери план на неделю"):
+            self.assertEqual(meeting_target(phrase,self.cast[:1],"a",1,90),"a")
+        self.assertEqual(meeting_target("  ",self.cast[:1],"a",1,5),"")
+        self.assertEqual(meeting_target("Саша, ты здесь?",self.cast[:1],"a",3,20),"")
+
+    def test_meeting_group_conversation(self):
+        from award_chat import meeting_target
+        self.assertEqual(meeting_target("Саша, где смета?",self.cast,"a",3,30),"")
+        self.assertEqual(meeting_target("Алло!",self.cast,"a",3,30),"a")
+        self.assertEqual(meeting_target("Рублиша, прочитай",self.cast,"a",3,30),"a")
+        self.assertEqual(meeting_target("А пример?",self.cast,"a",3,5),"a")
+        self.assertEqual(meeting_target("Покажи",self.cast,"a",3,30),"")
