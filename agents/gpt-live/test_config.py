@@ -14,6 +14,22 @@ class SettingsTests(unittest.TestCase):
         self.assertNotIn('            import inspect',source)
         self.assertNotIn("yield_to_human",source)
 
+    def test_prewarm_never_decodes_samples_or_starts_a_model(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import agent
+        import os
+        for key in ("", "fixture"):
+            proc = SimpleNamespace(userdata={})
+            with patch.dict(os.environ, OPENAI_API_KEY=key), \
+                 patch.object(agent.silero.VAD, "load", return_value="ready"), \
+                 patch.object(agent, "load_configured_reference") as sample, \
+                 patch.object(agent, "build_voice_model") as start:
+                agent._prewarm_vad(proc)
+                sample.assert_not_called()
+                start.assert_not_called()
+                self.assertEqual(proc.userdata, {"vad": "ready"})
+
     def test_both_voice_providers_construct_offline(self):
         from unittest.mock import patch
         from agent import build_voice_model

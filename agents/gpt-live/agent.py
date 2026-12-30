@@ -80,14 +80,13 @@ def _prewarm_vad(proc):
         min_silence_duration=0.27,
         activation_threshold=0.50,
     )
-    try:
-        proc.userdata["zhirik_reference"]=load_configured_reference()
-        if proc.userdata["zhirik_reference"]:
-            logger.info("SCRUM-71 automatic reference verified and decoded: %s PCM bytes",
-                        len(proc.userdata["zhirik_reference"]))
-    except Exception as exc:
-        proc.userdata["zhirik_reference"]=None
-        logger.warning("SCRUM-71 reference preflight failed: %s",type(exc).__name__)
+    # Resolve the SDK's lazy imports before a gameplay/side-chat job joins.
+    # Never open a paid connection or decode a private sample in a standby worker.
+    if live_model_id() == MODEL_ID:
+        from livekit.plugins import openai
+        _ = openai.realtime.GPTLiveModel
+    else:
+        _ = inference.DuplexModel
 
 
 server.setup_fnc = _prewarm_vad
@@ -2121,9 +2120,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         auto_reference = None
         if prepare_only and agent.parody_voice:
             try:
-                auto_reference = ctx.proc.userdata.get("zhirik_reference")
-                if auto_reference is None:
-                    auto_reference = await asyncio.to_thread(load_configured_reference)
+                auto_reference = await asyncio.to_thread(load_configured_reference)
             except Exception as exc:
                 logger.warning("SCRUM-71 auto reference unavailable: %s",type(exc).__name__)
             agent.reference_in_progress = True
