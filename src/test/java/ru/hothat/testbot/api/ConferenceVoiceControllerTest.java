@@ -58,6 +58,9 @@ class ConferenceVoiceControllerTest {
         verify(gateway).prepareConferenceInBackground();
         verify(gateway).residentProfiles();
         verify(bogdan).isPrepared();
+        verify(bogdan).progress();
+        for(String profile:ConferenceVoiceController.PROFILES)
+            if(!"bogdan".equals(profile))verify(gateway).progress(profile);
         assertThrows(ApiException.class,()->controller.prepare(USER,ID,"vini"));
         assertThrows(ApiException.class,()->controller.prepare(new HotHatUser("guest","","",false,false,true),ID,"bogdan"));
         doThrow(ApiException.of("CONFERENCE_INVITE_REQUIRED",403)).when(access).requireParticipant(ID,USER.uid());
@@ -68,7 +71,11 @@ class ConferenceVoiceControllerTest {
     @Test void preparationReportsOnlyActualApprovedResidentProfiles(){
         when(gateway.residentProfiles()).thenReturn(Set.of("toretto","vini","shirik"));
         when(bogdan.isPrepared()).thenReturn(true);
-        assertEquals(Set.of("toretto","vini","bogdan"),controller.prepare(USER,ID,"bogdan").getBody().get("ready"));
+        when(gateway.progress("dasha")).thenReturn(75);
+        var snapshot=controller.prepare(USER,ID,"bogdan").getBody();
+        assertEquals(Set.of("toretto","vini","bogdan"),snapshot.get("ready"));
+        assertEquals(java.util.Map.of("toretto",100,"vini",100,"bogdan",100,"dasha",75,"ghost",0),snapshot.get("progress"));
+        verify(gateway,never()).progress("shirik");
     }
 
     @Test void closeUsesOnlyCallersDerivedStream(){
