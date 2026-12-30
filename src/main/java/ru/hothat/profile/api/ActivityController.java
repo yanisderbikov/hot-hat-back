@@ -30,13 +30,13 @@ public class ActivityController {
 
     @GetMapping
     public List<ActivityStore.Update> list(@AuthenticationPrincipal HotHatUser user) {
-        if(user.guest()) throw ApiException.of("ACCOUNT_REQUIRED",403);
+        if(user.guest()) throw ApiException.of("AUTH_REQUIRED",403);
         return store.read(user.uid());
     }
 
     @PutMapping
     public void viewed(@AuthenticationPrincipal HotHatUser user,@Valid @RequestBody Viewed item) {
-        if(user.guest()) throw ApiException.of("ACCOUNT_REQUIRED",403);
+        if(user.guest()) throw ApiException.of("AUTH_REQUIRED",403);
         store.seen(user.uid(),item.kind(),item.key(),item.revision());
     }
 }
