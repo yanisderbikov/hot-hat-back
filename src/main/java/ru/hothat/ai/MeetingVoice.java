@@ -61,7 +61,12 @@ public class MeetingVoice {
         return usage.activeSessions().stream().filter(s->("conf-"+id).equals(s.getRoomId()) && live(s)).findFirst();
     }
     @Schema(description="Только для текущего подключения помощника")
-    public record Style(String background, String kit, String voice, String event, long ends) {}
+    public record Style(
+            @Schema(description="Выбранный виртуальный фон") String background,
+            @Schema(description="Маска помощника или пустая строка") String kit,
+            @Schema(description="Активный профиль голоса или пустая строка") String voice,
+            @Schema(description="Идентификатор текущего голосового эффекта") String event,
+            @Schema(description="Момент отключения эффекта в миллисекундах Unix") long ends) {}
     public record Change(String uid, String field, String value) {}
     private final Map<String,Style> styles=new ConcurrentHashMap<>();
     @org.springframework.beans.factory.annotation.Autowired private ru.hothat.testbot.api.VoiceModelGateway gateway;
