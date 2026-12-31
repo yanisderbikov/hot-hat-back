@@ -71,6 +71,11 @@ public class MemeFileStorage {
         return storage.contentLength(storageKey);
     }
 
+    public byte[] readLimited(String storageKey, int limit) throws java.io.IOException {
+        requireConfigured();
+        return storage.getLimited(MemeAssetKey.require(storageKey), limit);
+    }
+
     public void put(String storageKey, byte[] body, String contentType) {
         requireConfigured();
         storage.put(storageKey, body, contentType);

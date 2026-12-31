@@ -134,6 +134,7 @@ public class MemeStore {
                               MemeAssetKind kind, String storageKey, String contentType,
                               long sizeBytes, Instant expiresAt) {
         Meme meme = memes.findBySlug(memeId).orElseGet(() -> newCard(memeId, ownerUid, divisionLanguage));
+        requireOwnedDraft(meme, ownerUid);
         // Дивизион мог смениться между билетом на ролик и билетом на заставку:
         // путь объекта строится по нему, и расходиться им нельзя.
         meme.setDivisionLanguage(divisionLanguage);
@@ -149,6 +150,27 @@ public class MemeStore {
         asset.setUploadExpiresAt(expiresAt);
         asset.setUploadedAt(null);
         assets.save(asset);
+    }
+
+    private void requireOwnedDraft(Meme meme, String uid) {
+        if (meme.getOwnerPlayerId() == null || !meme.getOwnerPlayerId().equals(ids.playerId(uid))) {
+            throw ApiException.of("NOT_MEME_AUTHOR", 403);
+        }
+        if (!DRAFT.equals(meme.getStatus())) {
+            throw ApiException.of("MEME_NOT_DRAFT", 409);
+        }
+    }
+
+    /** Сервер берёт путь и размер только из ещё действующего билета игрока. */
+    @Transactional(readOnly = true)
+    public StoredFile pendingUpload(String uid, String memeId, MemeAssetKind kind, Instant now) {
+        Meme meme = memes.findBySlug(memeId).orElseThrow(() -> ApiException.of("MEME_NOT_FOUND", 404));
+        requireOwnedDraft(meme, uid);
+        MemeAsset asset = assets.findById(assetId(meme.getId(), kind))
+                .filter(a -> MemeAsset.PENDING.equals(a.getState()))
+                .filter(a -> a.getUploadExpiresAt() != null && a.getUploadExpiresAt().isAfter(now))
+                .orElseThrow(() -> ApiException.of("MEME_UPLOAD_EXPIRED", 410));
+        return new StoredFile(asset.getStorageKey(), asset.getContentType(), asset.getSizeBytes(), false, 0);
     }
 
     /**

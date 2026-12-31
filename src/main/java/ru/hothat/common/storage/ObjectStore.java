@@ -126,6 +126,18 @@ public class ObjectStore {
                 .bucket(bucket).key(key).build()).asByteArray();
     }
 
+    /** Bounded read for small media served when a client cannot reach the bucket. */
+    public byte[] getLimited(String key, int maxBytes) throws java.io.IOException {
+        try (var body = client().getObject(GetObjectRequest.builder().bucket(bucket).key(key).build())) {
+            byte[] data = body.readNBytes(maxBytes + 1);
+            if (data.length > maxBytes) {
+                body.abort();
+                throw new java.io.IOException("Object exceeds transfer limit");
+            }
+            return data;
+        }
+    }
+
     /** Stream an authorized object without a full-size heap copy per player. */
     public void copyTo(String key, java.io.OutputStream out) throws java.io.IOException {
         try (var body=client().getObject(GetObjectRequest.builder().bucket(bucket).key(key).build())) {
