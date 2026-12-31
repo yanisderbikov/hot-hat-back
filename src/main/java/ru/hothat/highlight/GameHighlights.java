@@ -441,7 +441,7 @@ public class GameHighlights {
     }
     private Map<String,Object> summary(Map<String,Object> g) {
         Map<String,Object> d=new LinkedHashMap<>();
-        for(String key:List.of("id","room_id","room_name","game_number","test_room","city_id","broadcast_mode","broadcast_ranked","status","created_at","output_bytes","failure"))d.put(key,g.get(key));
+        for(String key:List.of("id","room_id","room_name","game_number","test_room","city_id","broadcast_mode","broadcast_ranked","status","created_at","output_bytes","failure","view_count","host_name","host_avatar"))d.put(key,g.get(key));
         d.put("duration",duration(str(g.get("output_key"))));
         String cover=coverUrl(str(g.get("output_key")));
         if(!cover.isEmpty())d.put("cover",cover);
@@ -455,6 +455,47 @@ public class GameHighlights {
         var g=authorized(user,id);
         return HighlightTitle.disposition(((Number)g.get("game_number")).intValue(),db.queryForList("SELECT name,bot FROM hh_highlight_player WHERE game_id=? ORDER BY bot,name",id),true);
     }
+    public record HostAvatar(String type, byte[] data) {}
+
+    public HostAvatar hostAvatar(String key) {
+        if (!key.matches("[a-f0-9]{64}")) throw bad("PLAYER_NOT_FOUND",404);
+        return db.query("SELECT media_type,bytes FROM v2.player_avatar WHERE sha256=decode(?,'hex') LIMIT 1",
+                (rs,i) -> new HostAvatar(rs.getString(1),rs.getBytes(2)),key)
+                .stream().findFirst().orElseThrow(() -> bad("PLAYER_NOT_FOUND",404));
+    }
+
+    public long recordView(HotHatUser user,String id) {
+        var game=authorized(user,id);
+        if (!"ready".equals(game.get("status")) && cached(id)==null) throw bad("HIGHLIGHT_NOT_READY",409);
+        return countView(id,"user:"+user.uid());
+    }
+
+    public void sharedView(String token,UUID visitor) {
+        countView(str(sharedRow(token).get("id")),"browser:"+visitor);
+    }
+
+    private long countView(String id,String viewer) {
+        // The unique row arbitrates simultaneous previews in tabs and in the full player.
+        var counted=db.queryForList("""
+            WITH accepted AS (
+                INSERT INTO hh_highlight_view(game_id,viewer) VALUES (?,?)
+                ON CONFLICT (game_id,viewer) DO UPDATE SET seen_at=now()
+                WHERE hh_highlight_view.seen_at<=now()-interval '30 minutes'
+                RETURNING game_id
+            )
+            UPDATE hh_highlight_game g SET view_count=g.view_count+1
+              FROM accepted a WHERE g.id=a.game_id RETURNING g.view_count
+            """,Long.class,id,viewer);
+        return counted.isEmpty()
+                ? db.queryForObject("SELECT view_count FROM hh_highlight_game WHERE id=?",Long.class,id)
+                : counted.get(0);
+    }
+
+    @Scheduled(fixedDelay=3_600_000,initialDelay=60_000)
+    public void purgeOldViews() {
+        db.update("DELETE FROM hh_highlight_view WHERE seen_at<now()-interval '1 day'");
+    }
+
     public Map<String,Object> info(HotHatUser u,String id){return dto(authorized(u,id),u,true);}
     public List<Map<String,Object>> games(HotHatUser u,int offset) {
         return games(u,offset,null);
@@ -488,10 +529,16 @@ public class GameHighlights {
         // One page and one roster query, regardless of the number of clips on the page.
         var games=db.queryForList("""
             SELECT g.*,
+                   COALESCE(NULLIF((SELECT h.name FROM hh_highlight_player h
+                       WHERE h.game_id=g.id AND h.uid=g.host_uid),''),profile.nickname) AS host_name,
+                   encode(avatar.sha256,'hex') AS host_avatar,
                    (SELECT count(*) FROM hh_highlight_save s WHERE s.game_id=g.id) AS saves,
                    EXISTS (SELECT FROM hh_highlight_player p WHERE p.game_id=g.id AND p.uid=? AND NOT p.bot) AS member,
                    EXISTS (SELECT FROM hh_highlight_save s WHERE s.game_id=g.id AND s.uid=?) AS mine
               FROM hh_highlight_game g
+              LEFT JOIN v2.legacy_id_bridge bridge ON bridge.kind='player' AND bridge.legacy_id=g.host_uid
+              LEFT JOIN v2.player_profile profile ON profile.player_id=bridge.v2_id
+              LEFT JOIN v2.player_avatar avatar ON avatar.player_id=bridge.v2_id
              WHERE ? OR EXISTS (SELECT FROM hh_highlight_player p WHERE p.game_id=g.id AND p.uid=? AND NOT p.bot)
                      OR EXISTS (SELECT FROM hh_highlight_save s WHERE s.game_id=g.id AND s.uid=?)
              ORDER BY g.created_at DESC,g.id DESC LIMIT 30 OFFSET ?

@@ -34,6 +34,7 @@ public class RoomPreviewSeats {
 
     private final GetterRoom getterRoom;
     private final SaverRoom saverRoom;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     /**
      * Заводит или продлевает место превью; возвращает отметку сервера.
@@ -46,6 +47,7 @@ public class RoomPreviewSeats {
         long now = System.currentTimeMillis();
         RoomSpectator seat = getterRoom.getSpectator(roomId, uid).orElse(null);
         if (seat == null) {
+            events.publishEvent(new ru.hothat.realtime.spi.RealtimeEvents.LobbyChanged());
             seat = RoomSpectator.builder()
                     .roomId(roomId)
                     .uid(uid)
@@ -91,6 +93,7 @@ public class RoomPreviewSeats {
         Optional<RoomSpectator> seat = getterRoom.getSpectator(roomId, uid);
         if (seat.isPresent() && Boolean.TRUE.equals(seat.get().getPreview())) {
             saverRoom.deleteSpectator(roomId, uid);
+            events.publishEvent(new ru.hothat.realtime.spi.RealtimeEvents.LobbyChanged());
         }
     }
 

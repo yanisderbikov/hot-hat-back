@@ -25,6 +25,33 @@ import java.util.*;
 @SecurityRequirement(name="Bearer")
 public class HighlightController {
     private final GameHighlights highlights;
+
+    @Schema(description="Число просмотров клипа")
+    public record ClipViewCount(@Schema(description="Просмотры") long views) {}
+
+    @Operation(summary="Засчитать просмотр клипа")
+    @PostMapping("/{id}/view")
+    public ClipViewCount recordClipView(@AuthenticationPrincipal HotHatUser user,
+            @Parameter(description="Идентификатор клипа") @PathVariable String id) {
+        return new ClipViewCount(highlights.recordView(user,id));
+    }
+
+    @io.swagger.v3.oas.annotations.Hidden
+    @SecurityRequirements
+    @PostMapping("/share/{token}/view")
+    public ResponseEntity<Void> sharedView(@PathVariable String token,@RequestParam UUID visitor) {
+        highlights.sharedView(token,visitor);
+        return ResponseEntity.noContent().build();
+    }
+
+    @Operation(summary="Аватар администратора игры")
+    @GetMapping("/host-avatar/{key}")
+    public ResponseEntity<byte[]> hostAvatar(@Parameter(description="Ключ аватара") @PathVariable String key) {
+        var avatar=highlights.hostAvatar(key);
+        return ResponseEntity.ok().cacheControl(CacheControl.maxAge(java.time.Duration.ofDays(1)).cachePrivate())
+                .contentType(MediaType.parseMediaType(avatar.type())).body(avatar.data());
+    }
+
     @Schema(description="Итог одного участника завершённой игры")
     public record MatchSeatView(
         @Schema(description="Комната") String room_id,

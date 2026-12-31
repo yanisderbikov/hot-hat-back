@@ -98,6 +98,7 @@ public class WebSecurityConfig {
                         // браузер заголовок Authorization не передаёт: под общим
                         // authenticated() библиотека мемов просто не проигралась бы.
                         .requestMatchers(HttpMethod.GET, "/api/v2/media/files/**").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v2/highlights/share/*/view").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v2/highlights/share/*", "/api/v2/highlights/share/*/card", "/api/v2/highlights/share/*/file").permitAll()
                         // Opaque 256-bit token expires in PostgreSQL; only this video file is public.
                         .requestMatchers(HttpMethod.GET, "/api/v2/public/neuro-references/*/input.mp4").permitAll()

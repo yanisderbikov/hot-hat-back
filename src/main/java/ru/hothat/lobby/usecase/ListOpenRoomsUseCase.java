@@ -131,6 +131,9 @@ public class ListOpenRoomsUseCase {
                 Boolean.TRUE.equals(room.getIsTestRoom()),city,
                 broadcast == null ? null : broadcast.roster(),
                 broadcast == null ? null : broadcast.score(),
-                broadcast == null ? null : broadcast.date());
+                broadcast == null ? null : broadcast.date(),
+                broadcast == null ? 0 : broadcast.viewers(),
+                broadcast == null ? null : broadcast.hostName(),
+                broadcast == null ? null : broadcast.hostAvatar());
     }
 }

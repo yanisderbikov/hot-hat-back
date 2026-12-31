@@ -67,9 +67,18 @@ public record LobbyRoomCardView(
         String liveScore,
 
         @Schema(description = "Дата начала записи или создания комнаты")
-        String broadcastAt) {
+        String broadcastAt,
+
+        @Schema(description = "Сейчас смотрят эфир")
+        int viewerCount,
+
+        @Schema(description = "Имя администратора")
+        String hostName,
+
+        @Schema(description = "Ключ аватара администратора")
+        String hostAvatar) {
     public LobbyRoomCardView(String roomId, String name, LobbyRoomPhase phase, GameMode gameMode,
             boolean ranked, String gameLanguage, String divisionLanguage, int maxPlayers, int activePlayers, boolean testRoom) {
-        this(roomId,name,phase,gameMode,ranked,gameLanguage,divisionLanguage,maxPlayers,activePlayers,testRoom,null,null,null,null);
+        this(roomId,name,phase,gameMode,ranked,gameLanguage,divisionLanguage,maxPlayers,activePlayers,testRoom,null,null,null,null,0,null,null);
     }
 }

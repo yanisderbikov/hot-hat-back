@@ -69,6 +69,7 @@ public class LobbySocketHandler extends ChannelSocketHandler {
     private final SpotlightLobbyRoomUseCase spotlightRoom;
 
     /** Витрина изменилась и ждёт ближайшей рассылки. */
+    private long lastRefresh = System.currentTimeMillis();
     private final AtomicBoolean stale = new AtomicBoolean(false);
 
     public LobbySocketHandler(ObjectMapper mapper,
@@ -173,7 +174,10 @@ public class LobbySocketHandler extends ChannelSocketHandler {
      */
     @Scheduled(fixedDelay = FLUSH_DELAY_MS)
     public void flush() {
-        if (stale.compareAndSet(true, false)) {
+        // Expire viewers whose clients disconnected without sending leave.
+        long now = System.currentTimeMillis();
+        if (stale.getAndSet(false) || now - lastRefresh >= 30_000) {
+            lastRefresh = now;
             broadcast(LOBBY);
         }
     }
