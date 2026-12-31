@@ -18,7 +18,7 @@ class VoiceModelGatewayColdStartTest {
             }
         };
         ReflectionTestUtils.setField(gateway,"enabled",true);
-        gateway.requireMatchReady(true);
+        assertEquals(VoiceModelGateway.PROFILES,gateway.available());
         assertEquals(3,calls.get());
         assertEquals(VoiceModelGateway.PROFILES,gateway.available());
         assertEquals(3,calls.get());
@@ -27,8 +27,30 @@ class VoiceModelGatewayColdStartTest {
         VoiceModelGateway gateway=new VoiceModelGateway(new ObjectMapper()){
             @Override Set<String> fetchCatalog(){throw new AssertionError("must not request catalog");}
         };
-        gateway.requireMatchReady(true);
+        gateway.warmForGame(true);
         ReflectionTestUtils.setField(gateway,"enabled",true);
-        gateway.requireMatchReady(false);
+        gateway.warmForGame(false);
+    }
+
+    @Test void coldStartAndStatusNeverWaitForStorageOrEnableAnUnloadedVoice(){
+        var wakes=new AtomicInteger();
+        var gateway=new VoiceModelGateway(new ObjectMapper()){
+            @Override void prepareConferenceInBackground(){wakes.incrementAndGet();}
+            @Override Set<String> fetchCatalog(){throw new AssertionError("storage in start path");}
+        };
+        ReflectionTestUtils.setField(gateway,"enabled",true);
+        ReflectionTestUtils.setField(gateway,"token","test");
+        gateway.warmForGame(false);
+        assertEquals(0,wakes.get());
+        gateway.warmForGame(true);
+        assertEquals(1,wakes.get());
+        var status=new VoiceModelsController(gateway,null,null).available(null);
+        assertEquals(VoiceModelGateway.PROFILES.stream().sorted().toList(),status.get("profiles"));
+        assertEquals(java.util.List.of(),status.get("residentProfiles"));
+        assertThrows(ru.hothat.config.ApiException.class,()->gateway.requireAvailable("ghost"));
+        ReflectionTestUtils.setField(gateway,"residentCheckedAt",System.currentTimeMillis());
+        ReflectionTestUtils.setField(gateway,"residentProfiles",Set.of("ghost"));
+        assertDoesNotThrow(()->gateway.requireAvailable("ghost"));
+        assertThrows(ru.hothat.config.ApiException.class,()->gateway.requireAvailable("toretto"));
     }
 }

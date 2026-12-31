@@ -126,7 +126,15 @@ async def prepare_conference_assets():
             pending[profile]=asyncio.create_task(prefetch(profile))
     try:
         await asyncio.to_thread(prepare_features)
-        for profile,files in pending.items():
+        # Never idle an inference slot behind a slow archive. Choose the
+        # highest-priority downloaded file, keep only one engine initializing
+        # and keep the original memory and active-speech guards in force.
+        remaining=dict(pending)
+        while remaining:
+            if not any(task.done() for task in remaining.values()):
+                await asyncio.wait(remaining.values(),return_when=asyncio.FIRST_COMPLETED)
+            profile=next(p for p,task in remaining.items() if task.done())
+            files=remaining.pop(profile)
             try:
                 if not await files:
                     continue

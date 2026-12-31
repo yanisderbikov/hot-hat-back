@@ -66,6 +66,12 @@ public class RoomEntryController {
     private final CreateRoomUseCase createRoom;
     private final EnterRoomUseCase enterRoom;
     private final TakeSpectatorSeatUseCase takeSpectatorSeat;
+    private final ru.hothat.testbot.api.VoiceModelGateway voices;
+
+    private void wakeVoices(ru.hothat.room.api.dto.RoomSummaryView room) {
+        if (room != null && (room.testRoom() || room.gameMode() == ru.hothat.team.api.dto.GameMode.SABOTAGE))
+            voices.warmForGame(true);
+    }
 
     @Operation(summary = "Создать комнату",
             description = "Заводит комнату и сажает создателя в неё хозяином — одной транзакцией. "
@@ -80,7 +86,9 @@ public class RoomEntryController {
     public ResponseEntity<CreatedRoomResponseDTO> create(
             @AuthenticationPrincipal HotHatUser user,
             @Valid @RequestBody CreateRoomRequestDTO request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(createRoom.run(user, request));
+        var created = createRoom.run(user, request);
+        wakeVoices(created.room());
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
     @Operation(summary = "Занять место игрока",
@@ -104,7 +112,9 @@ public class RoomEntryController {
             @Parameter(description = "Игровая комната", example = "hat-0f3a9c1d7b2e5480")
             @PathVariable @RoomId String roomId,
             @Valid @RequestBody(required = false) EnterRoomRequestDTO request) {
-        return ResponseEntity.ok(enterRoom.run(user, roomId, request));
+        var entered = enterRoom.run(user, roomId, request);
+        wakeVoices(entered.room());
+        return ResponseEntity.ok(entered);
     }
 
     @Operation(summary = "Занять место зрителя",

@@ -72,7 +72,22 @@ class ConferencePreparationTest(unittest.TestCase):
             return object()
         with patch.object(worker,"active_streams",return_value=False),patch.object(worker,"prepare_features"),patch.object(worker,"prepare_files"),patch.object(worker,"ensure_engine",side_effect=ensure),patch.object(worker,"engines",{}),patch.object(worker,"preparation_attempted",{}):
             asyncio.run(worker.prepare_conference_assets())
-        self.assertEqual(loaded,list(worker.PREPARE_PROFILES))
+        self.assertCountEqual(loaded,worker.PREPARE_PROFILES)
+
+    def test_slow_archive_does_not_block_other_engines(self):
+        import threading
+        started=threading.Event()
+        loaded=[]
+        def download(profile):
+            if profile=="toretto" and not started.wait(2):
+                raise TimeoutError("the other profile must be allowed to start")
+        async def ensure(profile,background=False):
+            loaded.append(profile)
+            if profile=="vitya":started.set()
+            return True
+        with patch.object(worker,"PREPARE_PROFILES",("toretto","vitya")),patch.object(worker,"active_streams",return_value=False),patch.object(worker,"prepare_features"),patch.object(worker,"prepare_files",side_effect=download),patch.object(worker,"ensure_engine",side_effect=ensure),patch.object(worker,"engines",{}),patch.object(worker,"preparation_attempted",{}):
+            asyncio.run(worker.prepare_conference_assets())
+        self.assertEqual(loaded,["vitya","toretto"])
 
     def test_resident_models_are_reused_across_selections(self):
         async def run():

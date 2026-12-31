@@ -74,9 +74,9 @@ public class MatchLifecycleController {
             @AuthenticationPrincipal HotHatUser user,
             @Parameter(description = "Комната партии") @PathVariable @RoomId String roomId,
             @Valid @RequestBody StartMatchRequestDTO request) {
-        // Readiness check before any match transaction / countdown / word distribution.
+        // A rematch or direct entry may skip the lobby. Never wait for RVC here.
         boolean usesVoices=rooms.find(roomId).map(room->room.testRoom()||"sabotage".equals(room.gameMode())).orElse(false);
-        voiceModels.requireMatchReady(usesVoices);
+        voiceModels.warmForGame(usesVoices);
         return ResponseEntity.status(HttpStatus.CREATED).body(startMatch.run(user, roomId, request));
     }
 

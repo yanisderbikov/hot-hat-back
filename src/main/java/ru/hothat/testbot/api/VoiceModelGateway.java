@@ -68,10 +68,10 @@ public class VoiceModelGateway {
                         }
                         // A 200 here only means the background job was accepted.
                         // Follow the actual worker until its engines are resident.
-                        Thread.sleep(2000);
+                        Thread.sleep(1100);
                     }catch(Exception e){
-                        milestones=Map.of();
-                        residentProfiles=Set.of();
+                        // A single lost poll must not blank the menu. Both
+                        // snapshots already expire after 30 s without success.
                         if(Thread.currentThread().isInterrupted())return;
                         try{Thread.sleep(2000);}catch(InterruptedException stop){Thread.currentThread().interrupt();return;}
                     }
@@ -126,12 +126,22 @@ public class VoiceModelGateway {
         for(var item:list)if(PROFILES.contains(item.asText()))profiles.add(item.asText());
         return profiles;
     }
-    // Host's start request is checked outside the transactional StartMatchUseCase.
-    // Classic matches and explicitly disabled voice service are not gated.
-    public void requireMatchReady(boolean usesVoices){
-        if(usesVoices&&enabled)prepareConferenceInBackground();
-        if(usesVoices&&enabled&&!available().containsAll(PROFILES))
-            throw ApiException.of("RVC_UNAVAILABLE",503);
+    // The game needs the list of installed engines, not a blocking storage
+    // survey. Only residentProfiles can enable a shot (also checked below).
+    Set<String> configuredProfiles(){
+        return enabled && token!=null && !token.isBlank() ? PROFILES : Set.of();
+    }
+
+    // After successful admission only. The two independent workers coalesce
+    // concurrent requests, including reconnects and later starts/rematches.
+    public void warmForGame(boolean usesVoices){
+        if(!usesVoices)return;
+        try{prepareConferenceInBackground();}
+        catch(RuntimeException unavailable){LOG.debug("Voice pool wake deferred",unavailable);}
+        if(bogdan!=null){
+            try{bogdan.prepareInBackground();}
+            catch(RuntimeException unavailable){LOG.debug("Bogdan wake deferred",unavailable);}
+        }
     }
     public void requireAvailable(String p){
         if("bogdan".equals(p)){
