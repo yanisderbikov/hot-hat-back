@@ -48,7 +48,7 @@ public class SegmentLibrary {
     }
 
     public Optional<PlayableMeme> playable(String id) {
-        return db.query("select title,duration_ms from v2.video_segment where id=?",
+        return db.query("select title,duration_ms from v2.meme_catalog where video_id is not null and id=?",
             (rs,i) -> new PlayableMeme(id,rs.getString(1),rs.getInt(2),url(id),null,null,null),id)
             .stream().findFirst();
     }
@@ -83,6 +83,30 @@ public class SegmentLibrary {
             },uid,mine,division,division,q.strip(),mine,offset);
     }
 
+    public boolean withdrawn(String id) {
+        return Boolean.TRUE.equals(db.queryForObject(
+            "select exists(select 1 from v2.withdrawn_catalog_media where id=?)",Boolean.class,id));
+    }
+
+    // The catalogue groups byte-identical uploads. Withdraw the whole displayed item
+    // atomically so another alias cannot immediately replace it on the next page.
+    public void withdraw(ru.hothat.config.HotHatUser user,String id) {
+        if (user==null || !user.owner()) throw ApiException.of("OWNER_ONLY",403);
+        tx.executeWithoutResult(status -> {
+            var ids = db.queryForList("""
+                select c.id from v2.meme_catalog c join v2.meme_catalog target using(content_key)
+                where target.id=? order by c.id
+                """,String.class,id);
+            if (ids.isEmpty() && !withdrawn(id)) throw ApiException.of("SEGMENT_NOT_FOUND",404);
+            for (String key : ids) {
+                db.update("insert into v2.withdrawn_catalog_media(id,withdrawn_by) values(?,?) on conflict do nothing",key,user.uid());
+                db.update("delete from v2.upload_pick where media_id=?",key);
+                db.update("delete from v2.segment_pick where segment_id=?",key);
+                db.update("update v2.meme set status='withdrawn',withdrawn_at=now(),version=version+1 where slug=? and status='active'",key);
+            }
+        });
+    }
+
     public void pick(String uid,String id,String title,boolean enabled) {
         tx.executeWithoutResult(status -> {
             db.queryForObject("select pg_advisory_xact_lock(hashtext(?))",Object.class,"picks:"+uid);
@@ -98,7 +122,7 @@ public class SegmentLibrary {
             if (!enabled) return;
             int count = id.startsWith("meme-cut-") ? db.update("""
                 insert into v2.segment_pick(uid,segment_id,alias)
-                select ?,id,coalesce(nullif(?,''),title) from v2.video_segment where id=?
+                select ?,id,coalesce(nullif(?,''),title) from v2.meme_catalog where video_id is not null and id=?
                 on conflict(uid,segment_id) do update set alias=excluded.alias
                 """,uid,title.strip(),id) : db.update("""
                 insert into v2.upload_pick(uid,media_id,alias)

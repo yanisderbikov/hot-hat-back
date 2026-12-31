@@ -25,6 +25,6 @@ public class SuggestDivisionUseCase {
         country = country.trim().toUpperCase();
         return new DivisionSuggestionResponseDTO(
                 country.isEmpty() ? null : country,
-                DivisionLanguage.fromWire(Divisions.suggestedFromCountry(country)));
+                DivisionLanguage.fromWire("ru"));
     }
 }

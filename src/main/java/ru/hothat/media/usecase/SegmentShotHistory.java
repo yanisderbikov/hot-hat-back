@@ -88,7 +88,7 @@ public class SegmentShotHistory {
             from v2.segment_shot h
             left join v2.video_segment s using(video_id,start_ms,duration_ms)
             left join v2.segment_pick p on p.segment_id=s.id and p.uid=?
-            where h.seq < ? and (h.uid = ?) = ? and
+            where not exists(select 1 from v2.withdrawn_catalog_media w where w.id=s.id) and h.seq < ? and (h.uid = ?) = ? and
               strpos(lower(concat_ws(' ',h.title,s.title,p.alias,h.nickname,h.video_id)),lower(?)) > 0
             order by h.seq desc limit 25
             """,(rs,i) -> {

@@ -124,8 +124,8 @@ public class ProfileStore implements ru.hothat.profile.spi.MediaPermissions {
                     uid,
                     profile.getNickname(),
                     avatarUrls.get(profile.getPlayerId()),
-                    Divisions.normalize(profile.getDivisionLanguage()),
-                    Divisions.allowedUiLanguage(profile.getDivisionLanguage(), profile.getUiLanguage()),
+                    "ru",
+                    Divisions.allowedUiLanguage("ru", profile.getUiLanguage()),
                     profile.getDivisionLockedAt() != null,
                     profile.getAdultConfirmedAt() != null,
                     presence == null || presence.getLastSeenAt() == null
@@ -195,7 +195,7 @@ public class ProfileStore implements ru.hothat.profile.spi.MediaPermissions {
     public Card createCard(String uid, String nickname, String divisionLanguage) {
         ids.rememberPlayers(List.of(uid));
         UUID playerId = ids.playerId(uid);
-        String division = Divisions.normalize(divisionLanguage);
+        String division = "ru";
         profiles.saveAndFlush(PlayerProfile.builder()
                 .playerId(playerId)
                 .nickname(requireFreeNickname(nickname))
@@ -246,16 +246,12 @@ public class ProfileStore implements ru.hothat.profile.spi.MediaPermissions {
      */
     public String lockDivision(String uid, String divisionLanguage) {
         UUID playerId = ids.playerId(uid);
-        String division = Divisions.normalize(divisionLanguage, "ru");
+        String division = "ru";
         String uiLanguage = Divisions.allowedUiLanguage(division, division);
         if (profiles.lockDivision(playerId, division, uiLanguage, Instant.now()) > 0) {
             return division;
         }
-        PlayerProfile profile = profiles.findById(playerId)
-                .orElseThrow(() -> ApiException.of("PLAYER_NOT_FOUND", 404));
-        if (!division.equals(Divisions.normalize(profile.getDivisionLanguage()))) {
-            throw ApiException.of("DIVISION_LOCKED", 409);
-        }
+        profiles.findById(playerId).orElseThrow(() -> ApiException.of("PLAYER_NOT_FOUND", 404));
         return division;
     }
 
@@ -267,7 +263,7 @@ public class ProfileStore implements ru.hothat.profile.spi.MediaPermissions {
     public UiLanguages setUiLanguage(String uid, String uiLanguage) {
         PlayerProfile profile = profiles.findById(ids.playerId(uid))
                 .orElseThrow(() -> ApiException.of("PLAYER_NOT_FOUND", 404));
-        String division = Divisions.normalize(profile.getDivisionLanguage());
+        String division = "ru";
         String allowed = Divisions.allowedUiLanguage(division, uiLanguage);
         profile.setUiLanguage(allowed);
         profiles.save(profile);

@@ -44,6 +44,7 @@ public class MemeLibraryAdapter implements MemeCatalogPort {
         }
         MemeLibraryPort.PlayableMeme meme = library.find(memeId).orElse(null);
         Integer builtin = BUILTIN.get(memeId);
+        if (builtin != null && library.withdrawn(memeId)) return Optional.empty();
         if (meme == null && builtin == null) {
             return Optional.empty();
         }
@@ -66,7 +67,7 @@ public class MemeLibraryAdapter implements MemeCatalogPort {
 
     @Override
     public boolean exists(String memeId) {
-        return memeId != null && (BUILTIN.containsKey(memeId) || library.find(memeId).isPresent());
+        return memeId != null && (BUILTIN.containsKey(memeId) ? !library.withdrawn(memeId) : library.find(memeId).isPresent());
     }
 
     @Override
@@ -80,7 +81,7 @@ public class MemeLibraryAdapter implements MemeCatalogPort {
             // Встроенный ролик лежит в статике сайта, и сцена покажет его
             // даже без карточки: спрашивать про него библиотеку нечего.
             if (BUILTIN.containsKey(memeId)) {
-                found.add(memeId);
+                if (!library.withdrawn(memeId)) found.add(memeId);
             } else {
                 ask.add(memeId);
             }

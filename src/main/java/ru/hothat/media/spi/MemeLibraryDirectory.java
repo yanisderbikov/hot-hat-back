@@ -21,6 +21,9 @@ public class MemeLibraryDirectory implements MemeLibraryPort {
     private final MemeFileUrls urls;
 
     @Override
+    public boolean withdrawn(String id) { return segments.withdrawn(id); }
+
+    @Override
     public Optional<PlayableMeme> find(String memeId) {
         if (memeId != null && memeId.startsWith("meme-cut-")) return segments.playable(memeId);
         return memes.find(memeId).filter(MemeStore.Card::active).map(this::view);

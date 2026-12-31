@@ -37,6 +37,7 @@ import java.util.List;
 public class ListOpenRoomsUseCase {
 
     private final GetterRoom getterRoom;
+    private final BroadcastCities cities;
     private final LobbyRoomDirectory directory;
 
     @PreAuthorize("hasAnyRole('GUEST','USER')")
@@ -71,6 +72,7 @@ public class ListOpenRoomsUseCase {
                 .toList();
         LobbyRoomDirectory.Snapshot counts = directory.countAlivePlayers(stale, now);
 
+        var locations = cities.lookup(visible.stream().map(Room::getCreatedBy).toList());
         List<LobbyRoomCardView> items = new ArrayList<>();
         for (Room room : visible) {
             int players = LobbyVisibility.publicCountFresh(presenceAt(room), now)
@@ -80,7 +82,7 @@ public class ListOpenRoomsUseCase {
             // идентификатору, а в списке она только занимает строку. Так же
             // поступал и браузер.
             if (players > 0) {
-                items.add(card(room, players));
+                items.add(card(room, players, room.getCreatedBy()==null ? null : locations.get(room.getCreatedBy())));
             }
         }
 
@@ -109,7 +111,7 @@ public class ListOpenRoomsUseCase {
         return room.getPublicPresenceAt() == null ? 0L : room.getPublicPresenceAt();
     }
 
-    private static LobbyRoomCardView card(Room room, int activePlayers) {
+    private static LobbyRoomCardView card(Room room, int activePlayers, String city) {
         return new LobbyRoomCardView(
                 room.getId(),
                 LobbyRooms.name(room),
@@ -121,6 +123,6 @@ public class ListOpenRoomsUseCase {
                 LobbyRooms.divisionLanguage(room),
                 room.effectiveMaxPlayers(),
                 activePlayers,
-                Boolean.TRUE.equals(room.getIsTestRoom()));
+                Boolean.TRUE.equals(room.getIsTestRoom()),city);
     }
 }

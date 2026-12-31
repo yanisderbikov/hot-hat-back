@@ -75,6 +75,15 @@ public class SegmentController {
 
     @io.swagger.v3.oas.annotations.Hidden
     @org.springframework.security.access.prepost.PreAuthorize("hasRole('USER')")
+    @DeleteMapping("/{id}")
+    public Map<String,Boolean> withdraw(@AuthenticationPrincipal HotHatUser user,
+            @PathVariable @Pattern(regexp="[A-Za-z0-9_-]{1,180}") String id) {
+        library.withdraw(user,id);
+        return Map.of("removed",true);
+    }
+
+    @io.swagger.v3.oas.annotations.Hidden
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('USER')")
     @GetMapping("/play/{id}")
     public Map<String,Object> play(@AuthenticationPrincipal HotHatUser user,
             @PathVariable @Pattern(regexp="[A-Za-z0-9_-]{1,180}") String id) {

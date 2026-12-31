@@ -21,7 +21,7 @@ class PublishedSegmentSource {
             // Short files are complete only when the known source itself ends there.
             Published match = db.query("""
                     select id,title,source_ms from v2.video_segment
-                    where video_id=? and start_ms=? and
+                    where not exists(select 1 from v2.withdrawn_catalog_media w where w.id=video_segment.id) and video_id=? and start_ms=? and
                       (duration_ms=10000 or source_ms=start_ms+duration_ms)
                     order by duration_ms desc limit 1
                     """,rs -> {

@@ -19,6 +19,8 @@ import java.util.Set;
 public interface MemeLibraryPort {
 
     /** Мем, годный к показу; пусто — такого нет, он снят или ещё черновик. */
+    default boolean withdrawn(String id) { return false; }
+
     Optional<PlayableMeme> find(String memeId);
 
     /**

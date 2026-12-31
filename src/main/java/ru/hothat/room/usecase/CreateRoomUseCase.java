@@ -45,7 +45,7 @@ public class CreateRoomUseCase {
                 request.capacityOrDefault(),
                 request.privateRoomOrDefault(),
                 request.gameModeOrDefault().wireValue(),
-                request.gameLanguage() == null ? null : request.gameLanguage().wireValue(),
+                "ru",
                 testRoom));
         return new CreatedRoomResponseDTO(projections.room(founded.room()),
                 projections.seat(founded.seat().player(), founded.nowMs()));

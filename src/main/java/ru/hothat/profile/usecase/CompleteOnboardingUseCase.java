@@ -37,8 +37,8 @@ public class CompleteOnboardingUseCase {
     @PreAuthorize("hasRole('USER')")
     @Transactional
     public CompletedOnboardingResponseDTO run(HotHatUser user, CompleteOnboardingRequestDTO request) {
-        profiles.ensureCard(user.uid(), request.nickname(), request.divisionLanguage().wireValue());
-        profiles.lockDivision(user.uid(), request.divisionLanguage().wireValue());
+        profiles.ensureCard(user.uid(), request.nickname(), "ru");
+        profiles.lockDivision(user.uid(), "ru");
         String nickname = profiles.rename(user.uid(), request.nickname());
         roomNicknames.renameEverywhere(user.uid(), nickname);
         if (request.avatarDataUrl() != null && !request.avatarDataUrl().isBlank()) {

@@ -99,8 +99,8 @@ public class GameHighlights {
                 // A viewer waits for a recorder. Phones can volunteer after desktop discovery.
                 if(!capture)return Map.of("status","no_recorder","capture",false);
                 if(!LIVE.contains(room.getPhase())) throw bad("HIGHLIGHT_GAME_NOT_ACTIVE",409);
-                db.update("INSERT INTO hh_highlight_game(id,room_id,game_number,room_name,host_uid,test_room) VALUES(?,?,?,?,?,?) ON CONFLICT(room_id,game_number) DO NOTHING",
-                        uuid(),roomId,game,str(room.getName()),str(room.getCreatedBy()),Boolean.TRUE.equals(room.getIsTestRoom()));
+                db.update("INSERT INTO hh_highlight_game(id,room_id,game_number,room_name,host_uid,test_room,city_id,broadcast_mode,broadcast_ranked) VALUES(?,?,?,?,?,?,(SELECT city_id FROM v2.broadcast_city WHERE uid=?),?,?) ON CONFLICT(room_id,game_number) DO NOTHING",
+                        uuid(),roomId,game,str(room.getName()),str(room.getCreatedBy()),Boolean.TRUE.equals(room.getIsTestRoom()),str(room.getCreatedBy()),str(room.getGameMode()),Boolean.TRUE.equals(room.getRanked()));
                 found=db.queryForList("SELECT * FROM hh_highlight_game WHERE room_id=? AND game_number=?",roomId,game);
                 for(RoomPlayer p:rooms.getPlayers(roomId)) addPlayer(str(found.get(0).get("id")),p);
             }
@@ -405,7 +405,7 @@ public class GameHighlights {
     private Map<String,Object> dto(Map<String,Object> g,HotHatUser u,boolean urls) {
         String id=str(g.get("id"));
         Map<String,Object> d=new LinkedHashMap<>();
-        for(String key:List.of("id","room_id","room_name","game_number","test_room","status","created_at","output_bytes","failure"))d.put(key,g.get(key));
+        for(String key:List.of("id","room_id","room_name","game_number","test_room","city_id","broadcast_mode","broadcast_ranked","status","created_at","output_bytes","failure"))d.put(key,g.get(key));
         d.put("duration",duration(str(g.get("output_key"))));
         var players=db.queryForList("SELECT name,team_id,bot FROM hh_highlight_player WHERE game_id=? ORDER BY bot,name",id);
         d.put("participants",players);

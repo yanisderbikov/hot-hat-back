@@ -26,7 +26,7 @@ public class ListDivisionsUseCase {
         // Порядок задаём явно: Divisions.ALL собран через Map.copyOf,
         // а он порядок обхода не обещает — без сортировки список приезжал бы
         // каждый раз в новом порядке и ломал бы кеширование на клиенте.
-        List<DivisionView> items = Divisions.ALL.values().stream()
+        List<DivisionView> items = java.util.stream.Stream.of(Divisions.ALL.get("ru"))
                 .sorted(Comparator.comparing(Divisions.Division::code))
                 .map(division -> new DivisionView(
                         DivisionLanguage.fromWire(division.code()),

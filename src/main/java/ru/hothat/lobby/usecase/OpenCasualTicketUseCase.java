@@ -34,7 +34,7 @@ public class OpenCasualTicketUseCase {
     public MatchTicketResponseDTO run(HotHatUser user, OpenCasualTicketRequestDTO request) {
         // null здесь значит «язык моего дивизиона»: подставлять его тут было бы
         // вторым местом, где живёт это правило, — дивизион знает профиль.
-        String language = request.gameLanguage() == null ? null : request.gameLanguage().wireValue();
+        String language = "ru";
         return new MatchTicketResponseDTO(broker.open(
                 user, false, request.gameMode(), request.maxPlayers().players(), language));
     }

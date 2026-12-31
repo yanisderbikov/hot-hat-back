@@ -55,5 +55,12 @@ public record LobbyRoomCardView(
 
         @Schema(description = "Тестовая ли это комната. В витрине бывает только своя собственная",
                 example = "false", type = "boolean")
-        boolean testRoom) {
+        boolean testRoom,
+
+        @Schema(description = "Город эфира, выбранный создателем", nullable = true, example = "7700000000000")
+        String cityId) {
+    public LobbyRoomCardView(String roomId, String name, LobbyRoomPhase phase, GameMode gameMode,
+            boolean ranked, String gameLanguage, String divisionLanguage, int maxPlayers, int activePlayers, boolean testRoom) {
+        this(roomId,name,phase,gameMode,ranked,gameLanguage,divisionLanguage,maxPlayers,activePlayers,testRoom,null);
+    }
 }
