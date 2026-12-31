@@ -45,6 +45,8 @@ public class HighlightController {
     }
 
     @Operation(summary="Аватар администратора игры")
+    @ApiResponse(responseCode="200",description="Изображение профиля",
+            content=@Content(mediaType="application/octet-stream",schema=@Schema(type="string",format="binary")))
     @GetMapping("/host-avatar/{key}")
     public ResponseEntity<byte[]> hostAvatar(@Parameter(description="Ключ аватара") @PathVariable String key) {
         var avatar=highlights.hostAvatar(key);
