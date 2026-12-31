@@ -30,12 +30,15 @@ class AiVoiceDuetScoringTest {
     private record Fixture(AiVoiceGameService service, MatchEngine engine,
                            MatchSession transaction, MatchState game, GetterRoom rooms) {}
     private Fixture make(String botUid) {
+        return make(botUid,false);
+    }
+    private Fixture make(String botUid, boolean sabotage) {
         MatchStore matches=mock(MatchStore.class);
         AiVoiceUsageService usage=mock(AiVoiceUsageService.class);
         MatchEngine engine=mock(MatchEngine.class);
         GetterRoom rooms=mock(GetterRoom.class);
         AiVoiceWordMemoryService memory=mock(AiVoiceWordMemoryService.class);
-        MatchState game=new MatchState(ROOM,false,true,false,Set.of(),60);
+        MatchState game=new MatchState(ROOM,sabotage,true,false,Set.of(),60);
         game.setGameNumber(1);
         game.setPhase(MatchPhase.ACTIVE);
         game.setCurrentTeamId(TEAM);
@@ -62,6 +65,27 @@ class AiVoiceDuetScoringTest {
                              "Компас","Луна",1,6,1,false,0));
         return new Fixture(new AiVoiceGameService(matches,usage,engine,rooms,memory),
                            engine,txn,game,rooms);
+    }
+
+    @Test void samePublicEffectForBothSeatsButOnlySpeakerPublishesCaptions() {
+        for (String effect:List.of("crocodile","voice_apozh")) {
+            long now=System.currentTimeMillis();
+            for (String uid:List.of(EXPLAINER,GUESSER)) {
+                Fixture f=make(uid,true);
+                f.game().setTurnStartedAtMs(now-1000);
+                f.game().setRecentEvents(List.of(new ru.hothat.game.domain.SabotageEvent(
+                        "event",effect,null,null,null,"attacker","nick",EXPLAINER,now,15000,
+                        1,null,null,null,null,null,null,null,null,null,null)));
+                var view=f.service().context("ai_voice");
+                assertEquals(List.of(new AiDistractions.Cue("event",effect,EXPLAINER,now,now+15000,"")),
+                        view.get("distractions"));
+                assertEquals(uid.equals(EXPLAINER) && effect.equals("crocodile") ? now+15000 : 0L,
+                        view.get("crocodileUntilMs"));
+                assertEquals(uid.equals(EXPLAINER) && effect.equals("voice_apozh") ? now+15000 : null,
+                        view.get("reverseUntilMs"));
+                if (uid.equals(GUESSER)) assertNull(view.get("currentWord"));
+            }
+        }
     }
 
     @Test void humanButtonBurstIsVisibleBeforeMemoryAndNeverRevealsTheNewWord() {

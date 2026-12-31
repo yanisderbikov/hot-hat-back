@@ -29,6 +29,9 @@ public class AiVoiceGameService {
     private final GetterRoom rooms;
     private final AiVoiceWordMemoryService wordMemory;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private ru.hothat.game.api.CampTimeline camp;
+
     // Older workers omit both fields while rolling out. Otherwise validate the
     // original audio card, even when two consecutive cards have identical text.
     private static boolean sameCard(MatchState state,String turn,Integer revision) {
@@ -175,21 +178,18 @@ public class AiVoiceGameService {
                 view.put("voiceUntilMs",shot.createdAtMs()+Math.min(30000,shot.durationMs()));
             }
         }
-        if(aiExplaining&&!g.isPaused()){
-            long reverse=g.getRecentEvents().stream()
-                    .filter(e->"voice_apozh".equals(e.type()) && Objects.equals(e.targetUid(),u.getBotUid())
-                        && e.gameNumber()==g.getGameNumber() && e.createdAtMs()<=now
-                        && (g.getTurnStartedAtMs()==null||e.createdAtMs()>=g.getTurnStartedAtMs()))
-                    .mapToLong(e->e.createdAtMs()+e.durationMs()).max().orElse(0);
-            if(reverse>now)view.put("reverseUntilMs",reverse);
+        var cues = aiExplaining || aiGuessing
+                ? AiDistractions.current(g,camp,now) : List.<AiDistractions.Cue>of();
+        if (!cues.isEmpty()) view.put("distractions",cues);
+        // Outgoing captions belong only to the explaining seat. The other
+        // seat uses the same public effect to decide how to listen.
+        long crocodileUntil=0;
+        if (aiExplaining) for (var cue : cues) {
+            if (!u.getBotUid().equals(cue.targetUid())) continue;
+            if ("voice_apozh".equals(cue.type())) view.put("reverseUntilMs",cue.until());
+            if ("crocodile".equals(cue.type())) crocodileUntil=cue.until();
         }
-        long crocodileUntil=aiExplaining && !g.isPaused()
-                ? g.getRecentEvents().stream()
-                    .filter(e->"crocodile".equals(e.type()) && Objects.equals(e.targetUid(),u.getBotUid())
-                            && e.gameNumber()==g.getGameNumber())
-                    .mapToLong(e->e.createdAtMs()+e.durationMs()).max().orElse(0L)
-                : 0L;
-        view.put("crocodileUntilMs",crocodileUntil>now?crocodileUntil:0L);
+        view.put("crocodileUntilMs",crocodileUntil);
         // The former first-turn owner QA exception is disabled. Keep this
         // compatibility field false so even older agents never mute the peer
         // merely because the timer reached fifteen seconds.

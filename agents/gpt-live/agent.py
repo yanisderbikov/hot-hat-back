@@ -31,6 +31,7 @@ from config import (
 from game_client import GameClient
 from award_chat import conversation, Grant, table
 from duet_liveness import DuetLiveness
+from distractions import GameDistractions
 from turn_flow import TurnPace, seconds_left, identity, card_note, PartnerInput, skip_requested
 from card_prompts import CardPromptCoordinator
 from rvc_output import RVCClient, convert_audio, wait_for_rvc, PREPARE_WARMUP_SECONDS
@@ -258,6 +259,7 @@ class HotHatPlayer(Agent):
         self.parody_voice = parody_voice
         self.rvc_client = RVCClient.from_env() if parody_voice else None
         self.attack = None
+        self.distractions = None
         self.rvc_ready = False
         self.rvc_warmup_task = None
         self.reference_in_progress = False
@@ -348,6 +350,12 @@ class HotHatPlayer(Agent):
             async for _ in Agent.default.realtime_audio_output_node(self, audio, model_settings):
                 pass
             return
+        # A brief, single hesitation before a NEW line. Never stop an
+        # utterance already playing, alter its speed or queue up pauses.
+        if self.distractions is not None:
+            delay = self.distractions.hesitation(int(time.time()*1000))
+            if delay:
+                await asyncio.sleep(delay)
         attack=self.active_attack()
         if not self.parody_voice or attack:
             frames=Agent.default.realtime_audio_output_node(self, audio, model_settings)
@@ -830,6 +838,25 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             continuous_explainer=True,
         )
         duet_snapshot = {}
+        distractions = GameDistractions(bot_uid, human_uid, is_duo, character_name)
+        if watch_game_speech:
+            distractions.observe(initial, int(time.time()*1000))
+            agent.distractions = distractions
+
+        def receive_caption(packet):
+            if not stop.is_set() and not agent.reference_in_progress:
+                distractions.receive(packet, int(time.time()*1000))
+
+        def apply_peer_route(now_ms):
+            if (not watch_game_speech or agent.reference_in_progress or stop.is_set()
+                    or duet_snapshot.get("isPaused")):
+                return
+            enabled = not distractions.muted(now_ms)
+            if session.input.audio_enabled != enabled:
+                session.input.set_audio_enabled(enabled)
+                if not enabled:
+                    partner.clue_at = None
+
         last_agent_spoke = 0.0
         # VAD speech onset must be separate from finalized ASR arrival.
         # mark_heard() updates last_peer_voice on BOTH events, so that value
@@ -991,7 +1018,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
 
         def duet_partner_speech(event):
             nonlocal last_peer_speech_started_at
-            if not watch_game_speech:
+            if not watch_game_speech or distractions.muted(int(time.time()*1000)):
                 return
             if str(getattr(event, "new_state", "")) == "speaking":
                 last_peer_speech_started_at = time.monotonic()
@@ -1005,7 +1032,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
 
         async def on_heard(event):
             nonlocal pending_human_guess, recent_accept
-            if stop.is_set() or agent.reference_in_progress or duet_snapshot.get("isPaused"):
+            if (stop.is_set() or agent.reference_in_progress or duet_snapshot.get("isPaused")
+                    or distractions.muted(int(time.time()*1000))):
                 return
             phrase = str(getattr(event, "transcript", "") or "").strip()
             if not phrase:
@@ -1337,7 +1365,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             # A wrong answer is not a score. This information shapes the
             # next clarifying question without leaking the unseen secret.
             nonlocal duet_guesser_feedback_key
-            if not is_duo or latest != "guesser":
+            if not is_duo or latest != "guesser" or distractions.muted(int(time.time()*1000)):
                 return
             sender=str(getattr(getattr(packet,"participant",None),"identity","") or "")
             key=(str(duet_snapshot.get("turnId") or ""),
@@ -1684,7 +1712,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         caption_snapshot = dict(initial)
         caption_lock = asyncio.Lock()
         caption_last_send = 0.0
-        async def send_bot_caption(fragment, *, final=False):
+        async def send_bot_caption(fragment, card, *, final=False):
             nonlocal caption_last_send
             if stop.is_set() or mode!="game" or agent.reference_in_progress:
                 return
@@ -1698,6 +1726,11 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 epoch=(str(current.get("turnId") or ""),until)
                 if caption_state["epoch"]!=epoch:
                     caption_state.update(epoch=epoch,sequence=0,final="",partial="")
+                revision=int(current.get("cardRevision") or 0)
+                if card != (epoch[0], "explainer", revision):
+                    return
+                if caption_state.get("revision") != revision:
+                    caption_state.update(revision=revision,final="",partial="")
                 if final:
                     phrase=str(fragment or "").strip()
                     if not phrase:return
@@ -1714,6 +1747,7 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 packet={"hotHatEvent":"crocodile-caption","roomId":room_id,
                         "gameNumber":int(current.get("gameNumber") or 0),
                         "turnId":epoch[0],"targetUid":bot_uid,
+                        "cardRevision":revision, "reverse":bool(current.get("reverseUntilMs")),
                         "sequence":caption_state["sequence"],"text":spoken}
                 try:
                     await ctx.room.local_participant.publish_data(
@@ -1728,14 +1762,14 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                 and last_agent_spoke>0 and time.monotonic()-last_agent_spoke<20):
                 phrase=str(getattr(item,"text_content","") or "").strip()
                 if phrase:
-                    asyncio.create_task(send_bot_caption(phrase,final=True))
+                    asyncio.create_task(send_bot_caption(phrase,spoken_card,final=True))
 
         def caption_partial(event):
             # Duplex provider speech transcript; gate on real speech state
             # and server Crocodile expiry in send_bot_caption.
             fragment=str(getattr(event,"text","") or "")
             if fragment and str(getattr(session,"agent_state",""))=="speaking":
-                asyncio.create_task(send_bot_caption(fragment))
+                asyncio.create_task(send_bot_caption(fragment,spoken_card))
 
         if mode=="game":
             session.on("conversation_item_added",caption_final)
@@ -1789,7 +1823,10 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     state.get("voiceEvent") and state.get("voiceProfile") in VOICE_DIGESTS and
                     state.get("role")=="explainer" and not state.get("isPaused")) else None
                 role = state.get("role", "unselected")
-                note = pace.observe(state, int(time.time()*1000))
+                now_ms = int(time.time()*1000)
+                note = pace.observe(state, now_ms)
+                if watch_game_speech:
+                    distractions.observe(state, now_ms)
                 if mode == "game" and (state.get("isPaused") or pace.remaining == 0):
                     duet_snapshot.update(state)
                     duet_snapshot["isPaused"] = True
@@ -1814,27 +1851,18 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                     suspended = None
                     agent.suppress_next_word_commentary = False
                     duet_bootstrap_resume = True
-                # Crocodile affects the victim's OUTGOING speech, not their
-                # ability to listen. In particular a muted explaining AI must
-                # still receive its human guesser's mic. Keep its own output
-                # published for speech captions; browsers mute only that UID.
-                self_crocodile=(role=="explainer" and
-                    int(state.get("crocodileUntilMs") or 0)>int(time.time()*1000))
-                if not agent.reference_in_progress:
-                    # No timer-based owner test mute, even when talking to an
-                    # older backend. Recover a dropped microphone subscription.
-                    if (not scripted_partner and state.get("phase")=="active"
-                            and not state.get("isPaused") and not session.input.audio_enabled):
-                        session.input.set_audio_enabled(True)
-                    route=(self_crocodile,False)
-                    if route!=crocodile_audio_route:
-                        crocodile_audio_route=route
-                        if any(route):
-                            logger.info("Crocodile audio route: bot=%s role=%s own_output_muted=%s peer_input_enabled=%s",
-                                bot_uid[-6:],role,self_crocodile,session.input.audio_enabled)
                 if watch_game_speech:
                     duet_snapshot.clear()
                     duet_snapshot.update(state)
+                    if state.get("phase")=="active":
+                        apply_peer_route(now_ms)
+                    # Never cut an explaining bot off from the guesser's microphone.
+                    route = (bool(state.get("crocodileUntilMs")), distractions.muted(now_ms))
+                    if route != crocodile_audio_route:
+                        if any(route) or (crocodile_audio_route and any(crocodile_audio_route)):
+                            logger.info("Game audio route role=%s own_captions=%s peer_muted=%s",
+                                        role, *route)
+                        crocodile_audio_route = route
                     duet_live.card_changed(
                         str(state.get("turnId") or ""), role,
                         state.get("currentWord") if role=="explainer" else None,
@@ -1969,6 +1997,26 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                             "Учти выбор напарника. Не повторяй вопрос о ролях.")
                 if note:
                     agent.duplex_session.append_thinking(note)
+                if (watch_game_speech and not agent.reference_in_progress
+                        and not agent.state_changed.is_set() and not stop.is_set()):
+                    # Observations never issue guesses, skip cards or pre-empt speech.
+                    # Only new speech read from the linked player's caption can
+                    # request a reply when the direct mic path is unavailable.
+                    try:
+                        now_ms = int(time.time()*1000)
+                        idle = (not card_prompts.busy and not duet_guess_verification_pending
+                                and str(session.agent_state) == "listening"
+                                and (str(session.user_state) != "speaking" or distractions.muted(now_ms)))
+                        scene, reading = distractions.take(now_ms, idle)
+                        if scene:
+                            agent.duplex_session.append_thinking(scene)
+                        if reading:
+                            agent.duplex_session.append_thinking(reading)
+                            agent.duplex_session.append_commentary(
+                                "Сейчас коротко отреагируй на прочитанное по правилам своей роли.")
+                            duet_live.mark_heard(time.monotonic())
+                    except Exception as exc:
+                        logger.warning("Game observation deferred: %s", type(exc).__name__)
                 try:
                     await asyncio.wait_for(agent.state_changed.wait(),
                         timeout=0.15 if role in ("explainer","guesser") else 0.35)
@@ -1991,6 +2039,12 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
                         if (pub.kind==rtc.TrackKind.KIND_AUDIO and pub.source==rtc.TrackSource.SOURCE_MICROPHONE and not pub.subscribed):
                             try:pub.set_subscribed(True)
                             except Exception:logger.warning("LiveKit microphone rebind pending")
+                # If context polling stalls, never leave a temporary mute latched.
+                wall_ms = int(time.time()*1000)
+                if distractions.muted(wall_ms):
+                    continue
+                if distractions.until and wall_ms < distractions.deadline:
+                    apply_peer_route(wall_ms)
                 # In ordinary human+AI games, the model only needs to be
                 # pushed while EXPLAINING. Never inject guessed words or
                 # filler into its legitimate role as human teammate's guesser.
@@ -2163,6 +2217,10 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
             started = time.monotonic()
             if mode=="game":
                 agent.duplex_session.on("transcript_delta",caption_partial)
+                if watch_game_speech:
+                    ctx.room.on("data_received",receive_caption)
+                    if initial.get("phase")=="active" and not initial.get("isPaused"):
+                        apply_peer_route(int(time.time()*1000))
             if agent.parody_voice and mode=="game":
                 logger.info("SCRUM-73 game input bound: bot=%s expected_peer_present=%s role=%s",
                             bot_uid[-6:],human_uid in ctx.room.remote_participants,initial.get("role"))
@@ -2461,6 +2519,8 @@ async def hot_hat_voice_player(ctx: JobContext) -> None:
         finally:
             stop.set()
             if mode=="game":
+                if watch_game_speech:
+                    ctx.room.off("data_received",receive_caption)
                 try: agent.duplex_session.off("transcript_delta",caption_partial)
                 except Exception: pass
             session.off("user_state_changed", duet_partner_speech)
