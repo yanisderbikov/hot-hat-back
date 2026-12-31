@@ -58,9 +58,18 @@ public record LobbyRoomCardView(
         boolean testRoom,
 
         @Schema(description = "Город эфира, выбранный создателем", nullable = true, example = "7700000000000")
-        String cityId) {
+        String cityId,
+
+        @Schema(description = "Игроки эфира по командам")
+        String roster,
+
+        @Schema(description = "Счёт команд в порядке состава")
+        String liveScore,
+
+        @Schema(description = "Дата начала записи или создания комнаты")
+        String broadcastAt) {
     public LobbyRoomCardView(String roomId, String name, LobbyRoomPhase phase, GameMode gameMode,
             boolean ranked, String gameLanguage, String divisionLanguage, int maxPlayers, int activePlayers, boolean testRoom) {
-        this(roomId,name,phase,gameMode,ranked,gameLanguage,divisionLanguage,maxPlayers,activePlayers,testRoom,null);
+        this(roomId,name,phase,gameMode,ranked,gameLanguage,divisionLanguage,maxPlayers,activePlayers,testRoom,null,null,null,null);
     }
 }

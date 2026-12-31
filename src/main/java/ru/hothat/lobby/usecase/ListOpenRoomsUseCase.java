@@ -72,6 +72,9 @@ public class ListOpenRoomsUseCase {
                 .toList();
         LobbyRoomDirectory.Snapshot counts = directory.countAlivePlayers(stale, now);
 
+        var broadcasts = directory.broadcasts(visible.stream()
+                .filter(r -> !"setup".equals(r.getPhase()) && !"resetting".equals(r.getPhase()))
+                .map(Room::getId).distinct().toList());
         var locations = cities.lookup(visible.stream().map(Room::getCreatedBy).toList());
         List<LobbyRoomCardView> items = new ArrayList<>();
         for (Room room : visible) {
@@ -82,7 +85,8 @@ public class ListOpenRoomsUseCase {
             // идентификатору, а в списке она только занимает строку. Так же
             // поступал и браузер.
             if (players > 0) {
-                items.add(card(room, players, room.getCreatedBy()==null ? null : locations.get(room.getCreatedBy())));
+                items.add(card(room, players, room.getCreatedBy()==null ? null : locations.get(room.getCreatedBy()),
+                        broadcasts.get(room.getId())));
             }
         }
 
@@ -111,7 +115,8 @@ public class ListOpenRoomsUseCase {
         return room.getPublicPresenceAt() == null ? 0L : room.getPublicPresenceAt();
     }
 
-    private static LobbyRoomCardView card(Room room, int activePlayers, String city) {
+    private static LobbyRoomCardView card(Room room, int activePlayers, String city,
+                                          LobbyRoomDirectory.Broadcast broadcast) {
         return new LobbyRoomCardView(
                 room.getId(),
                 LobbyRooms.name(room),
@@ -123,6 +128,9 @@ public class ListOpenRoomsUseCase {
                 LobbyRooms.divisionLanguage(room),
                 room.effectiveMaxPlayers(),
                 activePlayers,
-                Boolean.TRUE.equals(room.getIsTestRoom()),city);
+                Boolean.TRUE.equals(room.getIsTestRoom()),city,
+                broadcast == null ? null : broadcast.roster(),
+                broadcast == null ? null : broadcast.score(),
+                broadcast == null ? null : broadcast.date());
     }
 }

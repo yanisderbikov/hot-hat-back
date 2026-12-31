@@ -182,6 +182,20 @@ public class GameHighlights {
         Optional<Room> r=rooms.getById(str(g.get("room_id")));
         boolean ended=r.isEmpty()||!LIVE.contains(r.get().getPhase())|| !Objects.equals(r.get().getGameNumber(),((Number)g.get("game_number")).intValue());
         if(ended || leaving && Boolean.TRUE.equals(g.get("test_room")) && u.owner() && u.uid().equals(g.get("recorder_uid"))) {
+            // Capture the actual scoreboard before the room is reset, including unrated games.
+            if (r.isPresent() && "finished".equals(r.get().getPhase()) && r.get().getTechnicalTermination()==null
+                    && Objects.equals(r.get().getGameNumber(),((Number)g.get("game_number")).intValue())) {
+                db.update("""
+                    WITH standings AS (
+                        SELECT t.team_id,t.name,t.score,rank() OVER (ORDER BY t.score DESC)::int AS place
+                        FROM room_team t JOIN room r ON r.id=t.room_id
+                        WHERE r.id=? AND r.game_number=? AND r.phase='finished' AND r.technical_termination IS NULL
+                          AND EXISTS (SELECT FROM hh_highlight_player x WHERE x.game_id=? AND x.team_id=t.team_id)
+                    )
+                    UPDATE hh_highlight_player p SET final_place=s.place,final_score=s.score,final_team_name=s.name
+                      FROM standings s WHERE p.team_id=s.team_id AND p.game_id=? AND p.final_place IS NULL
+                    """,g.get("room_id"),g.get("game_number"),id,id);
+            }
             db.update("UPDATE hh_highlight_game SET ready_after=COALESCE(ready_after,now()+interval '12 seconds') WHERE id=? AND status='capture'",id);
             // The elected recorder calls finish only after flushing its segments.
             // Other clients cannot prematurely close the upload window.
@@ -404,18 +418,14 @@ public class GameHighlights {
     @PreDestroy void shutdown(){worker.shutdownNow();screening.shutdownNow();previews.clear();}
     private Map<String,Object> dto(Map<String,Object> g,HotHatUser u,boolean urls) {
         String id=str(g.get("id"));
-        Map<String,Object> d=new LinkedHashMap<>();
-        for(String key:List.of("id","room_id","room_name","game_number","test_room","city_id","broadcast_mode","broadcast_ranked","status","created_at","output_bytes","failure"))d.put(key,g.get(key));
-        d.put("duration",duration(str(g.get("output_key"))));
-        var players=db.queryForList("SELECT name,team_id,bot FROM hh_highlight_player WHERE game_id=? ORDER BY bot,name",id);
+        var d=summary(g);
+        var players=participants(List.of(id)).getOrDefault(id,List.of());
         d.put("participants",players);
         int number=((Number)g.get("game_number")).intValue();
         if(urls){
             d.put("screening",cached(id)!=null);
             d.put("preparingScreening",previews.containsKey(id)&&cached(id)==null);
         }
-        String cover=coverUrl(str(g.get("output_key")));
-        if(!cover.isEmpty())d.put("cover",cover);
         d.put("savedCount",db.queryForObject("SELECT count(*) FROM hh_highlight_save WHERE game_id=?",Long.class,id));
         d.put("saved",u!=null&&!u.guest()&&Boolean.TRUE.equals(db.queryForObject("""
             SELECT EXISTS(SELECT 1 FROM hh_highlight_save WHERE game_id=? AND uid=?)
@@ -427,6 +437,14 @@ public class GameHighlights {
             d.put("video",store.presignGet(key,Duration.ofHours(1),"video/mp4","inline","private, max-age=300"));
             d.put("download",store.presignGet(key,Duration.ofHours(1),"video/mp4",HighlightTitle.disposition(number,players,false),"private, max-age=300"));
         }
+        return d;
+    }
+    private Map<String,Object> summary(Map<String,Object> g) {
+        Map<String,Object> d=new LinkedHashMap<>();
+        for(String key:List.of("id","room_id","room_name","game_number","test_room","city_id","broadcast_mode","broadcast_ranked","status","created_at","output_bytes","failure"))d.put(key,g.get(key));
+        d.put("duration",duration(str(g.get("output_key"))));
+        String cover=coverUrl(str(g.get("output_key")));
+        if(!cover.isEmpty())d.put("cover",cover);
         return d;
     }
     private String coverUrl(String key){
@@ -467,17 +485,46 @@ public class GameHighlights {
     }
     public List<Map<String,Object>> library(HotHatUser u,boolean archive,int offset) {
         registered(u); if(archive&&!u.owner())throw bad("OWNER_ONLY",403);
-        List<Map<String,Object>> games=archive
-            ?db.queryForList("SELECT * FROM hh_highlight_game ORDER BY created_at DESC LIMIT 30 OFFSET ?",Math.max(0,offset))
-            :db.queryForList("""
-                SELECT g.* FROM hh_highlight_game g
-                 WHERE EXISTS (SELECT 1 FROM hh_highlight_player p
-                               WHERE p.game_id=g.id AND p.uid=? AND NOT p.bot)
-                    OR EXISTS (SELECT 1 FROM hh_highlight_save s
-                               WHERE s.game_id=g.id AND s.uid=?)
-                 ORDER BY g.created_at DESC,g.id DESC LIMIT 30 OFFSET ?
-                """,u.uid(),u.uid(),Math.max(0,offset));
-        return games.stream().map(g->dto(g,u,false)).toList();
+        // One page and one roster query, regardless of the number of clips on the page.
+        var games=db.queryForList("""
+            SELECT g.*,
+                   (SELECT count(*) FROM hh_highlight_save s WHERE s.game_id=g.id) AS saves,
+                   EXISTS (SELECT FROM hh_highlight_player p WHERE p.game_id=g.id AND p.uid=? AND NOT p.bot) AS member,
+                   EXISTS (SELECT FROM hh_highlight_save s WHERE s.game_id=g.id AND s.uid=?) AS mine
+              FROM hh_highlight_game g
+             WHERE ? OR EXISTS (SELECT FROM hh_highlight_player p WHERE p.game_id=g.id AND p.uid=? AND NOT p.bot)
+                     OR EXISTS (SELECT FROM hh_highlight_save s WHERE s.game_id=g.id AND s.uid=?)
+             ORDER BY g.created_at DESC,g.id DESC LIMIT 30 OFFSET ?
+            """,u.uid(),u.uid(),archive,u.uid(),u.uid(),Math.max(0,offset));
+        if(games.isEmpty())return List.of();
+        var rosters=participants(games.stream().map(g->str(g.get("id"))).toList());
+        return games.stream().map(g->{
+            var d=summary(g);
+            d.put("participants",rosters.getOrDefault(str(g.get("id")),List.of()));
+            boolean member=Boolean.TRUE.equals(g.get("member"));
+            d.put("savedCount",g.get("saves"));
+            d.put("saved",member||Boolean.TRUE.equals(g.get("mine")));
+            if((member||u.owner())&&"ready".equals(g.get("status"))&&g.get("output_key")!=null)
+                d.put("preview_url",store.presignGet(str(g.get("output_key")),Duration.ofHours(1),
+                        "video/mp4","inline","private, max-age=300"));
+            return d;
+        }).toList();
+    }
+    private Map<String,List<Map<String,Object>>> participants(List<String> ids) {
+        String params=String.join(",",Collections.nCopies(ids.size(),"?"));
+        var rows=db.queryForList("""
+            SELECT p.game_id,COALESCE(NULLIF(p.name,''),s.nickname,'') AS name,
+                   COALESCE(s.team_id,p.team_id) AS team_id,p.bot,
+                   COALESCE(s.place,p.final_place) AS place,COALESCE(s.score,p.final_score) AS score,
+                   COALESCE(s.team_name,p.final_team_name) AS team_name
+              FROM hh_highlight_player p JOIN hh_highlight_game g ON g.id=p.game_id
+              LEFT JOIN hh_match_seat s ON s.room_id=g.room_id AND s.game_number=g.game_number AND s.uid=p.uid
+             WHERE p.game_id IN (%s)
+             ORDER BY p.game_id,p.bot,p.name,p.uid
+            """.formatted(params),ids.toArray());
+        Map<String,List<Map<String,Object>>> result=new HashMap<>();
+        for(var row:rows) result.computeIfAbsent(str(row.remove("game_id")),k->new ArrayList<>()).add(row);
+        return result;
     }
     public Map<String,Object> save(HotHatUser u,String id) {
         registered(u);
