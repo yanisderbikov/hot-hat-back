@@ -50,13 +50,13 @@ class MemeLibraryTransferE2ETest extends E2ETest {
         var publication = Map.of("memeId",id,"videoPath",key,"title","Local138","importMode","file","durationMs",10000);
         for (int n=0;n<2;n++) {
             var saved = api.post(root + "/memes",owner.token(),publication);
-            assertThat(saved.status()).as(saved.raw()).isBetween(200,201);
+            assertThat(saved.status()).as(saved.raw()).isEqualTo(201);
             assertThat(saved.text("/meme/id")).isEqualTo(id);
         }
         var catalog = api.get(root + "/segments?mine=false&q=Local138",other.token());
         assertThat(catalog.status()).as(catalog.raw()).isEqualTo(200);
         assertThat(catalog.text("/0/id")).isEqualTo(id);
-        assertThat(catalog.at("/1").isMissingNode()).isTrue();
+        assertThat(catalog.body().size()).as("Повтор публикации не создаёт вторую карточку").isEqualTo(1);
         assertThat(client.send(allowed,bytes).statusCode()).isEqualTo(409);
         when(storage.getLimited(eq(key),anyInt())).thenReturn(body);
         var fragment = client.send(get.header("Range","bytes=1-3").build(),bytes);
