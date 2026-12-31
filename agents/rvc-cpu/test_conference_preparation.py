@@ -89,6 +89,34 @@ class ConferencePreparationTest(unittest.TestCase):
             asyncio.run(worker.prepare_conference_assets())
         self.assertEqual(loaded,["vitya","toretto"])
 
+    def test_baseline_and_one_measured_shape_before_publication(self):
+        for baseline,short,expected in [(561,420,560),(510,499,800),(287,270,400)]:
+            engine=SimpleNamespace(latency_ms={800:[baseline]},live_block_ms=800,legacy_short=False,
+                warmup=unittest.mock.Mock(),benchmark=unittest.mock.Mock(return_value=[short,short]))
+            worker.warm_shared_engine(engine)
+            engine.warmup.assert_called_once_with(adaptive_blocks=False)
+            engine.benchmark.assert_called_once_with(400 if baseline<=320 else 560,3,"conversation")
+            self.assertEqual(engine.live_block_ms,expected)
+            self.assertEqual(engine.legacy_short,expected==400)
+        engine.warmup.side_effect=RuntimeError("invalid model")
+        with self.assertRaises(RuntimeError):worker.warm_shared_engine(engine)
+
+    def test_idle_refinement_resumes_and_only_runs_once_per_engine(self):
+        engine=object.__new__(worker.Engine)
+        engine.streams={};engine.live_block_ms=560
+        engine.remeasure_idle=unittest.mock.Mock(side_effect=[InterruptedError(),None])
+        with patch.object(worker,"PREPARE_PROFILES",("vitya",)),patch.object(worker,"engines",{"vitya":engine}):
+            async def check():
+                with patch.object(worker,"requested_profiles",{"toretto"}):
+                    await worker.prepare_conference_assets()
+                    engine.remeasure_idle.assert_not_called()
+                for _ in range(3):
+                    await worker.prepare_conference_assets()
+                    self.assertIsNone(engine.before_probe)
+                self.assertTrue(engine.pool_tuned)
+                self.assertEqual(engine.remeasure_idle.call_count,2)
+            asyncio.run(check())
+
     def test_resident_models_are_reused_across_selections(self):
         async def run():
             first=await worker.ensure_engine("vini")

@@ -4,7 +4,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from fastapi import FastAPI,HTTPException,Request,Response
 from bogdan_upload import ArchiveUpload,CHUNK_BYTES
-from stream import run_inference, Engine,block_bytes,pcm_block_ms,cpu_threads,compute_concurrency
+from stream import run_inference, Engine,block_bytes,pcm_block_ms,cpu_threads,compute_concurrency,sustainable
 from index_vectors import release_idle_allocations
 import voices_store as store
 
@@ -119,6 +119,7 @@ async def prepare_conference_assets():
                 return False
     pending={}
     if all(profile in engines for profile in PREPARE_PROFILES):
+        await settle_pool()
         return
     for profile in PREPARE_PROFILES:
         if profile not in engines and time.monotonic()-preparation_attempted.get(profile,-1000)>=10:
@@ -157,26 +158,29 @@ async def prepare_conference_assets():
         if pending:
             await asyncio.gather(*pending.values(),return_exceptions=True)
     log.warning("VOICE_POOL_READY profiles=%s",",".join(sorted(engines)))
-    if not pending:return
-    # CPU contention during simultaneous deploys can leave a model at 800 ms
-    # for the lifetime of the container. Do one bounded second pass with the
-    # full pool already loaded; do not queue live audio behind calibration.
+    if pending:await settle_pool()
+
+async def settle_pool():
+    # Defer the full search until all voices can serve. Resume an interrupted
+    # pass on the next status poll. Never recalibrate a tuned engine on a poll.
     for profile in PREPARE_PROFILES:
         proc=engines.get(profile)
-        if not isinstance(proc,Engine) or proc.live_block_ms<560:continue
-        if active_streams() or priority.live:break
+        if not isinstance(proc,Engine) or getattr(proc,"pool_tuned",False):continue
+        if active_streams() or priority.live or requested_profiles:break
         async with locks[profile]:
             if engines.get(profile) is not proc or proc.streams:continue
             def yield_on_request():
-                if priority.live or profile in requested_profiles:
+                if priority.live or requested_profiles:
                     raise InterruptedError()
             try:
                 proc.before_probe=yield_on_request
                 await run_inference(proc.remeasure_idle)
+                proc.pool_tuned=True
                 log.warning("VOICE_IDLE_TUNED profile=%s block_ms=%d",profile,proc.live_block_ms)
             except InterruptedError:
                 break
             except Exception:
+                proc.pool_tuned=True
                 log.exception("VOICE_IDLE_TUNE_SKIPPED profile=%s",profile)
             finally:
                 proc.before_probe=None
@@ -195,6 +199,23 @@ def auth(request,profile=None):
         raise HTTPException(401,"Unauthorized")
     if profile is not None and profile not in store.PROFILES: raise HTTPException(404,"Unknown voice")
 
+def warm_shared_engine(candidate):
+    # Do the full-size conversion and a measured conversational block.
+    # Never inherit another model's timing. The first conversion also
+    # calibrates the process-wide thread budget and precision fallback.
+    candidate.warmup(adaptive_blocks=False)
+    full=candidate.latency_ms[800]
+    block=400 if max(full)<=320 else 560
+    try:
+        timing=candidate.benchmark(block,3,"conversation")
+    except Exception:
+        log.exception("VOICE_SHORT_PROBE_SKIPPED frame_ms=%d",block)
+        return
+    candidate.latency_ms[block]=timing
+    if sustainable(block,timing):
+        candidate.live_block_ms=block
+        candidate.legacy_short=block==400
+
 def load(profile):
     global shared_features
     started=time.monotonic()
@@ -205,7 +226,7 @@ def load(profile):
     candidate.before_probe=priority.before_probe
     calibrating.add(profile)
     try:
-        candidate.warmup()
+        warm_shared_engine(candidate)
     finally:
         calibrating.discard(profile)
     candidate.before_probe=None
